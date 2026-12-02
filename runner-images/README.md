@@ -151,6 +151,10 @@ and the Docker CLI with Compose. Both images add the following, for both `linux/
 | `clang-format-<N>`, `clang-tidy-<N>` | C and C++ formatting and static analysis, LLVM 18 on Noble and LLVM 22 on Resolute. The unversioned names point at them through `update-alternatives`, as on GitHub-hosted images. About 300 MB per image for the LLVM libraries `clang-tidy` needs. |
 | `cmake`, `ninja-build` | GitHub-hosted images carry both. Repositories that pin their own versions install them into `/usr/local`, which comes first on `PATH`. About 50 MB. |
 
+**Git LFS.** The bases ship `git-lfs` but do not register its filters. Both images run
+`git lfs install --system`, as GitHub-hosted images do, so `git lfs pull` works in any repository a job clones
+without a per-repository `git lfs install`.
+
 Not added: `xvfb` and a headed-browser stack, `sqlite3`, database clients, network debugging tools, and LLVM
 releases that are not in the Ubuntu archive of that release (no third-party apt repositories).
 

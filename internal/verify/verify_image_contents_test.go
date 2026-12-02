@@ -11,6 +11,9 @@
 //     cmake, ninja) and the runner user can install tools into /usr/local/bin
 //     and /usr/local/lib;
 //
+//   - the Git LFS filters are registered system-wide, so `git lfs pull`
+//     works in any repository a job clones;
+//
 //   - the image carries the garm.docker/os-release label the provider keys the
 //     toolcache and pnpm store volumes on;
 //
@@ -110,6 +113,32 @@ func verifyJobStartedHooks(t *testing.T, tag string) {
 	}
 }
 
+// verifyGitLFSFilters checks that Git LFS is registered system-wide, as on
+// GitHub-hosted images, so `git lfs pull` in any repository a job clones
+// fetches and checks out objects instead of printing "Git LFS is not installed
+// for this repository" and leaving pointer files. The runner user reads the
+// filters from a fresh repository, the way a job sees them.
+func verifyGitLFSFilters(t *testing.T, tag string) {
+	t.Helper()
+	const script = "set -e; cd \"$(mktemp -d)\"; git init -q; " +
+		"for k in process smudge clean required; do printf '%s=%s\\n' \"$k\" \"$(git config --get filter.lfs.$k)\"; done"
+	out, err := dockerTry("run", "--rm", "--user", "runner", "--entrypoint", "bash", tag, "-c", script)
+	if err != nil {
+		t.Errorf("git-lfs filters are not registered for the runner user: %v\n%s", err, out)
+		return
+	}
+	for _, want := range []string{
+		"process=git-lfs filter-process",
+		"smudge=git-lfs smudge -- %f",
+		"clean=git-lfs clean -- %f",
+		"required=true",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("git-lfs filter config lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 func verifyRunnerImageContents(t *testing.T, root, name string) {
 	want, ok := imageExpectations[name]
 	if !ok {
@@ -155,6 +184,7 @@ func verifyRunnerImageContents(t *testing.T, root, name string) {
 	}
 
 	verifyJobStartedHooks(t, tag)
+	verifyGitLFSFilters(t, tag)
 
 	// Open-file soft limit, against the REAL raise_nofile_soft_limit (entrypoint
 	// sourced, main not run). The entrypoint's own effect is asserted exactly
