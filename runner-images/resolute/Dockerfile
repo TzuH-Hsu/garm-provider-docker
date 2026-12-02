@@ -114,6 +114,12 @@ RUN mkdir -p /opt/pnpm-store && chown 1001:1001 /opt/pnpm-store
 # the two directories change owner, not their contents.
 RUN chown runner:runner /usr/local/bin /usr/local/lib
 
+# Register the Git LFS filters system-wide, as GitHub-hosted images do. The base
+# ships git-lfs but leaves the filters unregistered, so a plain `git lfs pull`
+# would skip the checkout and leave pointer files. --skip-repo keeps it from
+# touching the build's working directory.
+RUN git lfs install --system --skip-repo
+
 # Bypass the base image's config.sh-based entrypoint. The shared entrypoint
 # (runner-images/common/entrypoint.sh) never fetches JIT config itself; it
 # waits for provider-delivered credential files (and Docker readiness in DinD

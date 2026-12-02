@@ -33,6 +33,15 @@ Earlier versions are described on the
   provider's TLS connections to GARM also offer two more post-quantum key
   exchanges (`tlssecpmlkem`).
 
+### Fixed
+
+- Git LFS works in runner jobs without per-repository setup. The base images
+  ship `git-lfs`, but nothing registered its filters, so a plain `git lfs pull`
+  printed "Git LFS is not installed for this repository" and left pointer
+  files in place. Both runner images now run `git lfs install --system`, as
+  GitHub-hosted images do. `actions/checkout` with `lfs: true` already worked,
+  because it installs the filters for its own repository.
+
 ## [0.2.12] - 2026-11-16
 
 ### Security
