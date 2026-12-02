@@ -52,7 +52,7 @@ func (m *Manager) CreateClaimNetwork(ctx context.Context, identity spec.Allocati
 		}
 		if ours {
 			// Maps to exit 31 through execution.ResolveErrorToExitCode.
-			return "", gErrors.NewDuplicateUserError(fmt.Sprintf("instance %q already exists", instanceName)), nil
+			return "", gErrors.NewDuplicateUserError("instance %q already exists", instanceName), nil
 		}
 		return "", nil, fmt.Errorf("job network %q already exists but is not a managed job network for %q (foreign name collision); refusing to claim it", name, instanceName)
 	}
