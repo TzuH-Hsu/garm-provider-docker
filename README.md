@@ -178,12 +178,13 @@ provider for my own private repositories, on the first row's setup.
 
 | Setup | Status |
 |---|---|
-| GARM v0.2.1, scale sets, GitHub App, `interface_version` v0.1.0, amd64, Ubuntu 26.04 image, `none` and `privileged-sidecar` | Live-tested on a local build of the v0.2.11 code; last recorded release asset is v0.2.5 |
+| GARM v0.2.2, scale sets, GitHub App, `interface_version` v0.1.0, amd64, Ubuntu 26.04 image, `none` and `privileged-sidecar` | Live-tested on a local build of the v0.2.13 code; last recorded release asset is v0.2.5 |
+| GARM v0.2.1, same setup | Last live-tested on a local build of the v0.2.11 code |
 | Ubuntu 24.04 image | Last live-tested with v0.2.3 |
-| Container jobs in `privileged-sidecar` | Live-tested on a local build of the v0.2.11 code |
+| Container jobs in `privileged-sidecar` | Live-tested on a local build of the v0.2.13 code |
 | `linux/arm64` | Published, not tested end to end |
 | `sysbox-runc` | Unit tests only |
-| Pool with non-JIT runners (`disable_jit_config`), no webhook | Live-tested on a local build of the v0.2.11 code and a locally built runner image; GARM lists the runner as `pending` for its whole life |
+| Pool with non-JIT runners (`disable_jit_config`), no webhook | Live-tested on a local build of the v0.2.13 code and a locally built runner image; GARM lists the runner as `pending` for its whole life |
 | Job-started hook and `job_hooks` (`fail` and `warn` through `extra_specs`), Ubuntu 26.04 image, scale sets and a non-JIT pool | Live-tested on a local build of the change before the Go 1.27.4 update, with a locally built runner image |
 | Pools with webhooks, `interface_version` v0.1.1 with GARM | Not tested end to end |
 
@@ -191,12 +192,15 @@ provider for my own private repositories, on the first row's setup.
 
 Use `interface_version = "v0.1.0"` on GARM v0.2.1 and earlier. GARM v0.2.1 has a
 bug in its v0.1.1 `ListInstances` wrapper, fixed by
-[cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878) but not yet in a
-release. The provider supports both interface versions.
+[cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878) in GARM v0.2.2.
+The provider supports both interface versions. The live test still registers
+it with `v0.1.0`, also on GARM v0.2.2, so `v0.1.1` with GARM has not been tested
+end to end.
 
 On GARM v0.2.1, scale sets stall on a runner left at `pending`. The provider
-narrows this by reporting runner status itself, and the upstream fix is
-[cloudbase/garm#817](https://github.com/cloudbase/garm/pull/817). See
+narrows this by reporting runner status itself, and the upstream fix,
+[cloudbase/garm#817](https://github.com/cloudbase/garm/pull/817), is in GARM
+v0.2.2. See
 [How it works](docs/how-it-works.md#runner-status).
 
 ## Documentation

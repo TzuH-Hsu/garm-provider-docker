@@ -9,6 +9,7 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
+| [`main` at c409929](#main-at-c409929-2026-12-03), local provider build with Go 1.27.4 and runner image built from the checkout, GARM v0.2.2 | 2026-12-03 | Ubuntu 26.04, not digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | c409929 |
 | [`feat/job-started-hooks` at 85c5542](#featjob-started-hooks-at-85c5542-2026-11-10), local provider build with Go 1.27.3 and runner image built from the branch | 2026-11-10 | Ubuntu 26.04, not digest-pinned | 28 PASS | not run | not run | not run | 85c5542 |
 | [`main` at 950607f](#main-at-950607f-2026-11-09), local provider build with Go 1.27.3 and runner image built from the checkout | 2026-11-09 | Ubuntu 26.04, not digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 950607f |
 | [`main` at 4146fa1](#main-at-4146fa1-2026-11-07), local build with Go 1.27.3 | 2026-11-07 | Ubuntu 26.04 | 28 PASS | 59 PASS, with mirror | not run | all PASS | 4146fa1 |
@@ -41,10 +42,67 @@ compare only between runs of the same revision:
   `none` `verify` of one runner. The job-hook cases were dispatched by hand,
   so they are not part of the script's `verify` counts. No published release
   asset or image was run at 85c5542.
+- c409929 is the first recorded run against GARM v0.2.2. Every earlier row ran
+  against GARM v0.2.1. No published release asset or image was run at
+  c409929.
 - The Ubuntu 24.04 image has not been gated since `v0.2.3`.
 
 After the records come the [known upstream issue](#known-upstream-issue) they
 refer to and [what is still unverified](#still-unverified).
+
+## `main` at c409929, 2026-12-03
+
+The gate has been run end to end against a live GARM v0.2.2 with a build of
+`main` at c409929, the code for `v0.2.13`, in three variants on the Ubuntu
+26.04 image (`dind_mode=none`, `--dind` with a registry pull-through mirror,
+and `--pool --non-jit`), on 2026-12-03, using the gate script at the same
+commit. This run covers the move of the `go` line to 1.26.0 (#97), which
+changes the binary's `GODEBUG` defaults, and the Git LFS fix in the runner
+image (#105). The Ubuntu 24.04 image was not part of this run.
+
+The gate ran in source mode (`--from-source`), because #105 changed the runner
+image and no published image has it yet: the runner image was built locally
+from the checkout at c409929.
+
+**Environment**
+
+- GARM v0.2.2; provider `interface_version` v0.1.0. The `none` and `--dind`
+  variants used a scale set (no webhook); the non-JIT variant used a pool.
+- Docker Engine 29.10.1, amd64, Ubuntu 26.04 host, kernel 7.0.
+- Provider: a local build of `main` at c409929 from a clean tree, using the
+  flags in `release.yml` and Go 1.27.4, whose `GetVersion` reports
+  `v0.2.12-10-gc409929`, sha256
+  `c2eac4c63d8cf6db2b267992f916c025629af0d15bdee55e6283e2bb50758949`, passed
+  with `LOCAL_PROVIDER_BIN`, `LOCAL_PROVIDER_SHA256` and `-y`. No published
+  release asset was run, and the release build is not expected to match this
+  binary byte for byte.
+- Runner image: built locally from the checkout at c409929 (`--runner-image
+  resolute`, Ubuntu 26.04). It is not digest-pinned, because source mode sets
+  `allow_unpinned_runner_image=true`. No published image was run.
+- DinD image `docker:dind@sha256:0b6d18a4a222e71c88be6034926b4f6cde2fc33c2218643d03ccfddc65995470`.
+- A Docker Hub pull-through mirror at a LAN address reachable from the sidecar.
+
+**Results**
+
+| Variant | `verify` | GitHub jobs | `postjob` |
+|---|---|---|---|
+| Ubuntu 26.04, `none`, scale set | 28 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--dind` + registry mirror, scale set | 59 PASS, 0 FAIL | `demo` and `container-job` succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--pool --non-jit` | 30 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+
+- **Git LFS.** The `none` workflow had one step beyond the sample: it ran
+  `git lfs version` and read `filter.lfs.process` and `filter.lfs.required`
+  from the system Git config. Both were set (`git-lfs filter-process` and
+  `true`), so the runner image registers the filters system-wide.
+- **Non-JIT pool.** As at 950607f, GARM listed the non-JIT runner as `pending`,
+  and teardown removed it with `garm-cli runner rm` before the pool could be
+  deleted. No runner was left on the test repository.
+- **Logs.** GARM logged no error during any of the three runs.
+- **Release asset on GARM v0.2.2.** Before this run, on 2026-12-02 and
+  2026-12-03, the `v0.2.12` release asset with its published Ubuntu 26.04 image
+  ran the `--dind` (with mirror) and `--pool --non-jit` sample workflows
+  against GARM v0.2.2. Those jobs succeeded and GARM logged no error, but
+  `verify` and `postjob` were not run, so they are not rows in the table above.
 
 ## `feat/job-started-hooks` at 85c5542, 2026-11-10
 
@@ -627,7 +685,7 @@ watcher waits (see
 The gate runs above showed
 `idle` 15 to 37 s before `active` and no transition error in GARM's log, but
 that ordering is not guaranteed. Upstream cloudbase/garm#817 removes the
-race and the stall entirely once it is in a release.
+race and the stall entirely; it is in GARM v0.2.2.
 
 ## Still unverified
 
