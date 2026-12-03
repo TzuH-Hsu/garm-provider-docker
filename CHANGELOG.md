@@ -10,6 +10,18 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-03
+
+### Security
+
+- The OpenTelemetry modules that the Docker client pulls in move from v1.45.0
+  to v1.47.0, which fixes GO-2026-6974 (GHSA-q7gw-24fr-5p69), a bypass of the
+  attribute length limit, and GO-2026-6975 (GHSA-rrfc-gjm9-cgrj), memory
+  amplification when parsing W3C baggage. `govulncheck` reports GO-2026-6974
+  as reachable in v0.2.12 through the Docker client's own tracing of exec
+  calls, and GO-2026-6975 as imported but not called. The provider does not
+  set up OpenTelemetry itself.
+
 ### Added
 
 - Release binaries come with a signed SLSA build provenance attestation. It is
@@ -167,7 +179,8 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.12...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...HEAD
+[0.2.13]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.9...v0.2.10

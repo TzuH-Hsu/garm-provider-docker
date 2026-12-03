@@ -126,7 +126,8 @@ accepts that.
 
 Use `v0.1.0` on GARM v0.2.1 and earlier. GARM v0.2.1's v0.1.1 wrapper reports every
 successful `ListInstances` as an error, which breaks reconciliation
-([cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878)). Nothing is lost,
+([cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878), fixed in GARM
+v0.2.2). Nothing is lost,
 because GARM v0.2.1 never calls the v0.1.1-only commands.
 
 ## Runner status
@@ -138,8 +139,8 @@ container never sees the instance token.
 
 GARM v0.2.1 scale sets need this: they move a runner to `active` only from `idle`,
 so a runner left at `pending` stalls the scale set when it picks up a job. Upstream
-[cloudbase/garm#817](https://github.com/cloudbase/garm/pull/817) removes the
-restriction. Reporting narrows the stall to a brief retry if a job is assigned
+[cloudbase/garm#817](https://github.com/cloudbase/garm/pull/817), in GARM v0.2.2,
+removes the restriction. Reporting narrows the stall to a brief retry if a job is assigned
 before `idle` is posted. The stall returns if `idle` is not posted: on a timeout,
 with reporting disabled, after a failed callback or watcher, or if GARM restarts
 during the wait. See

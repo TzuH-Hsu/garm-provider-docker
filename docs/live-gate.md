@@ -249,15 +249,15 @@ is reported as `provider binary ... returned error: %!s(<nil>)`, and GARM's
 runner reconciliation for scale sets and pools keeps failing. This is an
 upstream GARM bug, fixed by
 [cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878) ("Improve
-metrics", commit `488cf98b`, merged 2026-09-11) but not in any GARM release
-as of 2026-10-11 (latest: v0.2.1). The v0.1.0 wrapper does not have the bug.
+metrics", commit `488cf98b`, merged 2026-09-11) and released in GARM v0.2.2.
+The v0.1.0 wrapper does not have the bug.
 Nothing is lost: GARM v0.2.1 never calls the v0.1.1-only self-description
 methods (`GetSupportedInterfaceVersions`, `GetConfigJSONSchema`,
 `GetExtraSpecsJSONSchema`, `ValidatePoolInfo`, ADR-005); you can still run
 them by hand with `GARM_INTERFACE_VERSION=v0.1.1`.
 
-**When to switch to v0.1.1.** Once you run a GARM release that includes
-#878, set `PROVIDER_INTERFACE_VERSION=v0.1.1`. The provider supports both
+**When to switch to v0.1.1.** On GARM v0.2.2 or later, which include #878,
+you can set `PROVIDER_INTERFACE_VERSION=v0.1.1`. The provider supports both
 versions.
 
 Related GARM v0.2.1 pitfall, unrelated to the interface version: a pool or
