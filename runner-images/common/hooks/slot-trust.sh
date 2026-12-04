@@ -2,15 +2,17 @@
 # slot-trust.sh - trust attestation for the DinD image cache (ADR-006, Amendments).
 #
 # On a runner whose DinD sidecar runs on a cached slot, the provider delivers a
-# request file next to the credentials, holding a per-job token and the trust
-# rules. The job-started dispatcher runs this script before the first step of
-# the job. It reads the request and deletes it at once, so no step of the job
-# can read the token, decides whether the job runs on a trusted ref, and writes
-# an attestation on the container's own filesystem. The provider reads that file
-# at teardown, after the job, and lets the slot's state carry forward only when
-# it says "trusted" and carries the token. Anything else - no request, no
-# attestation, a wrong token, a container already gone - wipes the slot before
-# the next job.
+# request file to the container's own filesystem, holding a per-job HMAC key,
+# the instance name, its create nonce and the trust rules. The job-started
+# dispatcher runs this script before the first step of the job. It reads the
+# request and deletes it at once, so no step of the job can read the key,
+# decides whether the job runs on a trusted ref, and writes an attestation next
+# to it, signed with the key over the instance, the nonce and the verdict. The
+# provider reads both paths at teardown, after the job, and lets the slot's
+# state carry forward only when the request is gone and the attestation says
+# "trusted" with a valid signature. Anything else - a request still present (the
+# hook never ran), no attestation, a bad signature, a container already gone -
+# wipes the slot before the next job.
 #
 # A job is trusted when all of these hold:
 #   - GITHUB_EVENT_NAME is in the request's events list;
@@ -24,9 +26,10 @@
 # Anything unreadable or missing makes the job untrusted.
 #
 # This is defense in depth, not a security boundary: a privileged DinD sidecar
-# is host-root-equivalent, and a hostile job can tamper with the slot in ways no
-# attestation records. The primary control stays routing untrusted jobs to a
-# pool without the cache.
+# is host-root-equivalent, job code that runs before this hook or on an image
+# without it can read the key and sign anything, and a hostile job can tamper
+# with the slot in ways no attestation records. The primary control stays
+# routing untrusted jobs to a pool without the cache.
 #
 # The runner runs this as `bash --noprofile --norc <file>` with the job's
 # environment, as the runner user. It never fails the job: every outcome exits
@@ -35,44 +38,66 @@
 
 set -u
 
-# A fixed PATH: jq and python3 must be the image's, not a binary a cache volume
-# could have planted earlier in the PATH.
+# A fixed PATH: jq, openssl and python3 must be the image's, not a binary a
+# cache volume could have planted earlier in the PATH.
 PATH=/usr/bin:/bin
 
-readonly REQUEST_FILE=/run/garm/slot-trust-request
-readonly ATTEST_DIR=/var/tmp/garm-slot-trust
-readonly ATTEST_FILE="$ATTEST_DIR/attestation"
+readonly TRUST_DIR=/var/tmp/garm-slot-trust
+readonly REQUEST_FILE="$TRUST_DIR/request"
+readonly ATTEST_FILE="$TRUST_DIR/attestation"
 readonly MAX_REQUEST_BYTES=4096
 
 [ -f "$REQUEST_FILE" ] || exit 0
 
 request=$(head -c "$MAX_REQUEST_BYTES" "$REQUEST_FILE" 2>/dev/null) || request=""
 rm -f "$REQUEST_FILE" 2>/dev/null
-# A token a step could still read proves nothing, so attest nothing at all.
-if [ -e "$REQUEST_FILE" ]; then
+# A key a step could still read proves nothing, and the provider voids any
+# attestation while the request is present, so attest nothing at all.
+if [ -e "$REQUEST_FILE" ] || [ -L "$REQUEST_FILE" ]; then
   echo "DinD image cache: the trust request could not be removed; the cache is wiped before the next job."
   exit 0
 fi
 
-version="" token="" events="" actors=""
-while IFS='=' read -r key value; do
-  case "$key" in
+version="" mac_key="" instance="" nonce="" events="" actors=""
+while IFS='=' read -r field value; do
+  case "$field" in
     version) version=$value ;;
-    token) token=$value ;;
+    key) mac_key=$value ;;
+    instance) instance=$value ;;
+    nonce) nonce=$value ;;
     events) events=$value ;;
     untrusted_actors) actors=$value ;;
   esac
 done <<<"$request"
 
-# write_attestation VERDICT REASON [TOKEN] replaces the attestation atomically.
+# write_attestation VERDICT REASON [MAC] replaces the attestation atomically.
 write_attestation() {
-  local tmp="$ATTEST_DIR/.attestation.$$"
-  mkdir -p "$ATTEST_DIR" 2>/dev/null && chmod 0700 "$ATTEST_DIR" 2>/dev/null || return 1
+  local tmp="$TRUST_DIR/.attestation.$$"
+  mkdir -p "$TRUST_DIR" 2>/dev/null && chmod 0700 "$TRUST_DIR" 2>/dev/null || return 1
   {
-    printf 'garm-slot-trust v1\nverdict=%s\nreason=%s\n' "$1" "$2"
-    if [ -n "${3:-}" ]; then printf 'token=%s\n' "$3"; fi
+    printf 'garm-slot-trust v2\nverdict=%s\nreason=%s\n' "$1" "$2"
+    if [ -n "${3:-}" ]; then printf 'mac=%s\n' "$3"; fi
   } >"$tmp" 2>/dev/null || return 1
   mv -f "$tmp" "$ATTEST_FILE" 2>/dev/null
+}
+
+# sign VERDICT prints the hex HMAC-SHA256, keyed by the request's key, of
+# "garm-slot-trust v2|<instance>|<nonce>|<verdict>", or nothing. openssl takes
+# the key as an argument, visible only while no step of the job runs yet;
+# python3, the fallback, reads it from stdin.
+sign() {
+  local msg="garm-slot-trust v2|$instance|$nonce|$1" mac=""
+  if command -v openssl >/dev/null 2>&1; then
+    mac=$(printf '%s' "$msg" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$mac_key" 2>/dev/null | awk '{print $NF}') || mac=""
+  fi
+  if ! [[ "$mac" =~ ^[0-9a-f]{64}$ ]] && command -v python3 >/dev/null 2>&1; then
+    mac=$(printf '%s\n%s' "$mac_key" "$msg" | python3 -I -c '
+import hashlib, hmac, sys
+key, msg = sys.stdin.read().split("\n", 1)
+print(hmac.new(bytes.fromhex(key), msg.encode(), hashlib.sha256).hexdigest())
+' 2>/dev/null) || mac=""
+  fi
+  if [[ "$mac" =~ ^[0-9a-f]{64}$ ]]; then printf '%s' "$mac"; fi
 }
 
 # in_list WORD LIST reports whether WORD is one of the space-separated LIST.
@@ -130,15 +155,22 @@ decide() {
   echo trusted
 }
 
-if [ "$version" != 1 ] || ! [[ "$token" =~ ^[0-9a-f]{32,128}$ ]]; then
+if [ "$version" != 2 ] || ! [[ "$mac_key" =~ ^[0-9a-f]{64}$ ]] ||
+  ! [[ "$instance" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || ! [[ "$nonce" =~ ^[0-9a-f]{8,64}$ ]]; then
   write_attestation untrusted request_malformed
   echo "DinD image cache: the trust request was malformed; the cache is wiped before the next job."
   exit 0
 fi
 
 reason=$(decide)
+mac=""
 if [ "$reason" = trusted ]; then
-  if write_attestation trusted trusted "$token"; then
+  mac=$(sign trusted)
+  [ -n "$mac" ] || reason=no_hmac_tool
+fi
+mac_key=""
+if [ "$reason" = trusted ]; then
+  if write_attestation trusted trusted "$mac"; then
     echo "DinD image cache: trusted ref; this job's images carry forward to the next job."
   else
     echo "DinD image cache: the attestation could not be written; the cache is wiped before the next job."

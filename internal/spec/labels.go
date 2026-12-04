@@ -71,9 +71,10 @@ const (
 	LabelDindState     = "garm.docker/dind-state"
 	LabelDindSlot      = "garm.docker/dind-slot"
 
-	// LabelSlotTrustDigest is the SHA-256 of the trust token an untrusted marker
-	// waits for (ADR-006, Amendments, trusted refs).
-	LabelSlotTrustDigest = "garm.docker/slot-trust-digest"
+	// LabelSlotTrustKey is the HMAC key an untrusted marker's job must sign a trusted
+	// attestation with (ADR-006, Amendments, trusted refs). It is on a host-side
+	// container, which only someone with the host's Docker socket can read.
+	LabelSlotTrustKey = "garm.docker/slot-trust-key"
 )
 
 // Role values for LabelRole. Containers only.

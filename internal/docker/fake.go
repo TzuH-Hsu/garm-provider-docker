@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,6 +112,10 @@ type FakeClient struct {
 
 	// CopyFromContainerErr, when set, is returned by CopyFromContainer.
 	CopyFromContainerErr error
+
+	// ExecExitCodeFor, when set, gives the exit code ExecStream reports for cmd; 0
+	// runs it as usual.
+	ExecExitCodeFor func(cmd []string) int
 
 	// NetworkCreateErr, when set, is returned by NetworkCreate. No network is recorded
 	// unless NetworkCreateErrLeaks is also true.
@@ -393,6 +398,17 @@ func (f *FakeClient) ExecStream(_ context.Context, containerID string, cmd []str
 	if f.ExecExitCode != 0 {
 		return f.ExecExitCode, nil
 	}
+	if f.ExecExitCodeFor != nil {
+		if code := f.ExecExitCodeFor(cmd); code != 0 {
+			return code, nil
+		}
+	}
+	if isWritableLayerTarExtract(cmd) {
+		if err := extractTarIntoFiles(f, c, data); err != nil {
+			return tarFailureExitCode, nil
+		}
+		return 0, nil
+	}
 
 	// Any other command is a caller bug; fail loudly rather than pretend to run it.
 	if !isCredentialTarExtract(cmd) {
@@ -420,6 +436,48 @@ const fakeDefaultRuntime = "runc"
 
 // expectedCredentialTarExtractCmd is the argv of the provider's credential delivery command.
 var expectedCredentialTarExtractCmd = []string{"tar", "-x", "-p", "-C", credentialTarTargetDir}
+
+// writableLayerTarTargetDir mirrors the directory spec.SlotTrustDeliverCmd extracts
+// into, duplicated like credentialTarTargetDir.
+const writableLayerTarTargetDir = "/var/tmp"
+
+// expectedWritableLayerTarExtractCmd is the argv of the slot-trust request delivery.
+var expectedWritableLayerTarExtractCmd = []string{"tar", "-x", "-C", writableLayerTarTargetDir}
+
+// isWritableLayerTarExtract reports whether cmd is exactly the slot-trust delivery.
+func isWritableLayerTarExtract(cmd []string) bool {
+	return slices.Equal(cmd, expectedWritableLayerTarExtractCmd)
+}
+
+// extractTarIntoFiles records each regular entry of the tar in ContainerFiles under
+// the delivery directory, where CopyFromContainer serves it, and returns an error
+// for a malformed archive.
+func extractTarIntoFiles(f *FakeClient, c *fakeContainer, data []byte) error {
+	tr := tar.NewReader(bytes.NewReader(data))
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		var buf bytes.Buffer
+		if _, err := io.Copy(&buf, tr); err != nil { //nolint:gosec // bounded test input
+			return err
+		}
+		if f.ContainerFiles == nil {
+			f.ContainerFiles = map[string]map[string][]byte{}
+		}
+		if f.ContainerFiles[c.name] == nil {
+			f.ContainerFiles[c.name] = map[string][]byte{}
+		}
+		f.ContainerFiles[c.name][path.Join(writableLayerTarTargetDir, hdr.Name)] = buf.Bytes()
+	}
+}
 
 // isCredentialTarExtract reports whether cmd is exactly the delivery command. A
 // looser match would accept argv shapes the provider never runs.

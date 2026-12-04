@@ -6,26 +6,37 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
 // The DinD image cache's trust attestation (runner-images/common/hooks/slot-trust.sh,
-// ADR-006). The tests run a copy of the script whose request path, attestation
-// directory and PATH point into a temp tree; everything else is the shipped file.
+// ADR-006). The tests run a copy of the script whose trust directory and PATH point
+// into a temp tree; everything else is the shipped file.
 
-const testTrustToken = "0123456789abcdef0123456789abcdef"
+// Synthetic request values: a 256-bit HMAC key, an instance name and a create nonce.
+const (
+	testTrustKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	testInstance = "garm-runner-1"
+	testNonce    = "0123456789abcdef0123456789abcdef"
+)
 
-// testTokenLine is the request and attestation line carrying testTrustToken.
-const testTokenLine = "token" + "=" + testTrustToken + "\n"
+const defaultEvents = "push schedule workflow_dispatch merge_group"
 
-const defaultTrustRequest = "version=1\ntoken=" + testTrustToken +
-	"\nevents=push schedule workflow_dispatch merge_group\nuntrusted_actors=dependabot[bot] renovate[bot]\n"
+// trustRequest returns a version 2 request with the test key, instance and nonce.
+func trustRequest(events, actors string) string {
+	return "version=2\n" + "key" + "=" + testTrustKey + "\ninstance=" + testInstance +
+		"\nnonce=" + testNonce + "\nevents=" + events + "\nuntrusted_actors=" + actors + "\n"
+}
+
+var defaultTrustRequest = trustRequest(defaultEvents, "dependabot[bot] renovate[bot]")
 
 // trustTree is one staged copy of slot-trust.sh.
 type trustTree struct {
 	script, request, attestation, root string
 }
 
-// stageTrust copies slot-trust.sh with its fixed paths moved into a temp tree and
+// stageTrust copies slot-trust.sh with its trust directory moved into a temp tree and
 // its PATH replaced by path.
 func stageTrust(t *testing.T, path string) trustTree {
 	t.Helper()
@@ -35,17 +46,17 @@ func stageTrust(t *testing.T, path string) trustTree {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir := filepath.Join(root, "var", "garm-slot-trust")
 	tree := trustTree{
 		script:      filepath.Join(root, "slot-trust.sh"),
-		request:     filepath.Join(root, "run", "slot-trust-request"),
-		attestation: filepath.Join(root, "var", "garm-slot-trust", "attestation"),
+		request:     filepath.Join(dir, "request"),
+		attestation: filepath.Join(dir, "attestation"),
 		root:        root,
 	}
 	src := string(raw)
 	for old, repl := range map[string]string{
-		"PATH=/usr/bin:/bin\n":                                 "PATH=" + shellQuote(path) + "\n",
-		"readonly REQUEST_FILE=/run/garm/slot-trust-request\n": "readonly REQUEST_FILE=" + tree.request + "\n",
-		"readonly ATTEST_DIR=/var/tmp/garm-slot-trust\n":       "readonly ATTEST_DIR=" + filepath.Dir(tree.attestation) + "\n",
+		"PATH=/usr/bin:/bin\n":                          "PATH=" + shellQuote(path) + "\n",
+		"readonly TRUST_DIR=/var/tmp/garm-slot-trust\n": "readonly TRUST_DIR=" + shellQuote(dir) + "\n",
 	} {
 		if strings.Count(src, old) != 1 {
 			t.Fatalf("slot-trust.sh no longer has exactly one %q line", strings.TrimSpace(old))
@@ -78,8 +89,8 @@ func (tr trustTree) run(t *testing.T, request, payload string, env map[string]st
 		full["GITHUB_EVENT_PATH"] = p
 	}
 	r := runHook(t, tr.script, full)
-	if _, err := os.Stat(tr.request); err == nil {
-		t.Error("the trust request outlived the hook, so a step could read the token")
+	if _, err := os.Lstat(tr.request); err == nil {
+		t.Error("the trust request outlived the hook, so a step could read the key")
 	}
 	b, err := os.ReadFile(tr.attestation)
 	if os.IsNotExist(err) {
@@ -140,29 +151,36 @@ func TestSlotTrustMatrix(t *testing.T) {
 }
 
 // assertAttestation checks an attestation against "trusted" or an untrusted reason.
-// The token appears only in a trusted one.
+// A trusted one carries the provider's expected signature; neither carries the key.
 func assertAttestation(t *testing.T, got, want string) {
 	t.Helper()
-	if !strings.HasPrefix(got, "garm-slot-trust v1\n") {
-		t.Fatalf("attestation = %q, want the v1 header", got)
+	if !strings.HasPrefix(got, "garm-slot-trust v2\n") {
+		t.Fatalf("attestation = %q, want the v2 header", got)
 	}
-	if want == "trusted" {
-		if !strings.Contains(got, "verdict=trusted\n") || !strings.Contains(got, testTokenLine) {
-			t.Errorf("attestation = %q, want trusted with the token", got)
+	if strings.Contains(got, testTrustKey) {
+		t.Errorf("the attestation carries the key: %q", got)
+	}
+	a, err := spec.ParseSlotTrustAttestation([]byte(got))
+	if err != nil {
+		t.Fatalf("the provider rejects the attestation %q: %v", got, err)
+	}
+	if want == spec.SlotTrustTrusted {
+		if !a.TrustedFor(testTrustKey, testInstance, testNonce) {
+			t.Errorf("attestation = %q, want trusted with a signature the provider accepts", got)
+		}
+		if a.TrustedFor(testTrustKey, "another-runner", testNonce) || a.TrustedFor(testTrustKey, testInstance, "ffffffff") {
+			t.Error("the signature is not bound to the instance and nonce")
 		}
 		return
 	}
-	if !strings.Contains(got, "verdict=untrusted\nreason="+want+"\n") {
-		t.Errorf("attestation = %q, want untrusted for %s", got, want)
-	}
-	if strings.Contains(got, testTrustToken) {
-		t.Errorf("an untrusted attestation carries the token: %q", got)
+	if a.Verdict != "untrusted" || a.Reason != want || a.MAC != "" {
+		t.Errorf("attestation = %q, want untrusted for %s with no signature", got, want)
 	}
 }
 
 func TestSlotTrustHonoursTheConfiguredLists(t *testing.T) {
 	tr := stageTrust(t, os.Getenv("PATH"))
-	req := "version=1\ntoken=" + testTrustToken + "\nevents=push\nuntrusted_actors=release-bot[bot]\n"
+	req := trustRequest("push", "release-bot[bot]")
 	env := map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "release-bot[bot]"}
 	got, _ := tr.run(t, req, payloadMain, env)
 	assertAttestation(t, got, "actor_not_trusted")
@@ -173,7 +191,7 @@ func TestSlotTrustHonoursTheConfiguredLists(t *testing.T) {
 	assertAttestation(t, got, "event_not_trusted")
 
 	tr = stageTrust(t, os.Getenv("PATH"))
-	got, _ = tr.run(t, "version=1\ntoken="+testTrustToken+"\nevents=\nuntrusted_actors=\n", payloadMain,
+	got, _ = tr.run(t, trustRequest("", ""), payloadMain,
 		map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"})
 	assertAttestation(t, got, "event_not_trusted")
 }
@@ -189,12 +207,16 @@ func TestSlotTrustWithoutARequestWritesNothing(t *testing.T) {
 
 func TestSlotTrustRejectsAMalformedRequest(t *testing.T) {
 	env := map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "maintainer"}
+	valid := defaultTrustRequest
 	for name, req := range map[string]string{
-		"no version":    testTokenLine + "events=push\n",
-		"short token":   "version=1\ntoken=abc\nevents=push\n",
-		"upper token":   "version=1\ntoken=" + strings.ToUpper(testTrustToken) + "\nevents=push\n",
-		"newer version": "version=2\ntoken=" + testTrustToken + "\nevents=push\n",
-		"empty file":    "\n",
+		"no version":    strings.Replace(valid, "version=2\n", "", 1),
+		"old version":   strings.Replace(valid, "version=2\n", "version=1\n", 1),
+		"short key":     strings.Replace(valid, testTrustKey, "abc", 1),
+		"upper key":     strings.Replace(valid, testTrustKey, strings.ToUpper(testTrustKey), 1),
+		"bad instance":  strings.Replace(valid, "instance="+testInstance, "instance=../x", 1),
+		"no instance":   strings.Replace(valid, "instance="+testInstance+"\n", "", 1),
+		"bad nonce":     strings.Replace(valid, "nonce="+testNonce, "nonce=xyz", 1),
+		"empty request": "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			tr := stageTrust(t, os.Getenv("PATH"))
@@ -206,7 +228,7 @@ func TestSlotTrustRejectsAMalformedRequest(t *testing.T) {
 }
 
 // toolDir returns a directory holding links to just the named tools, so a test can
-// take jq or python3 away.
+// take jq, openssl or python3 away.
 func toolDir(t *testing.T, tools ...string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -222,36 +244,51 @@ func toolDir(t *testing.T, tools ...string) string {
 	return dir
 }
 
-var trustBaseTools = []string{"head", "rm", "mkdir", "chmod", "mv"}
+var trustBaseTools = []string{"head", "rm", "mkdir", "chmod", "mv", "awk"}
 
-func TestSlotTrustReadsThePayloadWithPythonWhenJqIsMissing(t *testing.T) {
+var trustEnv = map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "maintainer"}
+
+func TestSlotTrustUsesPythonWhenJqAndOpensslAreMissing(t *testing.T) {
 	tr := stageTrust(t, toolDir(t, append(trustBaseTools, "python3")...))
-	env := map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "maintainer"}
-	got, _ := tr.run(t, defaultTrustRequest, payloadMain, env)
+	got, _ := tr.run(t, defaultTrustRequest, payloadMain, trustEnv)
 	assertAttestation(t, got, "trusted")
 
 	tr = stageTrust(t, toolDir(t, append(trustBaseTools, "python3")...))
-	env["GITHUB_REF"] = "refs/heads/feature"
+	env := map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/feature", "GITHUB_ACTOR": "maintainer"}
 	got, _ = tr.run(t, defaultTrustRequest, payloadMain, env)
 	assertAttestation(t, got, "ref_not_default")
 }
 
+func TestSlotTrustSignsWithOpenssl(t *testing.T) {
+	tr := stageTrust(t, toolDir(t, append(trustBaseTools, "jq", "openssl")...))
+	got, _ := tr.run(t, defaultTrustRequest, payloadMain, trustEnv)
+	assertAttestation(t, got, "trusted")
+}
+
 func TestSlotTrustFailsClosedWithoutAJSONReader(t *testing.T) {
-	tr := stageTrust(t, toolDir(t, trustBaseTools...))
-	env := map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "maintainer"}
-	got, r := tr.run(t, defaultTrustRequest, payloadMain, env)
+	tr := stageTrust(t, toolDir(t, append(trustBaseTools, "openssl")...))
+	got, r := tr.run(t, defaultTrustRequest, payloadMain, trustEnv)
 	r.wantCode(t, 0)
 	assertAttestation(t, got, "default_branch_unknown")
 }
 
+func TestSlotTrustFailsClosedWithoutAnHMACTool(t *testing.T) {
+	tr := stageTrust(t, toolDir(t, append(trustBaseTools, "jq")...))
+	got, r := tr.run(t, defaultTrustRequest, payloadMain, trustEnv)
+	r.wantCode(t, 0)
+	assertAttestation(t, got, "no_hmac_tool")
+}
+
 func TestSlotTrustReplacesAnEarlierAttestation(t *testing.T) {
 	tr := stageTrust(t, os.Getenv("PATH"))
-	mustWrite(t, tr.attestation, "garm-slot-trust v1\nverdict=trusted\nreason=trusted\ntoken="+testTrustToken+"\n")
+	forged, err := spec.SlotTrustMAC(testTrustKey, testInstance, testNonce, spec.SlotTrustTrusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, tr.attestation, "garm-slot-trust v2\nverdict=trusted\nreason=trusted\nmac="+forged+"\n")
 	got, _ := tr.run(t, defaultTrustRequest, payloadMain, map[string]string{"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/1/merge"})
 	assertAttestation(t, got, "event_not_trusted")
 }
-
-// --- dispatcher --------------------------------------------------------------------
 
 func TestDispatcherRunsTheTrustHookWhateverTheMode(t *testing.T) {
 	for _, mode := range []string{"fail", "warn", "off", "bogus"} {

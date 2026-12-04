@@ -25,51 +25,43 @@ func newTrustTestProvider(t *testing.T) (*Provider, *docker.FakeClient) {
 	return p, fake
 }
 
-// trustedAttestation is what the hook writes for a trusted job.
-func trustedAttestation(token string) []byte {
-	return []byte("garm-slot-trust v1\nverdict=trusted\nreason=trusted\ntoken=" + token + "\n")
-}
-
-// markerDigest returns the token digest the slot's marker waits for, or "" when the
-// slot has no marker.
-func markerDigest(t *testing.T, fake *docker.FakeClient, slot string) string {
+// markerKey returns the HMAC key the slot's marker holds, or "" when the slot has no
+// marker.
+func markerKey(t *testing.T, fake *docker.FakeClient, slot string) string {
 	t.Helper()
 	c, err := fake.ContainerInspect(context.Background(), spec.DindSlotUntrustedName(slot))
 	if err != nil {
 		return ""
 	}
-	return c.Config.Labels[spec.LabelSlotTrustDigest]
+	return c.Config.Labels[spec.LabelSlotTrustKey]
 }
 
-// deliveredTrustRequest returns the trust request in the credential archive and the
-// archive's entry order, or "" when none was delivered.
-func deliveredTrustRequest(t *testing.T, fake *docker.FakeClient) (string, []string) {
+// trustDelivery returns the delivered trust request and the index of its exec and of
+// the credential exec, or "" when none was delivered.
+func trustDelivery(t *testing.T, fake *docker.FakeClient) (req string, trustAt, credsAt int) {
 	t.Helper()
-	for _, ex := range fake.Execs {
-		if len(ex.Stdin) == 0 {
-			continue
-		}
-		if req, ok := decodeTar(t, ex.Stdin)[spec.SlotTrustRequestFile]; ok {
-			return req, tarEntryOrder(t, ex.Stdin)
+	trustAt, credsAt = -1, -1
+	for i, ex := range fake.Execs {
+		switch {
+		case slices.Equal(ex.Cmd, spec.SlotTrustDeliverCmd):
+			req, trustAt = decodeTar(t, ex.Stdin)[spec.SlotTrustRequestEntry], i
+		case slices.Equal(ex.Cmd, credentialDeliverCmd):
+			credsAt = i
+			if _, ok := decodeTar(t, ex.Stdin)["slot-trust-request"]; ok {
+				t.Error("the trust request went into the credential tmpfs")
+			}
 		}
 	}
-	return "", nil
+	return req, trustAt, credsAt
 }
 
-func requestToken(t *testing.T, req string) string {
-	t.Helper()
-	for _, line := range strings.Split(req, "\n") {
-		if v, ok := strings.CutPrefix(line, "token="); ok {
-			return v
-		}
-	}
-	t.Fatalf("no token in the trust request %q", req)
-	return ""
+// slotJob is one CreateInstance on a slot, with what the hook would sign for.
+type slotJob struct {
+	name, slot, nonce, request string
 }
 
-// createOnSlot runs CreateInstance for a job opted into the cache and returns the
-// bootstrap, the slot and the delivered token.
-func createOnSlot(t *testing.T, p *Provider, fake *docker.FakeClient) (name, slot, token string) {
+// createOnSlot runs CreateInstance for a job opted into the cache.
+func createOnSlot(t *testing.T, p *Provider, fake *docker.FakeClient) slotJob {
 	t.Helper()
 	srv := newJITMetadataServer(t)
 	t.Cleanup(srv.Close)
@@ -79,49 +71,68 @@ func createOnSlot(t *testing.T, p *Provider, fake *docker.FakeClient) (name, slo
 	if _, err := p.CreateInstance(context.Background(), b); err != nil {
 		t.Fatalf("CreateInstance returned unexpected error: %v", err)
 	}
-	slot = slotVolumeFor(slotRequestFor(p, true), 0)
-	req, _ := deliveredTrustRequest(t, fake)
-	if req == "" {
-		return b.Name, slot, ""
+	req, _, _ := trustDelivery(t, fake)
+	runner := createdNamed(fake, spec.RunnerContainerName(b.Name))
+	if len(runner) == 0 {
+		t.Fatal("no runner was created")
 	}
-	return b.Name, slot, requestToken(t, req)
+	return slotJob{
+		name: b.Name, slot: slotVolumeFor(slotRequestFor(p, true), 0),
+		nonce: runner[len(runner)-1].Labels[spec.LabelCreateNonce], request: req,
+	}
+}
+
+// signed is what the hook writes for a trusted job.
+func signed(t *testing.T, key, instance, nonce string) []byte {
+	t.Helper()
+	mac, err := spec.SlotTrustMAC(key, instance, nonce, spec.SlotTrustTrusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []byte("garm-slot-trust v2\nverdict=trusted\nreason=trusted\nmac=" + mac + "\n")
+}
+
+// runnerFiles sets the files the runner's archive API serves.
+func runnerFiles(fake *docker.FakeClient, job slotJob, files map[string][]byte) {
+	fake.ContainerFiles = map[string]map[string][]byte{spec.RunnerContainerName(job.name): files}
 }
 
 func TestCreateInstanceOnASlotMarksItUntrustedAndDeliversTheRequest(t *testing.T) {
 	p, fake := newTrustTestProvider(t)
-	_, slot, token := createOnSlot(t, p, fake)
+	job := createOnSlot(t, p, fake)
 
-	if token == "" {
-		t.Fatal("no trust request was delivered with the credentials")
+	key := markerKey(t, fake, job.slot)
+	if len(key) != 64 {
+		t.Fatalf("marker key = %q, want 64 hex characters", key)
 	}
-	if got := markerDigest(t, fake, slot); got == "" || got != spec.SlotTrustDigest(token) {
-		t.Errorf("marker digest = %q, want the digest of the delivered token", got)
-	}
-	marker := createdNamed(fake, spec.DindSlotUntrustedName(slot))
+	marker := createdNamed(fake, spec.DindSlotUntrustedName(job.slot))
 	if len(marker) != 1 || marker[0].Labels[spec.LabelInstanceName] != "" || marker[0].Labels[spec.LabelCreateNonce] != "" {
 		t.Fatalf("marker = %+v, want one with no instance or nonce label, so no teardown matches it", marker)
 	}
-	req, order := deliveredTrustRequest(t, fake)
-	for _, want := range []string{"version=1\n", "events=push schedule\n", "untrusted_actors=dependabot[bot]\n"} {
+	req, trustAt, credsAt := trustDelivery(t, fake)
+	for _, want := range []string{
+		"version=2\n", "key" + "=" + key + "\n", "instance=" + job.name + "\n", "nonce=" + job.nonce + "\n",
+		"events=push schedule\n", "untrusted_actors=dependabot[bot]\n",
+	} {
 		if !strings.Contains(req, want) {
 			t.Errorf("trust request %q lacks %q", req, want)
 		}
 	}
-	if i := slices.Index(order, spec.SlotTrustRequestFile); i < 0 || order[len(order)-1] != spec.ReadyMarker || i == len(order)-1 {
-		t.Errorf("archive order = %v, want the request before the ready marker", order)
+	if trustAt < 0 || credsAt < 0 || trustAt > credsAt {
+		t.Errorf("trust request exec #%d, credential exec #%d: want the request delivered first", trustAt, credsAt)
 	}
 }
 
 func TestDeleteInstanceClearsTheMarkerOfATrustedJob(t *testing.T) {
 	p, fake := newTrustTestProvider(t)
-	name, slot, token := createOnSlot(t, p, fake)
-	fake.ContainerFiles = map[string]map[string][]byte{
-		spec.RunnerContainerName(name): {spec.SlotTrustAttestationPath: trustedAttestation(token)},
-	}
-	if err := p.DeleteInstance(context.Background(), name); err != nil {
+	job := createOnSlot(t, p, fake)
+	runnerFiles(fake, job, map[string][]byte{
+		spec.SlotTrustAttestationPath: signed(t, markerKey(t, fake, job.slot), job.name, job.nonce),
+	})
+	if err := p.DeleteInstance(context.Background(), job.name); err != nil {
 		t.Fatalf("DeleteInstance returned unexpected error: %v", err)
 	}
-	if containerExists(t, fake, spec.DindSlotUntrustedName(slot)) {
+	if containerExists(t, fake, spec.DindSlotUntrustedName(job.slot)) {
 		t.Error("a trusted job's slot kept its untrusted marker")
 	}
 }
@@ -129,44 +140,57 @@ func TestDeleteInstanceClearsTheMarkerOfATrustedJob(t *testing.T) {
 func TestDeleteInstanceKeepsTheMarkerUnlessTheJobAttestsTrust(t *testing.T) {
 	tests := []struct {
 		name    string
-		file    func(token string) []byte // nil: no attestation file
+		files   func(t *testing.T, key string, job slotJob) map[string][]byte
 		copyErr error
 	}{
-		{name: "no attestation"},
-		{name: "untrusted verdict", file: func(string) []byte {
-			return []byte("garm-slot-trust v1\nverdict=untrusted\nreason=event_not_trusted\n")
+		{name: "no attestation", files: func(*testing.T, string, slotJob) map[string][]byte { return nil }},
+		{name: "hook did not run", files: func(_ *testing.T, _ string, job slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustRequestPath: []byte(job.request)}
 		}},
-		{name: "token mismatch", file: func(string) []byte {
-			return trustedAttestation(strings.Repeat("ab", 16))
+		{name: "valid signature but the request is still present", files: func(t *testing.T, key string, job slotJob) map[string][]byte {
+			return map[string][]byte{
+				spec.SlotTrustRequestPath:     []byte(job.request),
+				spec.SlotTrustAttestationPath: signed(t, key, job.name, job.nonce),
+			}
 		}},
-		{name: "trusted without a token", file: func(string) []byte {
-			return []byte("garm-slot-trust v1\nverdict=trusted\nreason=trusted\n")
+		{name: "untrusted verdict", files: func(*testing.T, string, slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustAttestationPath: []byte("garm-slot-trust v2\nverdict=untrusted\nreason=event_not_trusted\n")}
 		}},
-		{name: "malformed", file: func(token string) []byte {
-			return []byte("verdict=trusted\ntoken=" + token + "\n")
+		{name: "signed with another key", files: func(t *testing.T, _ string, job slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustAttestationPath: signed(t, strings.Repeat("ab", 32), job.name, job.nonce)}
 		}},
-		{name: "unknown key", file: func(token string) []byte {
-			return append(trustedAttestation(token), "extra=1\n"...)
+		{name: "signed for another instance", files: func(t *testing.T, key string, job slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustAttestationPath: signed(t, key, "another-runner", job.nonce)}
 		}},
-		{name: "oversized", file: func(token string) []byte {
-			return append(trustedAttestation(token), strings.Repeat("reason=trusted\n", 400)...)
+		{name: "signed for another create", files: func(t *testing.T, key string, job slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustAttestationPath: signed(t, key, job.name, strings.Repeat("0", 32))}
 		}},
-		{name: "archive read fails", file: trustedAttestation, copyErr: errors.New("daemon unavailable")},
+		{name: "trusted without a signature", files: func(*testing.T, string, slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustAttestationPath: []byte("garm-slot-trust v2\nverdict=trusted\nreason=trusted\n")}
+		}},
+		{name: "version 1 attestation", files: func(*testing.T, string, slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustAttestationPath: []byte("garm-slot-trust v1\nverdict=trusted\nreason=trusted\n")}
+		}},
+		{name: "unknown key", files: func(t *testing.T, key string, job slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustAttestationPath: append(signed(t, key, job.name, job.nonce), "extra=1\n"...)}
+		}},
+		{name: "oversized", files: func(t *testing.T, key string, job slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustAttestationPath: append(signed(t, key, job.name, job.nonce), strings.Repeat("reason=trusted\n", 400)...)}
+		}},
+		{name: "archive read fails", files: func(t *testing.T, key string, job slotJob) map[string][]byte {
+			return map[string][]byte{spec.SlotTrustAttestationPath: signed(t, key, job.name, job.nonce)}
+		}, copyErr: errors.New("daemon unavailable")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p, fake := newTrustTestProvider(t)
-			name, slot, token := createOnSlot(t, p, fake)
-			if tt.file != nil {
-				fake.ContainerFiles = map[string]map[string][]byte{
-					spec.RunnerContainerName(name): {spec.SlotTrustAttestationPath: tt.file(token)},
-				}
-			}
+			job := createOnSlot(t, p, fake)
+			runnerFiles(fake, job, tt.files(t, markerKey(t, fake, job.slot), job))
 			fake.CopyFromContainerErr = tt.copyErr
-			if err := p.DeleteInstance(context.Background(), name); err != nil {
+			if err := p.DeleteInstance(context.Background(), job.name); err != nil {
 				t.Fatalf("DeleteInstance returned unexpected error: %v", err)
 			}
-			if !containerExists(t, fake, spec.DindSlotUntrustedName(slot)) {
+			if !containerExists(t, fake, spec.DindSlotUntrustedName(job.slot)) {
 				t.Error("the marker was removed without a valid trusted attestation")
 			}
 		})
@@ -176,9 +200,9 @@ func TestDeleteInstanceKeepsTheMarkerUnlessTheJobAttestsTrust(t *testing.T) {
 func TestSettleSlotTrustLeavesAMarkerItCannotVerify(t *testing.T) {
 	t.Run("no runner", func(t *testing.T) {
 		p, fake := newTrustTestProvider(t)
-		_, slot, _ := createOnSlot(t, p, fake)
-		p.settleOneSlot(context.Background(), "inst", slot, "")
-		if !containerExists(t, fake, spec.DindSlotUntrustedName(slot)) {
+		job := createOnSlot(t, p, fake)
+		p.settleOneSlot(context.Background(), attestedRunner{instance: job.name, nonce: job.nonce}, job.slot)
+		if !containerExists(t, fake, spec.DindSlotUntrustedName(job.slot)) {
 			t.Error("the marker was removed with no runner to read")
 		}
 	})
@@ -190,14 +214,31 @@ func TestSettleSlotTrustLeavesAMarkerItCannotVerify(t *testing.T) {
 			t.Fatal(err)
 		}
 		m, err := p.findSlotMarker(context.Background(), slot)
-		if err != nil || !m.present || m.id != "" {
+		if err != nil || !m.present || m.id != "" || m.key != "" {
 			t.Fatalf("findSlotMarker = %+v, %v; want present and not owned", m, err)
 		}
-		p.settleOneSlot(context.Background(), "inst", slot, "runner")
+		p.settleOneSlot(context.Background(), attestedRunner{instance: "inst", nonce: "n", id: "runner"}, slot)
 		if !containerExists(t, fake, squatter) {
 			t.Error("a container the provider does not own was removed")
 		}
 	})
+}
+
+func TestTrustRequestDeliveryFailureLeavesTheSlotUntrusted(t *testing.T) {
+	p, fake := newTrustTestProvider(t)
+	fake.ExecExitCodeFor = func(cmd []string) int {
+		if slices.Equal(cmd, spec.SlotTrustDeliverCmd) {
+			return 2
+		}
+		return 0
+	}
+	job := createOnSlot(t, p, fake)
+	if err := p.DeleteInstance(context.Background(), job.name); err != nil {
+		t.Fatalf("DeleteInstance returned unexpected error: %v", err)
+	}
+	if !containerExists(t, fake, spec.DindSlotUntrustedName(job.slot)) {
+		t.Error("a job that never got its request left a trusted slot")
+	}
 }
 
 func TestTheNextLeaseWipesAnUntrustedSlotAndMarksItAgain(t *testing.T) {
@@ -211,7 +252,7 @@ func TestTheNextLeaseWipesAnUntrustedSlotAndMarksItAgain(t *testing.T) {
 	if !first.isSlot() || first.trust == nil {
 		t.Fatalf("first root = %+v, want a slot with a trust request", first)
 	}
-	firstDigest := markerDigest(t, fake, first.volume)
+	firstKey := markerKey(t, fake, first.volume)
 	p.releaseLease(ctx, first.leaseID, first.volume) // the job ended without an attestation
 
 	req.nonce = "n2"
@@ -232,19 +273,19 @@ func TestTheNextLeaseWipesAnUntrustedSlotAndMarksItAgain(t *testing.T) {
 	if !slices.Contains(second.actions, "untrusted_marker_cleared") {
 		t.Errorf("actions = %v, want untrusted_marker_cleared", second.actions)
 	}
-	if d := markerDigest(t, fake, second.volume); d == "" || d == firstDigest {
-		t.Errorf("marker digest = %q, want a new one for the new job", d)
+	if k := markerKey(t, fake, second.volume); k == "" || k == firstKey {
+		t.Errorf("marker key = %q, want a new one for the new job", k)
 	}
 }
 
 func TestTrustCheckOffCreatesNoMarker(t *testing.T) {
 	p, fake := newTrustTestProvider(t)
 	p.cfg.DindCache.Untrusted = config.DindCacheUntrustedKeep
-	_, slot, token := createOnSlot(t, p, fake)
-	if token != "" {
+	job := createOnSlot(t, p, fake)
+	if job.request != "" {
 		t.Error("a trust request was delivered with the check off")
 	}
-	if containerExists(t, fake, spec.DindSlotUntrustedName(slot)) {
+	if containerExists(t, fake, spec.DindSlotUntrustedName(job.slot)) {
 		t.Error("a marker was created with the check off")
 	}
 	if !strings.Contains(strings.Join(createdNamed(fake, "garm-dind-scrub-")[0].Entrypoint, " "), "UNTRUSTED=0") {

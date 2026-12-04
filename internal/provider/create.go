@@ -187,7 +187,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	if err != nil {
 		return guarded(fmt.Errorf("failed to fetch credentials for %q: %w", instanceName, err))
 	}
-	archive, err := metadata.TarArchive(withReadyMarker(p.withSlotTrustRequest(creds, dindRoot)))
+	archive, err := metadata.TarArchive(withReadyMarker(creds))
 	if err != nil {
 		return guarded(fmt.Errorf("failed to build credential archive for %q: %w", instanceName, err))
 	}
@@ -272,6 +272,10 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		}
 		dindID = id
 	}
+
+	// Before the credentials, so the request is in place before the runner can take a
+	// job (ADR-006, Amendments, trusted refs).
+	p.deliverSlotTrustRequest(ctx, runnerID, dindRoot, instanceName, nonce)
 
 	// docker cp cannot write to a running container's user tmpfs, so the tar goes
 	// through exec stdin and never touches host disk (ADR-002).

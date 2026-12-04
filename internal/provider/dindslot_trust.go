@@ -24,33 +24,40 @@ import (
 // a rollback that never reads it) leaves it, and the next lease wipes the slot. The
 // marker is outside every job's reach, unlike a flag inside the slot, which a
 // privileged sidecar's job can write.
+//
+// The attestation is signed with a per-job HMAC key the marker holds, over the
+// instance, its create nonce and the verdict, and a request the hook did not delete
+// voids it. Job code that runs before the hook, on an image without it, or with the
+// sidecar's privileges can still read the key and sign; this is defense in depth.
 
 // slotReasonTrustMarker is the fallback reason when the marker cannot be created.
 const slotReasonTrustMarker = "trust_marker_failed"
 
 // Untrusted reasons the provider adds to the hook's own (spec.ParseSlotTrustAttestation).
 const (
-	trustReasonNoRunner       = "no_runner"
-	trustReasonNoAttestation  = "no_attestation"
-	trustReasonUnreadable     = "attestation_unreadable"
-	trustReasonMalformed      = "attestation_malformed"
-	trustReasonTokenMismatch  = "token_mismatch"
-	trustReasonMarkerNotOwned = "marker_not_owned"
+	trustReasonNoRunner          = "no_runner"
+	trustReasonHookNotRun        = "hook_not_run"
+	trustReasonRequestUnreadable = "request_unreadable"
+	trustReasonNoAttestation     = "no_attestation"
+	trustReasonUnreadable        = "attestation_unreadable"
+	trustReasonMalformed         = "attestation_malformed"
+	trustReasonBadSignature      = "signature_mismatch"
+	trustReasonMarkerNotOwned    = "marker_not_owned"
 )
 
-// slotTrust is the request CreateInstance delivers with the credentials.
+// slotTrust is the request CreateInstance delivers to the runner.
 type slotTrust struct {
-	token string
+	key string
 }
 
-// slotMarker is the untrusted marker found for a slot at lease time.
+// slotMarker is the untrusted marker found for a slot.
 type slotMarker struct {
 	// present is true when any container holds the marker name.
 	present bool
 	// id is set only when the marker is ours to remove.
 	id string
-	// digest is the token digest an owned marker waits for.
-	digest string
+	// key is the HMAC key an owned marker's job signs with.
+	key string
 }
 
 // findSlotMarker looks up the untrusted marker of volume. A container squatting the
@@ -72,7 +79,7 @@ func (p *Provider) findSlotMarker(ctx context.Context, volume string) (slotMarke
 	if labels[spec.LabelManaged] == "true" && labels[spec.LabelControllerID] == p.controllerID &&
 		labels[spec.LabelRole] == spec.RoleDindSlotUntrusted && labels[spec.LabelDindSlot] == volume {
 		m.id = c.ID
-		m.digest = labels[spec.LabelSlotTrustDigest]
+		m.key = labels[spec.LabelSlotTrustKey]
 	}
 	return m, nil
 }
@@ -90,22 +97,22 @@ func (p *Provider) removeSlotMarker(ctx context.Context, m slotMarker) error {
 	return nil
 }
 
-// markSlotUntrusted creates the slot's marker with a fresh token's digest and returns
-// the token for the runner. Its labels carry no instance-name, so no teardown matches it.
+// markSlotUntrusted creates the slot's marker with a fresh HMAC key and returns the
+// key for the runner. Its labels carry no instance-name, so no teardown matches it.
 func (p *Provider) markSlotUntrusted(ctx context.Context, volume string) (*slotTrust, error) {
-	token, digest, err := spec.NewSlotTrustToken()
+	key, err := spec.NewSlotTrustKey()
 	if err != nil {
 		return nil, err
 	}
 	labels := p.ownedHelperLabels(spec.RoleDindSlotUntrusted)
 	labels[spec.LabelDindSlot] = volume
-	labels[spec.LabelSlotTrustDigest] = digest
+	labels[spec.LabelSlotTrustKey] = key
 	cfg, host := spec.BuildStampContainer(p.cfg.DindImage, labels)
 	name := spec.DindSlotUntrustedName(volume)
 	if _, err := p.cli.ContainerCreate(ctx, cfg, host, nil, nil, name); err != nil {
 		return nil, fmt.Errorf("failed to create the untrusted marker %s: %w", name, err)
 	}
-	return &slotTrust{token: token}, nil
+	return &slotTrust{key: key}, nil
 }
 
 // clearSlotMarker removes the slot's marker after its data root was wiped, so the next
@@ -147,18 +154,30 @@ func (p *Provider) applySlotTrust(ctx context.Context, req slotRequest, lease *s
 	return root
 }
 
-// withSlotTrustRequest adds the trust request to the credential files, before the
-// ready marker, when the allocation runs on a slot under the trust check.
-func (p *Provider) withSlotTrustRequest(files []metadata.CredentialFileContent, root dindDataRoot) []metadata.CredentialFileContent {
+// deliverSlotTrustRequest writes the trust request to the runner's writable layer when
+// the allocation runs on a slot under the trust check. A failure only logs: the hook
+// then finds no request, nothing is attested, and the slot is wiped at its next lease.
+func (p *Provider) deliverSlotTrustRequest(ctx context.Context, runnerID string, root dindDataRoot, instance, nonce string) {
 	if root.trust == nil {
-		return files
+		return
 	}
 	dc := p.cfg.DindCache
-	req := metadata.CredentialFileContent{
-		Name:  spec.SlotTrustRequestFile,
-		Bytes: spec.BuildSlotTrustRequest(root.trust.token, dc.TrustedEvents, dc.UntrustedActors),
+	body := spec.BuildSlotTrustRequest(spec.SlotTrustRequest{
+		Key: root.trust.key, Instance: instance, Nonce: nonce,
+		Events: dc.TrustedEvents, UntrustedActors: dc.UntrustedActors,
+	})
+	archive, err := metadata.TarArchive([]metadata.CredentialFileContent{{Name: spec.SlotTrustRequestEntry, Bytes: body}})
+	if err == nil {
+		var code int
+		code, err = p.cli.ExecStream(ctx, runnerID, spec.SlotTrustDeliverCmd, archive)
+		if err == nil && code != 0 {
+			err = fmt.Errorf("exec exited with code %d", code)
+		}
 	}
-	return append(append([]metadata.CredentialFileContent(nil), files...), req)
+	if err != nil {
+		slog.WarnContext(ctx, "CreateInstance: could not deliver the DinD slot trust request; the slot is wiped before its next job",
+			"instance", instance, "dind_slot", root.volume, "error", err)
+	}
 }
 
 // settleSlotTrust reads, before DeleteInstance tears instanceName down, the trust
@@ -187,24 +206,30 @@ func (p *Provider) settleSlotTrust(ctx context.Context, instanceName string) {
 		if c.Labels[spec.LabelRole] != spec.RoleDind || c.Labels[spec.LabelDindState] != spec.DindStateSlot || c.Labels[spec.LabelDindSlot] == "" {
 			continue
 		}
-		p.settleOneSlot(ctx, instanceName, c.Labels[spec.LabelDindSlot], runners[c.Labels[spec.LabelCreateNonce]])
+		nonce := c.Labels[spec.LabelCreateNonce]
+		p.settleOneSlot(ctx, attestedRunner{instance: instanceName, nonce: nonce, id: runners[nonce]}, c.Labels[spec.LabelDindSlot])
 	}
 }
 
+// attestedRunner is the runner whose attestation a slot's trust depends on.
+type attestedRunner struct {
+	instance, nonce, id string
+}
+
 // settleOneSlot checks one runner's attestation against its slot's marker.
-func (p *Provider) settleOneSlot(ctx context.Context, instanceName, volume, runnerID string) {
+func (p *Provider) settleOneSlot(ctx context.Context, r attestedRunner, volume string) {
 	m, err := p.findSlotMarker(ctx, volume)
 	if err != nil || !m.present {
 		if err != nil {
-			slog.WarnContext(ctx, "teardown: DinD slot trust check failed", "instance", instanceName, "dind_slot", volume, "error", err)
+			slog.WarnContext(ctx, "teardown: DinD slot trust check failed", "instance", r.instance, "dind_slot", volume, "error", err)
 		}
 		return // no marker: the trust check was off for this job
 	}
 	verdict, reason := "untrusted", trustReasonMarkerNotOwned
 	if m.id != "" {
-		verdict, reason = p.attestationVerdict(ctx, runnerID, m.digest)
+		verdict, reason = p.attestationVerdict(ctx, r, m.key)
 	}
-	attrs := []any{"instance", instanceName, "dind_slot", volume, "slot_trust", verdict, "slot_trust_reason", reason}
+	attrs := []any{"instance", r.instance, "dind_slot", volume, "slot_trust", verdict, "slot_trust_reason", reason}
 	if verdict != spec.SlotTrustTrusted {
 		slog.InfoContext(ctx, "teardown: DinD slot trust: not attested as trusted; the slot is wiped before its next job", attrs...)
 		return
@@ -217,18 +242,25 @@ func (p *Provider) settleOneSlot(ctx context.Context, instanceName, volume, runn
 	slog.InfoContext(ctx, "teardown: DinD slot trust: attested as trusted; the slot keeps its state", attrs...)
 }
 
-// attestationVerdict reads and checks a runner's attestation. It returns "trusted" and
-// "trusted", or "untrusted" and why.
-func (p *Provider) attestationVerdict(ctx context.Context, runnerID, digest string) (string, string) {
-	if runnerID == "" {
+// attestationVerdict checks a runner's attestation. It returns "trusted" and
+// "trusted", or "untrusted" and why. A request the hook did not delete voids any
+// attestation, since only job code could have written one then.
+func (p *Provider) attestationVerdict(ctx context.Context, r attestedRunner, key string) (string, string) {
+	if r.id == "" {
 		return "untrusted", trustReasonNoRunner
 	}
-	b, err := p.readAttestation(ctx, runnerID)
+	if _, err := p.readRunnerFile(ctx, r.id, spec.SlotTrustRequestPath); err == nil {
+		return "untrusted", trustReasonHookNotRun
+	} else if !cerrdefs.IsNotFound(err) {
+		slog.WarnContext(ctx, "teardown: could not check the DinD slot trust request", "container_id", r.id, "error", err)
+		return "untrusted", trustReasonRequestUnreadable
+	}
+	b, err := p.readRunnerFile(ctx, r.id, spec.SlotTrustAttestationPath)
 	if cerrdefs.IsNotFound(err) {
 		return "untrusted", trustReasonNoAttestation
 	}
 	if err != nil {
-		slog.WarnContext(ctx, "teardown: could not read the DinD slot trust attestation", "container_id", runnerID, "error", err)
+		slog.WarnContext(ctx, "teardown: could not read the DinD slot trust attestation", "container_id", r.id, "error", err)
 		return "untrusted", trustReasonUnreadable
 	}
 	a, err := spec.ParseSlotTrustAttestation(b)
@@ -238,17 +270,18 @@ func (p *Provider) attestationVerdict(ctx context.Context, runnerID, digest stri
 	if a.Verdict != spec.SlotTrustTrusted {
 		return "untrusted", a.Reason
 	}
-	if !a.TrustedFor(digest) {
-		return "untrusted", trustReasonTokenMismatch
+	if !a.TrustedFor(key, r.instance, r.nonce) {
+		return "untrusted", trustReasonBadSignature
 	}
 	return spec.SlotTrustTrusted, spec.SlotTrustTrusted
 }
 
-// readAttestation reads the attestation file through the archive API, which works on
-// the stopped runner an ephemeral job leaves. It reads one regular file, at most
-// spec.SlotTrustAttestationMaxBytes+1 bytes, so an oversized file fails the parse.
-func (p *Provider) readAttestation(ctx context.Context, runnerID string) ([]byte, error) {
-	rc, _, err := p.cli.CopyFromContainer(ctx, runnerID, spec.SlotTrustAttestationPath)
+// readRunnerFile reads one regular file from a runner through the archive API, which
+// works on the stopped runner an ephemeral job leaves. It reads at most
+// spec.SlotTrustMaxBytes+1 bytes, so an oversized file fails the parse. A missing
+// file is a cerrdefs.IsNotFound error.
+func (p *Provider) readRunnerFile(ctx context.Context, runnerID, path string) ([]byte, error) {
+	rc, _, err := p.cli.CopyFromContainer(ctx, runnerID, path)
 	if err != nil {
 		return nil, err
 	}
@@ -256,10 +289,10 @@ func (p *Provider) readAttestation(ctx context.Context, runnerID string) ([]byte
 	tr := tar.NewReader(rc)
 	hdr, err := tr.Next()
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the attestation archive: %w", err)
+		return nil, fmt.Errorf("failed to read the archive of %s: %w", path, err)
 	}
 	if hdr.Typeflag != tar.TypeReg {
-		return nil, errors.New("the attestation is not a regular file")
+		return nil, errors.New(path + " is not a regular file")
 	}
-	return io.ReadAll(io.LimitReader(tr, spec.SlotTrustAttestationMaxBytes+1))
+	return io.ReadAll(io.LimitReader(tr, spec.SlotTrustMaxBytes+1))
 }
