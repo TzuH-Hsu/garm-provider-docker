@@ -203,8 +203,13 @@ func (p *Provider) gcWipeSlot(ctx context.Context, s topology.DindSlotRef, claim
 		slog.WarnContext(ctx, "DinD slot GC: a wipe helper could not be removed; keeping the slot claimed", "dind_slot", s.Name, "error", err)
 		return false
 	}
+	ok := err == nil && res.code == spec.DindSlotExitOK
+	if ok {
+		// Still under the claim: an empty slot has nothing left to distrust.
+		p.clearSlotMarker(ctx, s.Name)
+	}
 	p.releaseLease(ctx, claimID, s.Name)
-	if err != nil || res.code != spec.DindSlotExitOK {
+	if !ok {
 		slog.WarnContext(ctx, "DinD slot GC: wipe failed (continuing)", "dind_slot", s.Name, "reason", reason, "exit_code", res.code, "error", err)
 		return false
 	}

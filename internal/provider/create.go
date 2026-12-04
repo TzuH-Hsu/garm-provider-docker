@@ -273,6 +273,10 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		dindID = id
 	}
 
+	// Before the credentials, so the request is in place before the runner can take a
+	// job (ADR-006, Amendments, trusted refs).
+	p.deliverSlotTrustRequest(ctx, runnerID, dindRoot, instanceName, nonce)
+
 	// docker cp cannot write to a running container's user tmpfs, so the tar goes
 	// through exec stdin and never touches host disk (ADR-002).
 	code, err := p.cli.ExecStream(ctx, runnerID, credentialDeliverCmd, archive)

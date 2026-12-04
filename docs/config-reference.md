@@ -459,6 +459,9 @@ min_free_gib = 10       # below this free space, the scrub wipes the slot and th
 max_idle_days = 14      # slots unused this long are wiped by the GC round; 0 = never
 retain = "pulled"       # "pulled" (default) or "all"
 scrub_timeout_seconds = 300 # 30-600
+untrusted = "wipe"      # "wipe" (default) or "keep"; see "Trusted refs" below
+trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group"]
+untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 ```
 
 | Key | Type | Default | Notes |
@@ -470,6 +473,9 @@ scrub_timeout_seconds = 300 # 30-600
 | `max_idle_days` | integer | `14` | `>= 0`. `0` turns the idle wipe off. A slot volume is never removed by the provider, only emptied. |
 | `retain` | string | `"pulled"` | `pulled` keeps only images whose digest came from a registry. `all` also keeps the build cache of images the jobs built. Every tag is removed either way: a pulled image stays under a `garm-slot-hold-<image ID>` tag, and a job's `docker pull` resolves its usual tag again and reuses the image. |
 | `scrub_timeout_seconds` | integer | `300` | `30`–`600`. The scrub helper is killed after this, and the job falls back to a per-job data root. |
+| `untrusted` | string | `"wipe"` | `wipe`: a slot's state carries forward only from a job that attested a trusted ref; any other job's slot is wiped before the next job. `keep`: no trust check, every job's state carries forward. |
+| `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group"]` | GitHub Actions event names whose jobs may attest a trusted ref. At most 32, each `^[a-z][a-z_]{0,63}$`. |
+| `untrusted_actors` | array of strings | `["dependabot[bot]", "renovate[bot]"]` | Logins whose jobs never attest a trusted ref, matched against both the actor and the triggering actor. At most 32 GitHub logins, optionally with `[bot]`. |
 
 The table is validated only when `enabled = true`, and none of its keys can be
 set from `extra_specs`.
@@ -497,6 +503,35 @@ Who may use it:
   the next job. With `all`, a built image stays until the size cap or the idle
   wipe removes it.
 
+**Trusted refs (`untrusted = "wipe"`).** This is defense in depth, not a
+security boundary: it narrows which jobs can leave state for later jobs of the
+pool, but routing untrusted jobs to a pool without `dind_cache` stays the
+primary control. It follows the cache scoping that hosted CI systems use: a
+cache written by a pull-request or feature-branch job is not restored on the
+default branch, and protected branches keep a cache of their own.
+
+- At the lease, the provider marks the slot untrusted with a fresh per-job key
+  and delivers a request (the key, the instance, its create nonce and the two
+  lists) to the runner's filesystem.
+- Before the first step, the runner image's `slot-trust.sh` hook reads the
+  request, deletes it, and writes an attestation signed with the key
+  (HMAC-SHA256 over the instance, the nonce and the verdict). A job is trusted
+  when its event is in `trusted_events`, neither its actor nor its triggering
+  actor is in `untrusted_actors`, and its ref is the repository's default
+  branch (the merge queue's base for `merge_group`).
+- At teardown the provider reads both files. The slot's mark is cleared only
+  when the request is gone and the attestation says trusted with a valid
+  signature. A request still present (the hook never ran), a missing,
+  malformed or forged attestation, or a runner already gone leaves the mark,
+  and the next lease wipes the slot.
+
+The hook needs `openssl` or `python3` in the runner image, and `jq` or
+`python3` to read the event payload; the shipped images have them. An image
+without the hook never attests, so its slot is wiped before every job and the
+cache does nothing: set `untrusted = "keep"` for such images only if every job
+of the pool is trusted. Privileged job code can still defeat the check, for
+example by reading the request before the hook runs.
+
 What you see:
 
 - Every DinD create logs one `CreateInstance: DinD data root` line with
@@ -505,6 +540,10 @@ What you see:
   taken and the free space.
 - The sidecar carries the labels `garm.docker/dind-state` (`slot` or
   `ephemeral`) and, on a slot, `garm.docker/dind-slot` (the slot volume).
+- At teardown, one `teardown: DinD slot trust` line per slot with
+  `slot_trust` and `slot_trust_reason` (for example `hook_not_run`,
+  `no_attestation`, `signature_mismatch`, or the hook's own reason such as
+  `event_not_trusted`).
 - A slot whose job failed to start, or was rolled back, is wiped before the next
   job. A slot that fails twice in a row is skipped until the idle GC round or an
   operator clears it.

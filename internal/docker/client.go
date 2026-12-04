@@ -89,6 +89,13 @@ type Client interface {
 	// readiness when the logs cannot be read.
 	ContainerTop(ctx context.Context, containerID string, arguments []string) (container.TopResponse, error)
 
+	// CopyFromContainer reads srcPath from a container's filesystem as a tar stream,
+	// as `docker cp` does. Unlike an exec it works on a stopped container, but it
+	// cannot see a user tmpfs. Teardown reads the DinD slot trust attestation with it
+	// after the ephemeral runner has exited (ADR-006). The caller must close the
+	// reader.
+	CopyFromContainer(ctx context.Context, containerID, srcPath string) (io.ReadCloser, container.PathStat, error)
+
 	// NetworkCreate creates a labeled bridge network. It returns a cerrdefs.IsConflict
 	// error when the name is in use: since API 1.44 the daemon always rejects a duplicate
 	// network name. ADR-004 uses the first network created for an allocation as its

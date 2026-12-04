@@ -179,7 +179,10 @@
         "min_free_gib": { "type": "integer", "minimum": 0, "description": "Wipe the leased slot, and the largest idle slot, when the filesystem has less free space. 0 turns the check off. Default 10." },
         "max_idle_days": { "type": "integer", "minimum": 0, "description": "Wipe a slot not leased for this many days. 0 turns it off. Default 14." },
         "retain": { "type": "string", "enum": ["pulled", "all"], "description": "\"pulled\" (default) keeps only registry-pulled images; \"all\" also keeps locally built images and the build cache. Tags that do not match a pulled image's repository are removed under both." },
-        "scrub_timeout_seconds": { "type": "integer", "minimum": 30, "maximum": 600, "description": "Bound on the quarantine helper that scrubs a slot. Default 300." }
+        "scrub_timeout_seconds": { "type": "integer", "minimum": 30, "maximum": 600, "description": "Bound on the quarantine helper that scrubs a slot. Default 300." },
+        "trusted_events": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^[a-z][a-z_]{0,63}$" }, "description": "GitHub Actions events whose jobs may leave slot state for the next job, when they also run on the default branch. Default [\"push\", \"schedule\", \"workflow_dispatch\", \"merge_group\"]." },
+        "untrusted_actors": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,62}(\\[bot\\])?$" }, "description": "Actors whose jobs never count as trusted, checked against both the actor and the triggering actor. Default [\"dependabot[bot]\", \"renovate[bot]\"]." },
+        "untrusted": { "type": "string", "enum": ["wipe", "keep"], "description": "\"wipe\" (default): a slot is wiped before its next job unless the job that last used it attested a trusted ref through the runner image's job-started hook. \"keep\" turns the check off. Defense in depth, not a security boundary." }
       }
     },
     "extra_specs": {

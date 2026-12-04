@@ -47,10 +47,11 @@ readonly DAMAGE_EXIT=10
 readonly CHECK_TIMEOUT_SECONDS=30
 readonly KILL_AFTER_SECONDS=5
 readonly MAX_MESSAGE_BYTES=4096
+readonly TRUST_TIMEOUT_SECONDS=10
 
-dropin_dir="${BASH_SOURCE[0]%/*}"
-[ "$dropin_dir" = "${BASH_SOURCE[0]}" ] && dropin_dir=.
-dropin_dir="$dropin_dir/job-started.d"
+hooks_dir="${BASH_SOURCE[0]%/*}"
+[ "$hooks_dir" = "${BASH_SOURCE[0]}" ] && hooks_dir=.
+dropin_dir="$hooks_dir/job-started.d"
 
 # Print s as a single safe token: lower-cased, limited to a small charset and
 # 32 characters, so an operator-supplied value can never start a workflow
@@ -93,6 +94,28 @@ annotate() {
   printf '::%s title=%s::%s\n' "$1" "$(escape_property "$2")" "$(escape_data "$3")"
 }
 
+have_timeout=0
+command -v timeout >/dev/null 2>&1 && have_timeout=1
+
+# The DinD image cache's trust attestation (slot-trust.sh, ADR-006) runs first and
+# whatever GARM_JOB_HOOKS says: job_hooks governs the damage checks, and a slot
+# whose job wrote no attestation is wiped. Its status is ignored, and only its
+# first line is printed, and only with its fixed prefix, so it cannot start a
+# workflow command.
+if [ -f "$hooks_dir/slot-trust.sh" ]; then
+  trust_out=$(
+    if [ "$have_timeout" -eq 1 ]; then
+      timeout --kill-after="$KILL_AFTER_SECONDS" "$TRUST_TIMEOUT_SECONDS" bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
+    else
+      bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
+    fi | head -c "$MAX_MESSAGE_BYTES"
+  ) || true
+  trust_out=${trust_out%%$'\n'*}
+  case "$trust_out" in
+    "DinD image cache: "*) printf '%s\n' "$trust_out" ;;
+  esac
+fi
+
 mode=$(printf '%s' "${GARM_JOB_HOOKS:-fail}" | tr '[:upper:]' '[:lower:]')
 case "$mode" in
   fail | warn) ;;
@@ -102,9 +125,6 @@ case "$mode" in
     mode=fail
     ;;
 esac
-
-have_timeout=0
-command -v timeout >/dev/null 2>&1 && have_timeout=1
 
 # Run one check. Its exit status is left in rc and its combined output, capped
 # at MAX_MESSAGE_BYTES, in output. The reader drains the pipe after the cap, so
