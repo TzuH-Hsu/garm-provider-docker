@@ -105,6 +105,13 @@ type FakeClient struct {
 	// container stays. It runs under the fake's lock and must not call into the fake.
 	RemoveErrFunc func(name string) error
 
+	// ContainerFiles holds, per container name, the files CopyFromContainer serves,
+	// keyed by absolute path. A missing container or path is NotFound.
+	ContainerFiles map[string]map[string][]byte
+
+	// CopyFromContainerErr, when set, is returned by CopyFromContainer.
+	CopyFromContainerErr error
+
 	// NetworkCreateErr, when set, is returned by NetworkCreate. No network is recorded
 	// unless NetworkCreateErrLeaks is also true.
 	NetworkCreateErr      error

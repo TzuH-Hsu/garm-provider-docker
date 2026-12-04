@@ -70,6 +70,10 @@ const (
 	LabelSlot          = "garm.docker/slot"
 	LabelDindState     = "garm.docker/dind-state"
 	LabelDindSlot      = "garm.docker/dind-slot"
+
+	// LabelSlotTrustDigest is the SHA-256 of the trust token an untrusted marker
+	// waits for (ADR-006, Amendments, trusted refs).
+	LabelSlotTrustDigest = "garm.docker/slot-trust-digest"
 )
 
 // Role values for LabelRole. Containers only.
@@ -99,6 +103,12 @@ const (
 	// RoleDindSlotPrune marks the host-wide burst-guard claim that serialises large
 	// deletes in DinD slots (DindSlotPruneClaimName). It is never started.
 	RoleDindSlotPrune = "dind-slot-prune"
+
+	// RoleDindSlotUntrusted marks a slot untrusted until its job attests a trusted ref
+	// (DindSlotUntrustedName). It is never started, carries no instance-name, so no
+	// teardown or sweep matches it, and the next lease of the slot wipes the slot and
+	// removes it.
+	RoleDindSlotUntrusted = "dind-slot-untrusted"
 )
 
 // Resource kind values for LabelResource. Networks and volumes only.

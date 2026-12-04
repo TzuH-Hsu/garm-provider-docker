@@ -187,7 +187,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	if err != nil {
 		return guarded(fmt.Errorf("failed to fetch credentials for %q: %w", instanceName, err))
 	}
-	archive, err := metadata.TarArchive(withReadyMarker(creds))
+	archive, err := metadata.TarArchive(withReadyMarker(p.withSlotTrustRequest(creds, dindRoot)))
 	if err != nil {
 		return guarded(fmt.Errorf("failed to build credential archive for %q: %w", instanceName, err))
 	}
