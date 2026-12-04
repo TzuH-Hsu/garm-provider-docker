@@ -123,8 +123,11 @@ fails fast. The network, workspace and caches are still provisioned.
 
 ### Storage driver
 
-The provider always creates a dedicated `dind-state` volume and passes an explicit `--storage-driver`
-(`overlay2` by default, `vfs` as the slower, more compatible fallback). Autodetection inside a nested
+The provider always gives the sidecar its own data root and passes an explicit `--storage-driver`
+(`overlay2` by default, `vfs` as the slower, more compatible fallback). The data root is a fresh per-job
+`dind-state` volume, except for `privileged-sidecar` allocations of pools that opt into the DinD image cache: they
+lease a persistent, scrubbed slot instead ([ADR-006](ADR-006-dind-image-cache.md)), which is one daemon's data root
+at a time. Autodetection inside a nested
 container is unreliable on some host filesystems. A pool may choose between the two through `extra_specs`.
 The workflow cannot change it.
 
@@ -135,7 +138,8 @@ The workflow cannot change it.
 passthrough, because a free-form file could set `hosts` (a TCP listener), `storage-driver` or `group`, which
 the provider owns, and `dockerd` refuses to start when an option appears both as a flag and in the file. They
 are provider config only, since a mirror belongs to the host's network, so a pool admin cannot redirect a
-sidecar's pulls. The `dind-state` volume is still fresh for every job. A custom `dind_image` whose
+sidecar's pulls. The `dind-state` volume is still fresh for every job, unless the pool opted into ADR-006's
+image cache. A custom `dind_image` whose
 `daemon.json` sets the same options conflicts with these flags. See [`dind-image-pulls.md`](../dind-image-pulls.md).
 
 ### Container jobs

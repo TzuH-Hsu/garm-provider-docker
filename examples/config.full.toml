@@ -186,6 +186,21 @@ insecure_registries = ["registry.lan.example:5001"]
   # Default: 90. Range 0-600; 0 turns status reporting off.
   timeout_seconds = 90
 
+[dind_cache]
+  # Cross-job DinD image cache (ADR-006). The operator ceiling: a pool also
+  # needs {"dind_cache": true} in its extra_specs and an effective dind_mode of
+  # "privileged-sidecar". Enable it only for pools whose jobs are all trusted;
+  # route dependency-update and fork pull-request jobs to a pool without it.
+  # The other keys are validated only when enabled = true. Values shown are the
+  # defaults. See docs/config-reference.md before enabling or downgrading.
+  enabled = false
+  slots_per_pool = 1          # 1-8 concurrent slots per (repository, pool)
+  max_size_gib = 20           # images + build cache kept per slot
+  min_free_gib = 10           # host free space below which the scrub wipes slots
+  max_idle_days = 14          # idle slots are wiped after this; 0 = never
+  retain = "pulled"           # "pulled" or "all"
+  scrub_timeout_seconds = 300 # 30-600
+
 # Named [flavors.<name>] entries: per-pool overrides for
 # runner_memory/dind_memory/runner_image, selected via extra_specs.flavor.
 # Flavors are optional. A flavor is the only way to vary the runner image per

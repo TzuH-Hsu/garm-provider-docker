@@ -1,13 +1,12 @@
 # ADR-006: Cross-job image cache for DinD runners
 
-Status: Proposed
+Status: Accepted
 
-This is a design for a feature that is not implemented. Implementation is gated on a measurement (phase 0,
-below) whose results have not been collected. The per-job log line that the measurement needs is in the
-provider; the feature itself is not. Nothing here changes behaviour. If it is built, it amends ADR-001 (the
-`dind-state` volume stops being strictly per job for opted-in pools), ADR-003 (a new cache kind), ADR-004 (a
-new job-scoped container role and a teardown ordering rule) and ADR-005 (a new config table and `extra_specs`
-key).
+Implemented behind two opt-ins, off by default. It amends ADR-001 (the `dind-state` volume stops being strictly
+per job for opted-in pools), ADR-003 (a new cache kind), ADR-004 (a new job-scoped container role and a teardown
+ordering rule) and ADR-005 (a new config table and `extra_specs` key). The [Amendments](#amendments) section
+records what changed between the proposal and the implementation; where it and the sections above disagree, the
+Amendments section wins.
 
 ## Context
 
@@ -216,7 +215,11 @@ for keys no longer in use stay as small cruft, reported by ADR-003's log-only GC
 | slot volume squatted or of the wrong identity | reconcile to an alternate name, else per-job volume |
 | another container references the slot | release the lease, per-job volume, warning |
 | scrub and wipe both fail | release the lease, per-job volume, warning |
-| the sidecar fails to start on the slot | normal create failure, rolled back with the lease |
+| a wipe is needed but the burst guard is held elsewhere | release the lease, per-job volume |
+| a slot helper could not be removed | keep the lease until teardown, per-job volume, warning |
+| the slot failed two creates in a row (quarantined) | try the next index, else per-job volume |
+| pool opted in, but the ceiling is off or the mode is not `privileged-sidecar` | per-job volume, info log |
+| the sidecar fails to start on the slot | normal create failure, rolled back with the lease; the slot is dirty |
 
 ### Configuration
 
@@ -269,6 +272,55 @@ usage before and after, actions and free space. Sidecar labels `garm.docker/dind
 show which sidecars use a slot. Slots are listed with
 `docker volume ls --filter label=garm.docker/cache-kind=dind-state`.
 
+## Amendments
+
+Decided during implementation. Each one is covered by unit tests.
+
+- **Tag shadowing under both retain modes.** Under both `"pulled"` and `"all"`, the scrub untags every tag whose
+  repository is not one the image was pulled from (its `RepoDigests`). Under `"all"`, locally built images are
+  kept by ID and through the build cache, but **their tags are removed**, so a later job finds the layers through
+  the build cache and never through a name. Docker deletes an image whose last tag is removed only when nothing
+  else keeps it; under `"all"` its layers stay in the build cache. Tag matching is by repository, so a tag can
+  still point at another pulled image of the same repository.
+- **(a) Low free space also frees an idle slot.** When the scrub finds the filesystem below `min_free_gib`, it
+  wipes the leased slot, and the provider, still holding the burst guard, also wipes the largest idle slot of
+  this controller: one that is not leased and that no container references, chosen from at most 16 probed slots
+  by the usage the last scrub recorded.
+- **(b) Dirty slots and quarantine.** The scrub raises a per-slot attempt count in the data root before it starts
+  the quarantine daemon, and a create clears it only after the sidecar is verified running. A sidecar that fails
+  to start, a rolled-back create, or a provider killed mid-scrub therefore leaves the slot dirty, and the next
+  lease wipes it before use. A slot that fails two creates in a row is quarantined: the next lease skips it for
+  the next index, or falls back to a per-job data root, until the idle GC round wipes it or an operator clears
+  it. One bad data root never fails every create of a pool. Two failures that were not the slot's fault (a
+  credential fetch, say) also quarantine it; the cost is one wipe.
+- **(c) Downgrades.** Older binaries reject unknown `extra_specs` keys. Before downgrading below the release that
+  adds this feature, remove `dind_cache` from every pool, then downgrade.
+- **(d) Observability.** One `CreateInstance: DinD data root` line per DinD create carries `dind_state`,
+  `fallback_reason`, `dind_slot`, `slot_index`, `scrub_ms`, images and build-cache bytes before and after,
+  `actions` and `free_bytes`. Every sidecar carries `garm.docker/dind-state`, and a slot sidecar also
+  `garm.docker/dind-slot`.
+- **Correctness wipes need the burst guard too.** A marker mismatch, a dirty slot or a daemon that does not
+  become ready all need a wipe. Without the guard the helper deletes nothing and exits, and the create falls
+  back. Scrubbing the previous job's state (containers, volumes, untagging) does not need the guard; trimming
+  for the cap does, and without it is deferred to a later lease.
+- **The scrub helper is job-scoped.** It carries the allocation's `instance-name` and `create-nonce`, so the
+  rollback, the teardown and the sweep remove it, before the lease. The teardown rule covers it: a lease is kept
+  while the allocation's sidecar **or** a slot helper could not be removed. This holds in `TeardownAllocation`,
+  the nonce-keyed rollback and `TeardownAll`, which share one removal path. If a helper cannot be removed during
+  the create, the lease stays until teardown and the create falls back.
+- **Timeouts.** `scrub_timeout_seconds` is 30 to 600. The helper runs under `timeout -s KILL`, and the provider
+  waits 30 s longer, which stays under the 15-minute leaked-helper bound and the 20-minute in-flight deadline.
+  The burst guard is reaped as stale after 45 minutes, longer than a scrub, a wipe and one idle-slot wipe.
+- **Idle GC round.** Every 6 hours per controller, on its own throttle stamp, at most 8 probes and 2 wipes. It also
+  clears quarantined slots and slots that hold data but no marker. It needs the burst guard and the dind image
+  present locally, and skips the round otherwise. Its claims and helpers carry `role=cache-helper` without an
+  instance name, so the leaked-helper reaper removes them if their provider dies.
+- **Ineligible opt-ins fall back instead of failing.** `ValidatePoolInfo` rejects `dind_cache` when the ceiling is
+  off or the effective mode is not `privileged-sidecar`, but `CreateInstance` does not: it logs and uses a per-job
+  data root. Turning the ceiling off is then a safe rollback that never fails a create, even before pools are
+  edited.
+- **Lease and slot sidecar labels.** The lease also carries `create-nonce` and `garm.docker/dind-slot`.
+
 ## Alternatives considered
 
 - **Scrub inside the job's sidecar before credential delivery.** It saves one daemon start per job, but
@@ -296,10 +348,11 @@ show which sidecars use a slot. Slots are listed with
 
 0. **Measure first.** Collect, per DinD job, the bytes the sidecar wrote and the size of the images it held. The
    provider logs one `teardown: DinD sidecar IO` line per DinD allocation for this
-   ([`dind-image-pulls.md`](../dind-image-pulls.md#measuring-what-a-job-writes-the-teardown-log-line)). The gate is
-   to implement the feature only if pulls and extraction account for more than half of the bytes a DinD job
-   writes. The comparison is in bytes and not durations, because a degraded disk distorts timings. Phase 0 is not
-   complete.
+   ([`dind-image-pulls.md`](../dind-image-pulls.md#measuring-what-a-job-writes-the-teardown-log-line)). The
+   proposal gated the feature on pulls alone being more than half of the bytes a DinD job writes. That threshold
+   is replaced by an operator decision based on the measured share of builds plus pulls: on the maintainer's
+   host, image builds were a large share of DinD writes, and builds are what `retain = "all"` keeps. The
+   comparison stays in bytes and not durations, because a degraded disk distorts timings.
 1. Implement behind both opt-ins, `privileged-sidecar` only, with unit tests and live tests on a development
    daemon and not a production host.
 2. Run the real-job gate with a `--dind-cache` option and one runner, so consecutive jobs share the slot: job A
@@ -307,8 +360,8 @@ show which sidecars use a slot. Slots are listed with
    finds the pulled image before any pull and none of A's leftovers; the sidecar mounts the slot volume and no
    per-job `dind-state` volume exists; the lease is gone afterwards and the slot remains. A variant with
    `max_size_gib = 1` shows the image prune and an empty start.
-3. Release in a minor version with matching updates to ADR-001, ADR-003, ADR-004 and ADR-005 and to
-   `docs/config-reference.md`.
+3. Release in a minor version. ADR-001, ADR-003, ADR-004, ADR-005 and `docs/config-reference.md` are updated with
+   the implementation.
 4. Enable for one trusted repository with `slots_per_pool = 1` and `retain = "pulled"`, compare with the phase 0
    numbers, then decide on `retain = "all"` and other repositories.
 
