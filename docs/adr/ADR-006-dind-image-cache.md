@@ -186,7 +186,10 @@ The script:
    summary that the provider logs.
 
 If the helper fails or times out, the provider wipes the slot with a second helper under the same lease and
-continues with the empty slot. If that also fails, it releases the lease and falls back.
+continues with the empty slot. If that also fails, it releases the lease and falls back. The scrub fails closed:
+a query it cannot read (the container, plugin or image list, an image inspect, the swarm state, the usage, or
+the free space when `min_free_gib` is set) fails the scrub instead of reading as empty, and a marker or data root
+it cannot read counts as foreign, so the slot is wiped.
 
 ### Size cap and GC
 

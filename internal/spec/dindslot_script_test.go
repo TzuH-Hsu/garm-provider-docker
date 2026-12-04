@@ -19,17 +19,21 @@ exec sleep 60
 `
 
 // stubDocker answers the commands the script runs from files in $STUB_STATE: df (the
-// system df output), ps (container IDs) and inspect (one "id|digests|tags" line per
-// image). rmi edits inspect, so the script's verification pass sees the result.
+// system df output), ps (container IDs), info (the swarm state, "inactive" when
+// absent) and inspect (one "id|digests|tags" line per image). rmi edits inspect, so
+// the script's verification pass sees the result. A file fail.<cmd> or
+// fail.<cmd>.<subcmd> makes that command exit 1 with no output.
 const stubDocker = `#!/bin/sh
 S="$STUB_STATE"
 echo "$*" >> "$S/calls"
+[ -f "$S/fail.$1" ] && exit 1
+[ -n "$2" ] && [ -f "$S/fail.$1.$2" ] && exit 1
 case "$1" in
 version|volume|network|builder|swarm|plugin) exit 0 ;;
 system) cat "$S/df" ;;
 ps) cat "$S/ps" 2>/dev/null ;;
 rm) : > "$S/ps" ;;
-info) echo inactive ;;
+info) if [ -f "$S/info" ]; then cat "$S/info"; else echo inactive; fi ;;
 image)
   [ -f "$S/inspect" ] || exit 0
   case "$2" in
@@ -287,5 +291,161 @@ func TestDindSlotScriptGCWipeEmptiesAndClearsQuarantine(t *testing.T) {
 	entries, _ := os.ReadDir(root)
 	if len(entries) != 0 {
 		t.Errorf("gcwipe left %d entries", len(entries))
+	}
+}
+
+// dindSlotExitScrubFailed is the script's exit code for a failed scrub or cap, which
+// makes the provider wipe the slot with a second helper.
+const dindSlotExitScrubFailed = 23
+
+// failingTool is a stub for a system tool the script runs, which always fails.
+const failingTool = "#!/bin/sh\nexit 2\n"
+
+// TestDindSlotScriptChecksEveryDockerQuery guards the fail-closed rule in the script's
+// text: every docker query whose output the scrub trusts is checked, so a failure
+// cannot read as an empty, clean result.
+func TestDindSlotScriptChecksEveryDockerQuery(t *testing.T) {
+	t.Parallel()
+	script := DindSlotHelperScript(scrubSpec("pulled", true))
+	queries := 0
+	for _, line := range strings.Split(script, "\n") {
+		if !strings.Contains(line, "=$(docker ") {
+			continue
+		}
+		queries++
+		if !strings.HasSuffix(strings.TrimSpace(line), "|| return 1") {
+			t.Errorf("docker query is not checked: %q", strings.TrimSpace(line))
+		}
+	}
+	if queries < 7 {
+		t.Errorf("found %d docker queries, want at least 7", queries)
+	}
+	for _, want := range []string{
+		`if ! have=$(head -n 1 "$MARKER"); then`,
+		`elif ! entries=$(ls -A "$D"); then`,
+		`act free_unknown; finish 23`,
+		`usage || { act usage_unknown; return 1; }`,
+		`[ -z "$left" ] || { act cap_prune_incomplete; return 1; }`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("script lacks %q", want)
+		}
+	}
+}
+
+func TestDindSlotScriptFailsClosedWhenADockerQueryFails(t *testing.T) {
+	t.Parallel()
+	const pulled = "sha256:a|reg.example/app@sha256:1|reg.example/app:1\n"
+	for _, tc := range []struct {
+		name    string
+		fail    string // the stub state file that makes the query fail
+		info    *string
+		actions string
+	}{
+		{name: "image inspect", fail: "fail.image.inspect", actions: "scrub_failed"},
+		{name: "image list", fail: "fail.image.ls", actions: "scrub_failed"},
+		{name: "container list", fail: "fail.ps", actions: "scrub_failed"},
+		{name: "plugin list", fail: "fail.plugin.ls", actions: "scrub_failed"},
+		{name: "swarm state", fail: "fail.info", actions: "scrub_failed"},
+		{name: "empty swarm state", info: new(string), actions: "scrub_failed"},
+		{name: "usage", fail: "fail.system.df", actions: "usage_unknown,cap_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, run, bin, state := scriptEnv(t)
+			writeFile(t, filepath.Join(state, "inspect"), pulled, 0o644)
+			if tc.fail != "" {
+				writeFile(t, filepath.Join(state, tc.fail), "", 0o644)
+			}
+			if tc.info != nil {
+				writeFile(t, filepath.Join(state, "info"), *tc.info, 0o644)
+			}
+			r := runScript(t, scrubSpec("pulled", true), root, run, bin, state)
+			if r.code != dindSlotExitScrubFailed || !strings.Contains(r.summary.Actions, tc.actions) {
+				t.Fatalf("exit = %d, actions %q; want %d and %q\n%s", r.code, r.summary.Actions, dindSlotExitScrubFailed, tc.actions, r.out)
+			}
+			if got := readFile(t, filepath.Join(root, dindSlotAttemptsFile)); got != "1" {
+				t.Errorf("attempts = %q, want 1 so the slot stays dirty", got)
+			}
+			if readFile(t, filepath.Join(root, dindSlotMarkerFile)) != "" {
+				t.Error("a failed scrub wrote the marker")
+			}
+		})
+	}
+}
+
+func TestDindSlotScriptFailsWhenTheCapPruneLeavesImages(t *testing.T) {
+	t.Parallel()
+	root, run, bin, state := scriptEnv(t)
+	writeFile(t, filepath.Join(state, "inspect"), "sha256:a|reg.example/app@sha256:1|reg.example/app:1\n", 0o644)
+	writeFile(t, filepath.Join(state, "fail.rmi"), "", 0o644)
+	s := scrubSpec("pulled", true)
+	s.MaxBytes = 1 << 20
+	r := runScript(t, s, root, run, bin, state)
+	if r.code != dindSlotExitScrubFailed || !strings.Contains(r.summary.Actions, "cap_prune_incomplete") {
+		t.Fatalf("exit = %d, actions %q\n%s", r.code, r.summary.Actions, r.out)
+	}
+}
+
+func TestDindSlotScriptFailsWhenFreeSpaceIsUnknown(t *testing.T) {
+	t.Parallel()
+	root, run, bin, state := scriptEnv(t)
+	writeFile(t, filepath.Join(bin, "df"), failingTool, 0o755)
+	s := scrubSpec("pulled", true)
+	s.MinFreeBytes = 1 << 30
+	r := runScript(t, s, root, run, bin, state)
+	if r.code != dindSlotExitScrubFailed || !strings.Contains(r.summary.Actions, "free_unknown") {
+		t.Fatalf("with min_free set: exit = %d, actions %q\n%s", r.code, r.summary.Actions, r.out)
+	}
+
+	root, run, bin, state = scriptEnv(t)
+	writeFile(t, filepath.Join(bin, "df"), failingTool, 0o755)
+	r = runScript(t, scrubSpec("pulled", true), root, run, bin, state)
+	if r.code != DindSlotExitOK {
+		t.Fatalf("with min_free off, an unknown free space must not fail: exit = %d\n%s", r.code, r.out)
+	}
+}
+
+func TestDindSlotScriptTreatsAnUnreadableSlotAsForeign(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, tool, reason string
+		marker             bool
+	}{
+		{name: "data root not listable", tool: "ls", reason: "unlistable"},
+		{name: "marker not readable", tool: "head", reason: "marker_unreadable", marker: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, run, bin, state := scriptEnv(t)
+			writeFile(t, filepath.Join(bin, tc.tool), failingTool, 0o755)
+			writeFile(t, filepath.Join(root, "image-data"), "x", 0o644)
+			if tc.marker {
+				writeFile(t, filepath.Join(root, dindSlotMarkerFile), "engine=27.3 driver=overlay2\n", 0o644)
+			}
+			r := runScript(t, scrubSpec("pulled", false), root, run, bin, state)
+			if r.code != DindSlotExitDeleteDeferred || !strings.Contains(r.summary.Actions, "wipe_deferred:"+tc.reason) {
+				t.Fatalf("without the guard: exit = %d, actions %q\n%s", r.code, r.summary.Actions, r.out)
+			}
+			if readFile(t, filepath.Join(root, "image-data")) != "x" {
+				t.Error("a deferred wipe deleted data")
+			}
+			r = runScript(t, scrubSpec("pulled", true), root, run, bin, state)
+			if !strings.Contains(r.summary.Actions, "wipe:"+tc.reason) {
+				t.Fatalf("with the guard: exit = %d, actions %q\n%s", r.code, r.summary.Actions, r.out)
+			}
+			if _, err := os.Stat(filepath.Join(root, "image-data")); !os.IsNotExist(err) {
+				t.Error("an unreadable slot was not wiped")
+			}
+		})
+	}
+}
+
+func TestDindSlotScriptKeepsAnEmptySlotWithoutAWipe(t *testing.T) {
+	t.Parallel()
+	root, run, bin, state := scriptEnv(t)
+	r := runScript(t, scrubSpec("pulled", true), root, run, bin, state)
+	if r.code != DindSlotExitOK || strings.Contains(r.summary.Actions, "wipe") {
+		t.Fatalf("exit = %d, actions %q; an empty data root needs no wipe\n%s", r.code, r.summary.Actions, r.out)
 	}
 }

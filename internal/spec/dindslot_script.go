@@ -273,14 +273,16 @@ usage() {
 # apply=0 only counts them. A tag is kept only if its repository is one the image was
 # pulled from (its RepoDigests), under both retain modes, so a retag cannot shadow a
 # registry name. An image with no digest was built, committed or loaded: removed
-# under "pulled", untagged under "all".
+# under "pulled", untagged under "all". Every query fails the pass when it fails, so
+# an unreadable image list never counts as clean.
 image_pass() {
   apply=$1
   bad=0
   ids=$(docker image ls -aq --no-trunc) || return 1
   ids=$(printf '%s\n' $ids | sort -u)
   [ -n "$ids" ] || { echo 0; return 0; }
-  info=$(docker image inspect --format '{{.ID}}|{{join .RepoDigests " "}}|{{join .RepoTags " "}}' $ids 2>/dev/null)
+  info=$(docker image inspect --format '{{.ID}}|{{join .RepoDigests " "}}|{{join .RepoTags " "}}' $ids 2>/dev/null) || return 1
+  [ -n "$info" ] || return 1
   while IFS='|' read -r id digests tags; do
     [ -n "$id" ] || continue
     if [ -z "$digests" ] && [ "$RETAIN" = pulled ]; then
@@ -313,7 +315,11 @@ scrub() {
   p=$(docker plugin ls -q) || return 1
   if [ -n "$p" ]; then docker plugin rm -f $p >/dev/null || return 1; act plugins; fi
   st=$(docker info --format '{{.Swarm.LocalNodeState}}') || return 1
-  case "$st" in ''|inactive) ;; *) docker swarm leave --force >/dev/null || return 1; act swarm_leave ;; esac
+  case "$st" in
+  inactive) ;;
+  '') return 1 ;;
+  *) docker swarm leave --force >/dev/null || return 1; act swarm_leave ;;
+  esac
   if [ "$RETAIN" = pulled ]; then docker builder prune -af >/dev/null || return 1; fi
   n=$(image_pass 1) || return 1
   [ "$n" = 0 ] || act "images:$n"
@@ -322,22 +328,27 @@ scrub() {
   return 0
 }
 
+# cap fails when it cannot read the usage or the image list, or when images remain
+# after its prune, so the caller wipes the slot instead of keeping one over the cap.
 cap() {
-  usage || { act usage_unknown; return 0; }
+  usage || { act usage_unknown; return 1; }
   half=$((MAX_BYTES / 2))
   if [ "$RETAIN" = all ] && [ "$bc" -gt "$half" ]; then
     if [ "$ALLOW_DELETE" = 1 ]; then
       docker builder prune -af --keep-storage "$half" >/dev/null 2>&1 || docker builder prune -af >/dev/null || return 1
       act build_cache_trim
-      usage || { act usage_unknown; return 0; }
+      usage || { act usage_unknown; return 1; }
     else
       act cap_deferred
     fi
   fi
   if [ $((img + bc)) -gt "$MAX_BYTES" ]; then
     if [ "$ALLOW_DELETE" = 1 ]; then
-      ids=$(docker image ls -aq --no-trunc | sort -u)
+      ids=$(docker image ls -aq --no-trunc) || return 1
+      ids=$(printf '%s\n' $ids | sort -u)
       [ -z "$ids" ] || docker rmi -f $ids >/dev/null 2>&1
+      left=$(docker image ls -aq) || return 1
+      [ -z "$left" ] || { act cap_prune_incomplete; return 1; }
       act cap_prune
     else
       act cap_deferred
@@ -376,13 +387,18 @@ esac
 if [ "$attempts" -ge 2 ]; then act quarantined; summary; exit 10; fi
 reason=""
 [ "$attempts" -ge 1 ] && reason=dirty
-have=""
-[ -f "$MARKER" ] && have=$(head -n 1 "$MARKER")
+# A marker or data root that cannot be read is treated as foreign, never as empty.
 if [ -z "$reason" ]; then
-  if [ -z "$have" ]; then
-    [ -n "$(ls -A "$D" | grep -v '^\.garm-slot')" ] && reason=no_marker
-  elif [ "$have" != "$want" ]; then
-    reason=marker_mismatch
+  if [ -f "$MARKER" ]; then
+    if ! have=$(head -n 1 "$MARKER"); then
+      reason=marker_unreadable
+    elif [ "$have" != "$want" ]; then
+      reason=marker_mismatch
+    fi
+  elif ! entries=$(ls -A "$D"); then
+    reason=unlistable
+  elif [ -n "$entries" ] && printf '%s\n' "$entries" | grep -qv '^\.garm-slot'; then
+    reason=no_marker
   fi
 fi
 if [ -n "$reason" ]; then
@@ -407,8 +423,10 @@ scrub || { act scrub_failed; finish 23; }
 cap || { act cap_failed; finish 23; }
 
 wiped=0
+# The df pipeline's status is awk's, so a failed df shows up as missing output.
 free_kib=$(df -Pk "$D" 2>/dev/null | awk 'NR==2 {print $4}')
 case "$free_kib" in ''|*[!0-9]*) free_kib="" ;; esac
+if [ -z "$free_kib" ] && [ "$MIN_FREE_BYTES" -gt 0 ]; then act free_unknown; finish 23; fi
 if [ -n "$free_kib" ] && [ "$MIN_FREE_BYTES" -gt 0 ] && [ $((free_kib * 1024)) -lt "$MIN_FREE_BYTES" ]; then
   low_free=1
   if [ "$ALLOW_DELETE" = 1 ]; then
