@@ -100,6 +100,11 @@ type FakeClient struct {
 	// RemoveErr, when set, is returned by ContainerRemove.
 	RemoveErr error
 
+	// RemoveErrFunc, when set, is asked with the container's name before each
+	// ContainerRemove of an existing container; a non-nil result is returned and the
+	// container stays. It runs under the fake's lock and must not call into the fake.
+	RemoveErrFunc func(name string) error
+
 	// NetworkCreateErr, when set, is returned by NetworkCreate. No network is recorded
 	// unless NetworkCreateErrLeaks is also true.
 	NetworkCreateErr      error
@@ -739,6 +744,11 @@ func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, _ co
 	c := f.find(containerID)
 	if c == nil {
 		return notFoundf("container %s not found", containerID)
+	}
+	if f.RemoveErrFunc != nil {
+		if err := f.RemoveErrFunc(c.name); err != nil {
+			return err
+		}
 	}
 	delete(f.containers, c.id)
 	c.wakeLogFollowers()
