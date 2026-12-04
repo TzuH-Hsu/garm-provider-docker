@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/docker/api/types/volume"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
@@ -454,5 +456,103 @@ func TestWipeLargestIdleSlotPicksTheLargestOtherSlot(t *testing.T) {
 	wipes := createdNamed(fake, "garm-dind-gcwipe-")
 	if len(wipes) != 1 || wipes[0].Mounts[0].Source != slotVolumeFor(req, 1) {
 		t.Errorf("wipes = %+v, want slot 1 (the largest that is not the leased one)", wipes)
+	}
+}
+
+// replaceVolume removes name and recreates it with labels, as if it had been freed
+// and reused between the GC's listing and its claim.
+func replaceVolume(t *testing.T, fake *docker.FakeClient, name string, labels map[string]string) {
+	t.Helper()
+	if err := fake.VolumeRemove(context.Background(), name, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fake.VolumeCreate(context.Background(), volume.CreateOptions{Name: name, Labels: labels}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDindSlotGCSkipsAVolumeReplacedSinceTheListing(t *testing.T) {
+	for name, replacement := range map[string]func(p *Provider, req slotRequest) map[string]string{
+		"foreign volume": func(*Provider, slotRequest) map[string]string {
+			return map[string]string{"owner": "someone-else"}
+		},
+		"another slot's identity": func(p *Provider, req slotRequest) map[string]string {
+			return p.slotIdentity(req, 1).Labels(time.Now())
+		},
+		"another controller's slot": func(p *Provider, req slotRequest) map[string]string {
+			id := p.slotIdentity(req, 0)
+			id.ControllerID = "other-controller"
+			return id.Labels(time.Now())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, fake := newSlotTestProvider(t)
+			h := &helperScript{codes: map[string][]int{"garm-dind-gcwipe-": {0}}}
+			h.install(fake)
+			req := slotRequestFor(p, true)
+			// Data and no marker: the GC would wipe the listed slot.
+			seedSlots(t, p, fake, req, 1, func(int) string { return "slot - 0 100 used" })
+			refs, err := p.topo.ListDindSlotVolumes(context.Background())
+			if err != nil || len(refs) != 1 {
+				t.Fatalf("ListDindSlotVolumes = %v, %v", refs, err)
+			}
+			replaceVolume(t, fake, refs[0].Name, replacement(p, req))
+
+			p.dindSlotGCRound(context.Background(), refs)
+			if len(h.ran()) != 0 {
+				t.Error("the GC wiped a volume that replaced the listed slot")
+			}
+			if containerExists(t, fake, spec.DindSlotLeaseName(refs[0].Name)) {
+				t.Error("the claim on the replaced volume was not released")
+			}
+		})
+	}
+}
+
+func TestDindSlotGCStillWipesAnUnchangedSlot(t *testing.T) {
+	p, fake := newSlotTestProvider(t)
+	h := &helperScript{codes: map[string][]int{"garm-dind-gcwipe-": {0}}}
+	h.install(fake)
+	req := slotRequestFor(p, true)
+	seedSlots(t, p, fake, req, 1, func(int) string { return "slot - 0 100 used" })
+	refs, err := p.topo.ListDindSlotVolumes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.dindSlotGCRound(context.Background(), refs)
+	if len(h.ran()) != 1 {
+		t.Errorf("helper runs = %v, want one wipe of the unchanged slot", h.ran())
+	}
+}
+
+func TestDindSlotGCVisitsEverySlotAcrossRounds(t *testing.T) {
+	p, fake := newSlotTestProvider(t)
+	(&helperScript{codes: map[string][]int{"garm-dind-gcwipe-": {0}}}).install(fake)
+	req := slotRequestFor(p, true)
+	const slots = dindSlotGCMaxProbes + 4
+	// Recently leased: probed, never wiped, so a capped round never shrinks the set.
+	seedSlots(t, p, fake, req, slots, func(int) string { return fmt.Sprintf("slot %d 0 100 used", time.Now().Unix()) })
+	refs, err := p.topo.ListDindSlotVolumes(context.Background())
+	if err != nil || len(refs) != slots {
+		t.Fatalf("ListDindSlotVolumes = %d refs, %v", len(refs), err)
+	}
+	// One fixed order for every round, as a daemon listing in a stable order gives.
+	sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
+
+	visited := map[string]bool{}
+	seen := 0
+	for round := 0; round < 40 && len(visited) < slots; round++ {
+		p.dindSlotGCRound(context.Background(), refs)
+		claims := createdNamed(fake, "garm-dind-lease-")
+		if n := len(claims) - seen; n > dindSlotGCMaxProbes {
+			t.Fatalf("round %d probed %d slots, over the cap of %d", round, n, dindSlotGCMaxProbes)
+		}
+		for _, c := range claims[seen:] {
+			visited[c.Mounts[0].Source] = true
+		}
+		seen = len(claims)
+	}
+	if len(visited) != slots {
+		t.Errorf("visited %d of %d slots in 40 rounds; a stable listing order starves the slots past the probe cap", len(visited), slots)
 	}
 }

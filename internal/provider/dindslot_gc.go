@@ -3,7 +3,10 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
@@ -87,10 +90,23 @@ func (p *Provider) runDindSlotGC(ctx context.Context) {
 		return
 	}
 	defer guard.release(ctx, p)
+	p.dindSlotGCRound(ctx, slots)
+}
 
+// shuffledSlots returns slots in a random order, so the per-round caps reach every
+// slot over successive rounds whatever order the daemon lists them in.
+func shuffledSlots(slots []topology.DindSlotRef) []topology.DindSlotRef {
+	order := slices.Clone(slots)
+	rand.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+	return order
+}
+
+// dindSlotGCRound probes and wipes up to the round's caps, visiting slots in a random
+// order. The caller holds the burst guard.
+func (p *Provider) dindSlotGCRound(ctx context.Context, slots []topology.DindSlotRef) {
 	maxIdle := time.Duration(p.cfg.DindCache.MaxIdleDays) * 24 * time.Hour
 	probes, wipes := 0, 0
-	for _, s := range slots {
+	for _, s := range shuffledSlots(slots) {
 		if probes >= dindSlotGCMaxProbes || wipes >= dindSlotGCMaxWipes {
 			break
 		}
@@ -122,6 +138,13 @@ func (p *Provider) claimAndProbeSlot(ctx context.Context, s topology.DindSlotRef
 		}
 		return "", spec.DindSlotProbe{}, false
 	}
+	// The name may have been freed and reused since the listing: the claim pins
+	// whatever volume holds it now, so its identity is checked before any wipe.
+	if err := p.revalidateClaimedSlot(ctx, s); err != nil {
+		slog.WarnContext(ctx, "DinD slot GC: the claimed volume is not the listed slot; leaving it in place (continuing)", "dind_slot", s.Name, "error", err)
+		p.releaseLease(ctx, claimID, s.Name)
+		return "", spec.DindSlotProbe{}, false
+	}
 	others, err := p.topo.OtherSlotReferences(ctx, s.Name, claimID)
 	if err != nil || len(others) > 0 {
 		p.releaseLease(ctx, claimID, s.Name)
@@ -142,6 +165,25 @@ func (p *Provider) claimAndProbeSlot(ctx context.Context, s topology.DindSlotRef
 		return "", spec.DindSlotProbe{}, false
 	}
 	return claimID, pr, true
+}
+
+// revalidateClaimedSlot checks that the volume a GC claim pinned is the slot the
+// listing returned: a managed slot of this controller with the same identity.
+func (p *Provider) revalidateClaimedSlot(ctx context.Context, s topology.DindSlotRef) error {
+	v, err := p.cli.VolumeInspect(ctx, s.Name)
+	if err != nil {
+		return fmt.Errorf("failed to re-inspect the slot: %w", err)
+	}
+	if err := spec.ValidateAdoptedCacheVolume(s.Name, v.Labels, s.Labels); err != nil {
+		return err
+	}
+	if err := spec.ValidateCacheVolumeKind(v.Labels); err != nil {
+		return err
+	}
+	if v.Labels[spec.LabelControllerID] != p.controllerID || v.Labels[spec.LabelSlot] != s.Labels[spec.LabelSlot] {
+		return fmt.Errorf("volume %q is not this controller's slot %q", s.Name, s.Labels[spec.LabelSlot])
+	}
+	return nil
 }
 
 // gcWipeSlot empties a claimed slot and releases the claim, unless the helper could
@@ -182,6 +224,7 @@ func (p *Provider) wipeLargestIdleSlot(ctx context.Context, exclude string) []st
 	var best *topology.DindSlotRef
 	var bestBytes int64
 	surveyed := 0
+	slots = shuffledSlots(slots)
 	for i := range slots {
 		if slots[i].Name == exclude || surveyed >= dindSlotLargestSurveyMax {
 			continue
