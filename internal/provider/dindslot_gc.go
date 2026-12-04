@@ -217,9 +217,22 @@ func (p *Provider) gcWipeSlot(ctx context.Context, s topology.DindSlotRef, claim
 	return true
 }
 
-// wipeLargestIdleSlot wipes the largest idle slot of this controller other than
-// exclude, for a lease whose scrub found the filesystem below min_free_gib (ADR-006,
-// Amendments). The caller holds the burst guard. It returns the actions to log.
+// evictBefore reports whether slot a goes before slot b when the filesystem is low
+// on space: the larger recorded usage first, then the least recently leased. The
+// usage is recorded at a lease's scrub, before that job runs, so a slot whose only
+// job pulled everything still records 0 and is chosen by its age.
+func evictBefore(a, b spec.DindSlotProbe) bool {
+	au, bu := max(a.UsageBytes, 0), max(b.UsageBytes, 0)
+	if au != bu {
+		return au > bu
+	}
+	return a.LastLease.Before(b.LastLease)
+}
+
+// wipeLargestIdleSlot wipes the idle slot of this controller, other than exclude,
+// that evictBefore ranks first among those holding data, for a lease whose scrub found
+// the filesystem below min_free_gib (ADR-006, Amendments). The caller holds the burst
+// guard. It returns the actions to log.
 func (p *Provider) wipeLargestIdleSlot(ctx context.Context, exclude string) []string {
 	slots, err := p.topo.ListDindSlotVolumes(ctx)
 	if err != nil {
@@ -227,7 +240,7 @@ func (p *Provider) wipeLargestIdleSlot(ctx context.Context, exclude string) []st
 		return []string{"low_free_idle_wipe_skipped"}
 	}
 	var best *topology.DindSlotRef
-	var bestBytes int64
+	var bestProbe spec.DindSlotProbe
 	surveyed := 0
 	slots = shuffledSlots(slots)
 	for i := range slots {
@@ -240,8 +253,8 @@ func (p *Provider) wipeLargestIdleSlot(ctx context.Context, exclude string) []st
 		}
 		surveyed++
 		p.releaseLease(ctx, claimID, slots[i].Name)
-		if pr.Used && pr.UsageBytes > bestBytes {
-			best, bestBytes = &slots[i], pr.UsageBytes
+		if pr.Used && (best == nil || evictBefore(pr, bestProbe)) {
+			best, bestProbe = &slots[i], pr
 		}
 	}
 	if best == nil {

@@ -50,6 +50,11 @@ const dindSlotHelperSocketDir = "/run/garm-slot"
 // dindSlotSummaryPrefix starts the helper's one-line JSON summary.
 const dindSlotSummaryPrefix = "garm-slot-summary "
 
+// dindSlotHoldTagPrefix starts the tag the scrub leaves on a pulled image, followed by
+// the image's own ID, so that removing the image's other tags keeps the image and its
+// digests. A later job pulls by its usual tag, and the pull finds the image present.
+const dindSlotHoldTagPrefix = "garm-slot-hold-"
+
 // DindSlotHelperSpec holds the inputs of BuildDindSlotHelperContainer. Every value
 // that reaches the script is an enum or an integer, so nothing from a pool or a job
 // can change the script's text.
@@ -279,9 +284,13 @@ usage() {
 }
 
 # image_pass removes images and tags the retention rule does not keep, or with
-# apply=0 only counts them. A tag is kept only if its repository is one the image was
-# pulled from (its RepoDigests), under both retain modes, so a retag cannot shadow a
-# registry name. An image with no digest was built, committed or loaded: removed
+# apply=0 only counts them. Every job-visible tag is removed under both retain modes:
+# Docker records no tag-to-digest link, so a retag within the same repository
+# (postgres:16 as postgres:17) cannot be told from a pull, and the next job's pull
+# resolves each tag again through the registry. A pulled image is kept, with its
+# digests, by a hold tag in each repository it was pulled from, named after its own
+# ID: Docker drops a repository's digests with its last tag and deletes an image left
+# with no reference. An image with no digest was built, committed or loaded: removed
 # under "pulled", untagged under "all". Every query fails the pass when it fails, so
 # an unreadable image list never counts as clean.
 image_pass() {
@@ -292,25 +301,53 @@ image_pass() {
   [ -n "$ids" ] || { echo 0; return 0; }
   info=$(docker image inspect --format '{{.ID}}|{{join .RepoDigests " "}}|{{join .RepoTags " "}}' $ids 2>/dev/null) || return 1
   [ -n "$info" ] || return 1
-  while IFS='|' read -r id digests tags; do
-    [ -n "$id" ] || continue
-    if [ -z "$digests" ] && [ "$RETAIN" = pulled ]; then
-      bad=$((bad + 1))
-      [ "$apply" = 1 ] && docker rmi -f "$id" >/dev/null 2>&1
-      continue
-    fi
-    repos=" "
-    for d in $digests; do repos="$repos${d%%@*} "; done
-    for t in $tags; do
-      case "$repos" in
-      *" ${t%:*} "*) ;;
-      *) bad=$((bad + 1)); [ "$apply" = 1 ] && docker rmi "$t" >/dev/null 2>&1 ;;
-      esac
-    done
-  done <<EOF
+  # The steps run in order over the same listing, so no tag is removed by a name that
+  # an earlier step moved: foreign hold tags go first, then each image gets its own.
+  steps=count
+  [ "$apply" = 1 ] && steps="foreign hold count"
+  for step in $steps; do
+    while IFS='|' read -r id digests tags; do
+      [ -n "$id" ] || continue
+      image_step
+    done <<EOF
 $info
 EOF
+  done
   echo "$bad"
+}
+
+# image_step runs one step of image_pass on the image in id, digests and tags:
+# "foreign" removes hold tags that are not this image's own, "hold" adds its own in
+# each repository it was pulled from, and "count" counts, and with apply=1 removes,
+# what the retention rule does not keep.
+image_step() {
+  hold="` + dindSlotHoldTagPrefix + `${id#sha256:}"
+  if [ "$step" = count ] && [ -z "$digests" ] && [ "$RETAIN" = pulled ]; then
+    bad=$((bad + 1))
+    [ "$apply" = 1 ] && docker rmi -f "$id" </dev/null >/dev/null 2>&1
+    return 0
+  fi
+  repos=" "
+  for d in $digests; do
+    r=${d%%@*}
+    case "$repos" in *" $r "*) continue ;; esac
+    repos="$repos$r "
+    [ "$step" = hold ] && docker tag "$id" "$r:$hold" </dev/null >/dev/null 2>&1
+  done
+  [ "$step" = hold ] && return 0
+  for t in $tags; do
+    case "$repos" in *" ${t%:*} "*) [ "${t##*:}" = "$hold" ] && continue ;; esac
+    case "$step:$apply:${t##*:}" in
+    foreign:*:` + dindSlotHoldTagPrefix + `*) docker rmi "$t" </dev/null >/dev/null 2>&1 ;;
+    foreign:*) ;;
+    count:1:` + dindSlotHoldTagPrefix + `*) ;; # removed by "foreign"; the name may now be another image's
+    *)
+      bad=$((bad + 1))
+      [ "$apply" = 1 ] && docker rmi "$t" </dev/null >/dev/null 2>&1
+      ;;
+    esac
+  done
+  return 0
 }
 
 scrub() {
