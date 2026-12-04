@@ -20,12 +20,35 @@ exec sleep 60
 
 // stubDocker answers the commands the script runs from files in $STUB_STATE: df (the
 // system df output), ps (container IDs), info (the swarm state, "inactive" when
-// absent) and inspect (one "id|digests|tags" line per image). rmi edits inspect, so
-// the script's verification pass sees the result. A file fail.<cmd> or
-// fail.<cmd>.<subcmd> makes that command exit 1 with no output.
+// absent) and inspect (one "id|digests|tags" line per image). tag and rmi edit
+// inspect as Moby does (daemon/images/image_delete.go): a tag moves between images,
+// removing a repository's last tag drops its digests, and an image left with no tag
+// and no digest is deleted, so the script's verification pass sees the result. A file
+// fail.<cmd> or fail.<cmd>.<subcmd> makes that command exit 1 with no output.
 const stubDocker = `#!/bin/sh
 S="$STUB_STATE"
 echo "$*" >> "$S/calls"
+TAG_AWK='BEGIN { OFS = "|" }
+{ n = split($3, a, " "); s = ""
+  for (i = 1; i <= n; i++) if (a[i] != t) s = s (s == "" ? "" : " ") a[i]
+  if ($1 == id) s = s (s == "" ? "" : " ") t
+  $3 = s; print }'
+RMI_AWK='function repo(x) { sub(/:[^:\/]*$/, "", x); return x }
+BEGIN { OFS = "|" }
+$1 == r { next }
+{ n = split($3, a, " "); s = ""; hit = 0
+  for (i = 1; i <= n; i++) if (a[i] == r) hit = 1; else s = s (s == "" ? "" : " ") a[i]
+  if (hit) {
+    left = 0; m = split(s, b, " ")
+    for (i = 1; i <= m; i++) if (repo(b[i]) == repo(r)) left = 1
+    if (!left) {
+      k = split($2, c, " "); d = ""
+      for (i = 1; i <= k; i++) { y = c[i]; sub(/@.*/, "", y); if (y != repo(r)) d = d (d == "" ? "" : " ") c[i] }
+      $2 = d
+    }
+    if ($2 == "" && s == "") next
+  }
+  $3 = s; print }'
 [ -f "$S/fail.$1" ] && exit 1
 [ -n "$2" ] && [ -f "$S/fail.$1.$2" ] && exit 1
 case "$1" in
@@ -40,11 +63,14 @@ image)
   ls) cut -d'|' -f1 "$S/inspect" ;;
   inspect) cat "$S/inspect" ;;
   esac ;;
+tag)
+  awk -F'|' -v id="$2" -v t="$3" "$TAG_AWK" "$S/inspect" > "$S/inspect.new"
+  mv "$S/inspect.new" "$S/inspect" ;;
 rmi)
   shift
   [ "$1" = -f ] && shift
   for r in "$@"; do
-    awk -F'|' -v r="$r" 'BEGIN { OFS = "|" } $1 == r { next } { n = split($3, a, " "); s = ""; for (i = 1; i <= n; i++) if (a[i] != r) s = s (s == "" ? "" : " ") a[i]; $3 = s; print }' "$S/inspect" > "$S/inspect.new"
+    awk -F'|' -v r="$r" "$RMI_AWK" "$S/inspect" > "$S/inspect.new"
     mv "$S/inspect.new" "$S/inspect"
   done ;;
 esac
@@ -215,10 +241,24 @@ func TestDindSlotScriptWipesOnMarkerMismatch(t *testing.T) {
 	}
 }
 
-func TestDindSlotScriptUntagsShadowingTagsUnderBothModes(t *testing.T) {
+// TestDindSlotScriptRemovesEveryJobVisibleTag covers tag shadowing: another
+// repository's name, and a same-repository retag (postgres:16 as postgres:17), which
+// Docker cannot tell from a pull. Every tag goes; each pulled image stays, with its
+// digests, under its hold tags only.
+func TestDindSlotScriptRemovesEveryJobVisibleTag(t *testing.T) {
 	t.Parallel()
-	const images = "sha256:pulled|reg.example/app@sha256:1|reg.example/app:1 reg.example/other:latest\n" +
+	const images = "sha256:pg16|postgres@sha256:old|postgres:16 postgres:17\n" +
+		"sha256:pulled|reg.example/app@sha256:1 mirror.example/app@sha256:1|reg.example/app:1 reg.example/other:latest\n" +
+		"sha256:forged|reg.example/app@sha256:2|reg.example/app:" + dindSlotHoldTagPrefix + "pulled\n" +
 		"sha256:built||local/build:dev\n"
+	want := map[string]string{
+		"sha256:pg16":   "sha256:pg16|postgres@sha256:old|postgres:" + dindSlotHoldTagPrefix + "pg16",
+		"sha256:pulled": "sha256:pulled|reg.example/app@sha256:1 mirror.example/app@sha256:1|reg.example/app:" + dindSlotHoldTagPrefix + "pulled mirror.example/app:" + dindSlotHoldTagPrefix + "pulled",
+		// A hold tag naming another image is removed before any hold is added. Here it
+		// was the image's last tag in its repository, so Docker deletes the image:
+		// a lost cache entry, never a kept forgery.
+		"sha256:forged": "",
+	}
 	for _, retain := range []string{"pulled", "all"} {
 		t.Run(retain, func(t *testing.T) {
 			t.Parallel()
@@ -228,16 +268,20 @@ func TestDindSlotScriptUntagsShadowingTagsUnderBothModes(t *testing.T) {
 			if r.code != DindSlotExitOK {
 				t.Fatalf("exit = %d\n%s", r.code, r.out)
 			}
-			left := readFile(t, filepath.Join(state, "inspect"))
-			if !strings.Contains(left, "sha256:pulled|reg.example/app@sha256:1|reg.example/app:1") || strings.Contains(left, "reg.example/other") {
-				t.Errorf("pulled image state = %q, want its own tag kept and the shadow tag removed", left)
+			rows := map[string]string{}
+			for _, row := range strings.Split(readFile(t, filepath.Join(state, "inspect")), "\n") {
+				id, _, _ := strings.Cut(row, "|")
+				rows[id] = row
 			}
-			built := strings.Contains(left, "sha256:built")
-			if retain == "pulled" && built {
-				t.Errorf("retain=pulled kept a built image: %q", left)
+			for id, w := range want {
+				if rows[id] != w {
+					t.Errorf("image %s = %q, want %q", id, rows[id], w)
+				}
 			}
-			if retain == "all" && (!built || strings.Contains(left, "local/build:dev")) {
-				t.Errorf("retain=all must keep the built image by ID and remove its tag: %q", left)
+			// Untagged and without a digest, Docker deletes the built image; under
+			// "all" its layers stay in the build cache.
+			if _, ok := rows["sha256:built"]; ok {
+				t.Errorf("a built image kept a reference: %q", rows["sha256:built"])
 			}
 		})
 	}
@@ -377,7 +421,8 @@ func TestDindSlotScriptFailsClosedWhenADockerQueryFails(t *testing.T) {
 func TestDindSlotScriptFailsWhenTheCapPruneLeavesImages(t *testing.T) {
 	t.Parallel()
 	root, run, bin, state := scriptEnv(t)
-	writeFile(t, filepath.Join(state, "inspect"), "sha256:a|reg.example/app@sha256:1|reg.example/app:1\n", 0o644)
+	// Already scrubbed, so only the cap's own prune calls rmi.
+	writeFile(t, filepath.Join(state, "inspect"), "sha256:a|reg.example/app@sha256:1|reg.example/app:"+dindSlotHoldTagPrefix+"a\n", 0o644)
 	writeFile(t, filepath.Join(state, "fail.rmi"), "", 0o644)
 	s := scrubSpec("pulled", true)
 	s.MaxBytes = 1 << 20

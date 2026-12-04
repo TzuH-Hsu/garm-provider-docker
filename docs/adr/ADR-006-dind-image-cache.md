@@ -179,8 +179,8 @@ The script:
    | Swarm membership | `docker swarm leave --force` if in a swarm | swarm state lives in the data root |
    | Build cache | `retain = "pulled"`: `docker builder prune -af`. `"all"`: kept, trimmed by the cap | may hold build arguments and copied files |
    | Images without a registry digest | `"pulled"`: removed. `"all"`: kept | built, committed or loaded images may hold secrets and can shadow registry names |
-   | Tags not matching a pulled image's `RepoDigests` | untagged | undoes `docker tag attacker/evil postgres:16` |
-   | Pulled images | **kept** | the point of the cache |
+   | Every tag | untagged | undoes `docker tag attacker/evil postgres:16` and a same-repository `docker tag postgres:16 postgres:17`; Docker records no tag-to-digest link, so a retag cannot be told from a pull |
+   | Pulled images | **kept**, under a hold tag `<repo>:garm-slot-hold-<image ID>` per repository in `RepoDigests` | the point of the cache; the next job's pull resolves its tag through the registry and finds the image present |
 
 4. Applies the size cap, writes the marker, stops `dockerd` with SIGTERM and waits, and prints a one-line JSON
    summary that the provider logs.
@@ -251,8 +251,12 @@ For an opted-in pool, a job can see what earlier jobs of the same repository and
   swarm state, and with the default `retain = "pulled"` also locally built images and the build cache.
 - **Kept:** images pulled from a registry. With `retain = "all"` also locally built images and build cache, which
   can contain whatever earlier builds put in layers. `retain = "all"` is for pools whose workflows are all trusted.
-- **Tag shadowing:** retagging a pulled image is undone by the scrub. Tags still go stale: a cached `postgres:16`
-  is what was pulled last, not the upstream's current tag. Jobs that need an exact image should pull by digest.
+- **Tag shadowing:** the scrub removes every tag, so neither a retag across repositories nor one within a
+  repository (`postgres:16` as `postgres:17`) reaches the next job. A job therefore finds no cached image by its
+  usual tag: `docker pull`, `docker compose pull` and `docker run --pull always` resolve the tag through the
+  registry (one manifest request) and reuse the kept image without downloading or extracting a layer. A plain
+  `docker run postgres:17`, without a pull, pulls too, because the tag is missing. Pulling by digest works as
+  before.
 - **Not mitigated:** a privileged job can write into its data root directly and plant modified layers that later
   jobs of the same repository and pool use. This is ADR-003's accepted same-repository poisoning on a privileged
   daemon. A job that can do this can also reach the host (ADR-001), so it adds little.
@@ -279,16 +283,21 @@ show which sidecars use a slot. Slots are listed with
 
 Decided during implementation. Each one is covered by unit tests.
 
-- **Tag shadowing under both retain modes.** Under both `"pulled"` and `"all"`, the scrub untags every tag whose
-  repository is not one the image was pulled from (its `RepoDigests`). Under `"all"`, locally built images are
-  kept by ID and through the build cache, but **their tags are removed**, so a later job finds the layers through
-  the build cache and never through a name. Docker deletes an image whose last tag is removed only when nothing
-  else keeps it; under `"all"` its layers stay in the build cache. Tag matching is by repository, so a tag can
-  still point at another pulled image of the same repository.
+- **Tag shadowing under both retain modes.** Under both `"pulled"` and `"all"`, the scrub removes every tag.
+  Keeping tags whose repository matches a `RepoDigests` entry was not enough: Docker records which manifest
+  digests an image was pulled by, not which tag, so `docker tag postgres:16 postgres:17` cannot be told from a
+  pull of `postgres:17`. Removing a repository's last tag also drops that repository's digests, and Moby deletes
+  an image left with no reference (`daemon/images/image_delete.go`, Engine 29), so the scrub first adds a hold
+  tag `<repo>:garm-slot-hold-<image ID>` in each repository the image was pulled from. A hold tag that names
+  another image is removed before any is added, so a job cannot plant one that survives. A later pull finds the
+  image by its config digest and skips every layer (`pullSchema2Layers` in `daemon/internal/distribution`).
+  Under `"all"`, a locally built image loses its tags and is deleted unless something else keeps it; its layers
+  stay in the build cache, so a later job finds them through the build cache and never through a name.
 - **(a) Low free space also frees an idle slot.** When the scrub finds the filesystem below `min_free_gib`, it
   wipes the leased slot, and the provider, still holding the burst guard, also wipes the largest idle slot of
-  this controller: one that is not leased and that no container references, chosen from at most 16 probed slots
-  by the usage the last scrub recorded.
+  this controller: one that is not leased, that no container references and that holds data, chosen from at most
+  16 probed slots by the usage the last scrub recorded, then by the oldest lease. The usage is recorded at a
+  lease's scrub, before that job runs, so a slot whose only job pulled everything records 0 and is chosen by age.
 - **(b) Dirty slots and quarantine.** The scrub raises a per-slot attempt count in the data root before it starts
   the quarantine daemon, and a create clears it only after the sidecar is verified running. A sidecar that fails
   to start, a rolled-back create, or a provider killed mid-scrub therefore leaves the slot dirty, and the next

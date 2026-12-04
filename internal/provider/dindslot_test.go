@@ -461,6 +461,54 @@ func TestWipeLargestIdleSlotPicksTheLargestOtherSlot(t *testing.T) {
 
 // replaceVolume removes name and recreates it with labels, as if it had been freed
 // and reused between the GC's listing and its claim.
+// TestWipeLargestIdleSlotChoosesASlotWithNoRecordedUsage covers slots whose only job
+// ran after the scrub recorded 0: they hold data, so the least recently leased goes.
+func TestWipeLargestIdleSlotChoosesASlotWithNoRecordedUsage(t *testing.T) {
+	tests := []struct {
+		name   string
+		probes []string // slot 3 is the leased one and is never chosen
+		want   int
+	}{
+		{name: "zero usage: oldest lease", probes: []string{"slot 300 0 0 used", "slot 100 0 0 used", "slot 200 0 0 used"}, want: 1},
+		{name: "unknown usage: oldest lease", probes: []string{"slot 300 0 -1 used", "slot 200 0 -1 used", "slot 100 0 0 empty"}, want: 1},
+		{name: "no marker first", probes: []string{"slot 100 0 0 used", "slot - 0 0 used", "slot 50 0 0 empty"}, want: 1},
+		{name: "known usage wins", probes: []string{"slot 100 0 0 used", "slot 900 0 5 used", "slot 50 0 0 used"}, want: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, fake := newSlotTestProvider(t)
+			(&helperScript{codes: map[string][]int{"garm-dind-gcwipe-": {0}}}).install(fake)
+			req := slotRequestFor(p, true)
+			p.cfg.DindCache.SlotsPerPool = 4
+			seedSlots(t, p, fake, req, 4, func(i int) string {
+				if i == 3 {
+					return "slot 1 0 999 used"
+				}
+				return tt.probes[i]
+			})
+
+			actions := p.wipeLargestIdleSlot(context.Background(), slotVolumeFor(req, 3))
+			if strings.Join(actions, ",") != "low_free_idle_wipe" {
+				t.Fatalf("actions = %v, want low_free_idle_wipe", actions)
+			}
+			wipes := createdNamed(fake, "garm-dind-gcwipe-")
+			if len(wipes) != 1 || wipes[0].Mounts[0].Source != slotVolumeFor(req, tt.want) {
+				t.Errorf("wipes = %+v, want slot %d", wipes, tt.want)
+			}
+		})
+	}
+}
+
+func TestWipeLargestIdleSlotSkipsEmptySlots(t *testing.T) {
+	p, fake := newSlotTestProvider(t)
+	(&helperScript{codes: map[string][]int{"garm-dind-gcwipe-": {0}}}).install(fake)
+	req := slotRequestFor(p, true)
+	seedSlots(t, p, fake, req, 2, func(int) string { return "slot 100 0 0 empty" })
+	if actions := p.wipeLargestIdleSlot(context.Background(), slotVolumeFor(req, 1)); strings.Join(actions, ",") != "low_free_no_idle_slot" {
+		t.Errorf("actions = %v, want low_free_no_idle_slot", actions)
+	}
+}
+
 func replaceVolume(t *testing.T, fake *docker.FakeClient, name string, labels map[string]string) {
 	t.Helper()
 	if err := fake.VolumeRemove(context.Background(), name, true); err != nil {
