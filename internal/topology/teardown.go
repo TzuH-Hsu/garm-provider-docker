@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -125,7 +126,7 @@ func (m *Manager) removeContainers(ctx context.Context, f filters.Args, scope *t
 		return false, fmt.Errorf("failed to list containers for teardown: %w", err)
 	}
 
-	// Runner before sidecar (ADR-004, Teardown order).
+	// Runner before sidecar, DinD slot leases last (ADR-004, Teardown order).
 	sort.SliceStable(list, func(i, j int) bool {
 		return roleRank(list[i].Labels) < roleRank(list[j].Labels)
 	})
@@ -133,29 +134,63 @@ func (m *Manager) removeContainers(ctx context.Context, f filters.Args, scope *t
 	var (
 		found bool
 		errs  []error
+		// daemonLeft holds the instances whose sidecar or slot helper could not be
+		// removed: a daemon may still run on the slot, so their leases stay.
+		daemonLeft = map[string]bool{}
 	)
 	// These read exit state, logs and cgroup counters that stopping or removing takes
 	// away, so they run before any container stops.
 	m.reportStoppedRunners(ctx, list, scope)
 	m.newDindIOReporter(ctx, list, scope).reportAll(ctx, list, scope)
 	for _, c := range list {
+		inst := c.Labels[spec.LabelInstanceName]
 		ok, err := scope.mayRemove(ctx, c.Labels)
 		if err != nil {
 			errs = append(errs, err)
+			if runsSlotDaemon(c.Labels) {
+				daemonLeft[inst] = true
+			}
 			continue
 		}
 		if !ok {
 			continue
 		}
 		found = true
-		// Best-effort graceful stop; the forced remove reaps a still-running container
-		// regardless.
-		_ = m.cli.ContainerStop(ctx, c.ID, container.StopOptions{})
-		if err := m.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
-			errs = append(errs, fmt.Errorf("failed to remove container %s: %w", c.ID, err))
+		if c.Labels[spec.LabelRole] == spec.RoleDindSlotLease && daemonLeft[inst] {
+			slog.WarnContext(ctx, "teardown: keeping the DinD slot lease, because a container that may run a daemon on the slot could not be removed; a later teardown or sweep releases it",
+				"instance", inst, "resource", "container", "container_id", c.ID, "dind_slot", c.Labels[spec.LabelDindSlot])
+			continue
+		}
+		if err := m.stopAndRemove(ctx, c.ID); err != nil {
+			errs = append(errs, err)
+			if runsSlotDaemon(c.Labels) {
+				daemonLeft[inst] = true
+			}
 		}
 	}
 	return found, errors.Join(errs...)
+}
+
+// stopAndRemove stops a container gracefully, within its own StopTimeout, then
+// force-removes it. The stop is best-effort: the forced remove reaps a still-running
+// container regardless.
+func (m *Manager) stopAndRemove(ctx context.Context, id string) error {
+	_ = m.cli.ContainerStop(ctx, id, container.StopOptions{})
+	if err := m.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("failed to remove container %s: %w", id, err)
+	}
+	return nil
+}
+
+// runsSlotDaemon reports whether a job-scoped container can run a dockerd on a DinD
+// slot: the sidecar, or the quarantine helper that scrubs the slot (ADR-006). While one
+// may still exist, the slot's lease must not be released.
+func runsSlotDaemon(labels map[string]string) bool {
+	switch labels[spec.LabelRole] {
+	case spec.RoleDind, spec.RoleCacheHelper:
+		return true
+	}
+	return false
 }
 
 func (m *Manager) removeNetworks(ctx context.Context, f filters.Args, scope *teardownScope) (bool, error) {
@@ -323,13 +358,17 @@ func (m *Manager) liveClaimNonce(ctx context.Context, instanceName string) (stri
 	return "", false, nil
 }
 
-// roleRank orders containers for teardown: runner, DinD sidecar, anything else.
+// roleRank orders containers for teardown: runner, DinD sidecar, anything else, and a
+// DinD slot lease last, so a slot is never released while a daemon may run on it
+// (ADR-006, Lease).
 func roleRank(labels map[string]string) int {
 	switch labels[spec.LabelRole] {
 	case spec.RoleRunner:
 		return 0
 	case spec.RoleDind:
 		return 1
+	case spec.RoleDindSlotLease:
+		return 3
 	default:
 		return 2
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/errdefs"
 )
 
@@ -83,8 +84,12 @@ func (f *FakeClient) ExecOutput(ctx context.Context, containerID string, cmd []s
 	}
 	f.OutputExecs = append(f.OutputExecs, ExecRecord{ContainerID: c.id, Cmd: append([]string(nil), cmd...)})
 	fn, out, code := f.ExecOutputFunc, f.ExecOutputText, f.ExecOutputExit
+	byContainer, name, mounts := f.ExecOutputContainerFunc, c.name, append([]mount.Mount(nil), c.mounts...)
 	f.mu.Unlock()
 
+	if byContainer != nil {
+		return byContainer(ctx, name, mounts, cmd)
+	}
 	if fn != nil {
 		return fn(ctx, cmd)
 	}

@@ -1,0 +1,210 @@
+package provider
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/topology"
+)
+
+// Slot GC limits (ADR-006, Size cap and GC). Each round is bounded, so a backlog is
+// worked through over successive rounds.
+const (
+	// dindSlotGCInterval is the least time between two slot GC rounds of a controller.
+	dindSlotGCInterval = 6 * time.Hour
+
+	// dindSlotGCMaxProbes and dindSlotGCMaxWipes cap one round's probes and wipes.
+	dindSlotGCMaxProbes = 8
+	dindSlotGCMaxWipes  = 2
+
+	// dindSlotLargestSurveyMax caps the idle slots probed to find the largest one when
+	// the filesystem runs low on space.
+	dindSlotLargestSurveyMax = 16
+
+	// slotProbeTimeout bounds one probe exec in a claim.
+	slotProbeTimeout = 30 * time.Second
+)
+
+// Reasons the GC wipes a slot.
+const (
+	slotGCReasonQuarantined = "quarantined"
+	slotGCReasonIdle        = "idle"
+	slotGCReasonNoMarker    = "no_marker"
+)
+
+func (p *Provider) dindSlotGCStamp() throttleStamp {
+	return throttleStamp{
+		name:     spec.ThrottleStampName(p.controllerID, spec.StampDindSlotGC),
+		role:     spec.RoleThrottleStamp,
+		interval: dindSlotGCInterval,
+		what:     "DinD slot GC",
+	}
+}
+
+// slotGCWipeReason decides whether the GC wipes a probed slot, and why: a quarantined
+// slot, one not leased for maxIdle (0 turns the idle check off), or one holding data
+// without a marker. "" keeps it.
+func slotGCWipeReason(pr spec.DindSlotProbe, now time.Time, maxIdle time.Duration) string {
+	switch {
+	case pr.Attempts >= 2:
+		return slotGCReasonQuarantined
+	case pr.HasMarker && maxIdle > 0 && now.Sub(pr.LastLease) >= maxIdle:
+		return slotGCReasonIdle
+	case !pr.HasMarker && pr.Used:
+		return slotGCReasonNoMarker
+	}
+	return ""
+}
+
+// runDindSlotGC wipes idle and quarantined slots of this controller, at most once per
+// dindSlotGCInterval and dindSlotGCMaxWipes per round. It only touches a slot it holds
+// by the slot's lease name and that nothing else references, and only under the burst
+// guard. It never removes a slot volume and never fails the caller.
+func (p *Provider) runDindSlotGC(ctx context.Context) {
+	if !p.cfg.DindCache.Enabled || p.cfg.DindImage == "" {
+		return
+	}
+	if _, _, err := p.cli.ImageInspectWithRaw(ctx, p.cfg.DindImage); err != nil {
+		return // the helpers run from the dind image; a later round has it
+	}
+	if !p.claimStamp(ctx, p.dindSlotGCStamp(), p.cfg.DindImage) {
+		return
+	}
+	slots, err := p.topo.ListDindSlotVolumes(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "DinD slot GC: failed to list slots (continuing)", "error", err)
+		return
+	}
+	if len(slots) == 0 {
+		return
+	}
+	guard := p.acquirePruneGuard(ctx)
+	if !guard.held() {
+		slog.InfoContext(ctx, "DinD slot GC: the burst guard is held elsewhere; skipping this round")
+		return
+	}
+	defer guard.release(ctx, p)
+
+	maxIdle := time.Duration(p.cfg.DindCache.MaxIdleDays) * 24 * time.Hour
+	probes, wipes := 0, 0
+	for _, s := range slots {
+		if probes >= dindSlotGCMaxProbes || wipes >= dindSlotGCMaxWipes {
+			break
+		}
+		claimID, pr, ok := p.claimAndProbeSlot(ctx, s)
+		if !ok {
+			continue
+		}
+		probes++
+		if reason := slotGCWipeReason(pr, time.Now(), maxIdle); reason != "" {
+			if p.gcWipeSlot(ctx, s, claimID, reason) {
+				wipes++
+			}
+			continue // gcWipeSlot released the claim, or kept it on purpose
+		}
+		p.releaseLease(ctx, claimID, s.Name)
+	}
+}
+
+// claimAndProbeSlot claims an idle slot by its lease name, checks that the claim is its
+// only reference and reads its bookkeeping. ok=false means the slot is leased, in use
+// or unreadable, and any claim was released.
+func (p *Provider) claimAndProbeSlot(ctx context.Context, s topology.DindSlotRef) (string, spec.DindSlotProbe, bool) {
+	labels := p.helperLabels()
+	labels[spec.LabelDindSlot] = s.Name
+	claimID, won, err := p.topo.CreateSlotLease(ctx, spec.DindSlotLeaseName(s.Name), p.cfg.DindImage, labels, s.Name)
+	if err != nil || !won {
+		if err != nil {
+			slog.WarnContext(ctx, "DinD slot GC: failed to claim a slot (continuing)", "dind_slot", s.Name, "error", err)
+		}
+		return "", spec.DindSlotProbe{}, false
+	}
+	others, err := p.topo.OtherSlotReferences(ctx, s.Name, claimID)
+	if err != nil || len(others) > 0 {
+		p.releaseLease(ctx, claimID, s.Name)
+		return "", spec.DindSlotProbe{}, false
+	}
+	execCtx, cancel := context.WithTimeout(ctx, slotProbeTimeout)
+	defer cancel()
+	out, code, err := p.cli.ExecOutput(execCtx, claimID, spec.DindSlotProbeCmd)
+	var pr spec.DindSlotProbe
+	if err == nil && code == 0 {
+		pr, err = spec.ParseDindSlotProbe(out)
+	} else if err == nil {
+		err = errors.New("probe exited non-zero")
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "DinD slot GC: failed to probe a slot (continuing)", "dind_slot", s.Name, "exit_code", code, "error", err)
+		p.releaseLease(ctx, claimID, s.Name)
+		return "", spec.DindSlotProbe{}, false
+	}
+	return claimID, pr, true
+}
+
+// gcWipeSlot empties a claimed slot and releases the claim, unless the helper could
+// not be removed: then the claim stays, and the leaked-helper reaper removes both once
+// the helper's own timeout has long passed. It reports whether the wipe succeeded.
+func (p *Provider) gcWipeSlot(ctx context.Context, s topology.DindSlotRef, claimID, reason string) bool {
+	labels := p.helperLabels()
+	labels[spec.LabelDindSlot] = s.Name
+	nonce, err := newCreateNonce()
+	if err != nil {
+		p.releaseLease(ctx, claimID, s.Name)
+		return false
+	}
+	hs := p.slotHelperSpec(s.Name, s.Labels[spec.LabelStorageDriver], spec.DindSlotModeGCWipe, labels, true)
+	res, err := p.runSlotHelper(ctx, hs, "garm-dind-gcwipe-"+nonce)
+	if errors.Is(err, errSlotHelperNotRemoved) {
+		slog.WarnContext(ctx, "DinD slot GC: a wipe helper could not be removed; keeping the slot claimed", "dind_slot", s.Name, "error", err)
+		return false
+	}
+	p.releaseLease(ctx, claimID, s.Name)
+	if err != nil || res.code != spec.DindSlotExitOK {
+		slog.WarnContext(ctx, "DinD slot GC: wipe failed (continuing)", "dind_slot", s.Name, "reason", reason, "exit_code", res.code, "error", err)
+		return false
+	}
+	slog.InfoContext(ctx, "DinD slot GC: wiped a slot", "dind_slot", s.Name, "reason", reason)
+	return true
+}
+
+// wipeLargestIdleSlot wipes the largest idle slot of this controller other than
+// exclude, for a lease whose scrub found the filesystem below min_free_gib (ADR-006,
+// Amendments). The caller holds the burst guard. It returns the actions to log.
+func (p *Provider) wipeLargestIdleSlot(ctx context.Context, exclude string) []string {
+	slots, err := p.topo.ListDindSlotVolumes(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "DinD slot: failed to list slots for the low-free-space wipe (continuing)", "error", err)
+		return []string{"low_free_idle_wipe_skipped"}
+	}
+	var best *topology.DindSlotRef
+	var bestBytes int64
+	surveyed := 0
+	for i := range slots {
+		if slots[i].Name == exclude || surveyed >= dindSlotLargestSurveyMax {
+			continue
+		}
+		claimID, pr, ok := p.claimAndProbeSlot(ctx, slots[i])
+		if !ok {
+			continue
+		}
+		surveyed++
+		p.releaseLease(ctx, claimID, slots[i].Name)
+		if pr.Used && pr.UsageBytes > bestBytes {
+			best, bestBytes = &slots[i], pr.UsageBytes
+		}
+	}
+	if best == nil {
+		return []string{"low_free_no_idle_slot"}
+	}
+	claimID, _, ok := p.claimAndProbeSlot(ctx, *best)
+	if !ok {
+		return []string{"low_free_idle_slot_taken"}
+	}
+	if !p.gcWipeSlot(ctx, *best, claimID, "low_free_largest_idle") {
+		return []string{"low_free_idle_wipe_failed"}
+	}
+	return []string{"low_free_idle_wipe"}
+}
