@@ -441,6 +441,49 @@ func TestDindSlotScriptTreatsAnUnreadableSlotAsForeign(t *testing.T) {
 	}
 }
 
+func TestDindSlotScriptUntrustedSlotIsWipedUnderTheGuard(t *testing.T) {
+	t.Parallel()
+	root, run, bin, state := scriptEnv(t)
+	writeFile(t, filepath.Join(root, dindSlotMarkerFile), "engine=27.3 driver=overlay2\n", 0o644)
+	writeFile(t, filepath.Join(root, "image-data"), "x", 0o644)
+	s := scrubSpec("pulled", false)
+	s.Untrusted = true
+
+	r := runScript(t, s, root, run, bin, state)
+	if r.code != DindSlotExitDeleteDeferred || !strings.Contains(r.summary.Actions, "wipe_deferred:untrusted") {
+		t.Fatalf("without the guard: exit = %d, actions %q\n%s", r.code, r.summary.Actions, r.out)
+	}
+	if readFile(t, filepath.Join(root, "image-data")) != "x" {
+		t.Error("a deferred wipe deleted data")
+	}
+
+	s.AllowDelete = true
+	r = runScript(t, s, root, run, bin, state)
+	if r.code != DindSlotExitOK || !strings.Contains(r.summary.Actions, "wipe:untrusted") {
+		t.Fatalf("with the guard: exit = %d, actions %q\n%s", r.code, r.summary.Actions, r.out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "image-data")); !os.IsNotExist(err) {
+		t.Error("an untrusted slot was not wiped")
+	}
+	if got := readFile(t, filepath.Join(root, dindSlotAttemptsFile)); got != "1" {
+		t.Errorf("attempts = %q, want 1: an untrusted slot is not a failed one", got)
+	}
+}
+
+func TestDindSlotScriptTrustedSlotIsKept(t *testing.T) {
+	t.Parallel()
+	root, run, bin, state := scriptEnv(t)
+	writeFile(t, filepath.Join(root, dindSlotMarkerFile), "engine=27.3 driver=overlay2\n", 0o644)
+	writeFile(t, filepath.Join(root, "image-data"), "x", 0o644)
+	r := runScript(t, scrubSpec("pulled", true), root, run, bin, state)
+	if r.code != DindSlotExitOK || strings.Contains(r.summary.Actions, "wipe") {
+		t.Fatalf("exit = %d, actions %q\n%s", r.code, r.summary.Actions, r.out)
+	}
+	if readFile(t, filepath.Join(root, "image-data")) != "x" {
+		t.Error("a trusted slot lost its data")
+	}
+}
+
 func TestDindSlotScriptKeepsAnEmptySlotWithoutAWipe(t *testing.T) {
 	t.Parallel()
 	root, run, bin, state := scriptEnv(t)
