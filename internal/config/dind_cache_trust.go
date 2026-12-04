@@ -17,7 +17,7 @@ const (
 )
 
 // maxDindCacheTrustListLen bounds trusted_events and untrusted_actors. The lists
-// travel to the runner in the credential archive and are matched by a shell loop.
+// travel to the runner in the trust request and are matched by a shell loop.
 const maxDindCacheTrustListLen = 32
 
 var (
