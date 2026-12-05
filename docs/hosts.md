@@ -52,7 +52,7 @@ accepted. A starting point for a host with a 200 GB data disk:
       "enabled": true,
       "defaultReservedSpace": "5GB",
       "defaultMaxUsedSpace": "20GB",
-      "defaultMinFreeSpace": "30GB"
+      "defaultMinFreeSpace": "45GB"
     }
   }
 }
@@ -62,7 +62,8 @@ accepted. A starting point for a host with a 200 GB data disk:
   want to stay warm, whichever is larger.
 - `defaultMinFreeSpace`: above the free space you want for jobs, so the daemon
   trims its build cache before jobs run short. Keep it above any disk-pressure
-  threshold you alert on.
+  threshold you alert on: on this 200 GB example, 45 GB sits above a soft
+  threshold of 20% (40 GB) with room for one job's workspace.
 - `defaultReservedSpace`: the cache the daemon keeps even when the other limits
   are exceeded. A few GB is enough.
 
