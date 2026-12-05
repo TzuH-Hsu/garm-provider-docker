@@ -342,6 +342,15 @@ image_step() {
 }
 
 scrub() {
+  # Leave the swarm first: while the node is in one, its docker_gwbridge network is in
+  # use and the network prune below cannot remove it, and its services would restart
+  # the task containers the scrub removes.
+  st=$(docker info --format '{{.Swarm.LocalNodeState}}') || return 1
+  case "$st" in
+  inactive) ;;
+  '') return 1 ;;
+  *) docker swarm leave --force >/dev/null || return 1; act swarm_leave ;;
+  esac
   ids=$(docker ps -aq) || return 1
   if [ -n "$ids" ]; then
     docker rm -f $ids >/dev/null || return 1
@@ -351,12 +360,6 @@ scrub() {
   docker network prune -f >/dev/null || return 1
   p=$(docker plugin ls -q) || return 1
   if [ -n "$p" ]; then docker plugin rm -f $p >/dev/null || return 1; act plugins; fi
-  st=$(docker info --format '{{.Swarm.LocalNodeState}}') || return 1
-  case "$st" in
-  inactive) ;;
-  '') return 1 ;;
-  *) docker swarm leave --force >/dev/null || return 1; act swarm_leave ;;
-  esac
   if [ "$RETAIN" = pulled ]; then docker builder prune -af >/dev/null || return 1; fi
   n=$(image_pass 1) || return 1
   [ "$n" = 0 ] || act "images:$n"

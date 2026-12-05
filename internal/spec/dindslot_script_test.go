@@ -494,3 +494,21 @@ func TestDindSlotScriptKeepsAnEmptySlotWithoutAWipe(t *testing.T) {
 		t.Fatalf("exit = %d, actions %q; an empty data root needs no wipe\n%s", r.code, r.summary.Actions, r.out)
 	}
 }
+
+// TestDindSlotScriptLeavesTheSwarmBeforePruningNetworks: a job that ran `docker swarm
+// init` leaves docker_gwbridge in use until the node leaves the swarm, so a network
+// prune that runs first cannot remove it and the bridge carries into the next job.
+func TestDindSlotScriptLeavesTheSwarmBeforePruningNetworks(t *testing.T) {
+	t.Parallel()
+	root, run, bin, state := scriptEnv(t)
+	writeFile(t, filepath.Join(state, "info"), "active\n", 0o644)
+	r := runScript(t, scrubSpec("pulled", true), root, run, bin, state)
+	if r.code != DindSlotExitOK || !strings.Contains(r.summary.Actions, "swarm_leave") {
+		t.Fatalf("exit = %d, actions %q\n%s", r.code, r.summary.Actions, r.out)
+	}
+	calls := readFile(t, filepath.Join(state, "calls"))
+	leave, prune := strings.Index(calls, "swarm leave --force"), strings.LastIndex(calls, "network prune -f")
+	if leave < 0 || prune < 0 || prune < leave {
+		t.Fatalf("network prune must run after swarm leave; calls:\n%s", calls)
+	}
+}
