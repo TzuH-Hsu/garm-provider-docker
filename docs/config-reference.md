@@ -211,6 +211,7 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `[extra_specs]` `allowed_env` | empty | See above. |
 | `[status_report]` `timeout_seconds` | `90` | `0` to `600`. |
 | `[dind_cache]` | off | The DinD image cache. See below. |
+| `[host_gc]` | `mode = "log"` | Host space management. See below. |
 | `[logging]` `file` | unset | See below. |
 | `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`. Unset fields use the top-level value. |
 
@@ -554,6 +555,158 @@ install a release without this feature: an older release rejects the unknown
 (`garm-dind-slot-*`) stay behind; remove them with `docker volume rm` once no
 sidecar uses them.
 
+### `[host_gc]` (host space management)
+
+The provider keeps cache volumes and pulls runner and DinD images, and it never
+reclaims them by itself. Host GC adds a **round** that measures the Docker
+host's space and decides what the provider could reclaim: cache volumes that no
+provider config still uses, and runner and DinD images that a config change
+retired. The design is [ADR-007](adr/ADR-007-host-cleanup.md). This release
+ships its first phase, **log only**: a round computes and logs every decision
+and writes only its own records. It deletes no cache volume and no image.
+
+```toml
+[host_gc]
+mode = "log"                    # "log" (default) or "off"; "act" is not available yet
+volume_grace_minutes = 30       # 25-1440
+image_grace_hours = 24          # 1-720
+evidenced_image_grace_days = 7  # 1-90
+keep_previous_images = 1        # 0-3 per lineage
+probe_interval_minutes = 15     # 5-1440, or 0 to turn the disk probe off
+soft_free_percent = 20          # soft: free < min(20% of the filesystem, soft_free_cap_gib)
+soft_free_cap_gib = 50
+hard_free_percent = 10          # hard: free < min(10%, hard_free_cap_gib)
+hard_free_cap_gib = 20
+soft_free_inodes_percent = 10
+hard_free_inodes_percent = 5
+job_reserve_gib = 2             # added per allocation created since the last probe
+layer_filesystem = "advisory"   # "advisory", "use" or "ignore"
+hard_pressure_action = "log"    # only "log" in this release
+evict_current_caches = "never"  # only "never" in this release
+```
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `mode` | string | `log` | `log` runs the rounds described below. `off` runs none: `ListInstances` and `CreateInstance` run the housekeeping inline as before, with no probe and no records. `act` (wipes and removals) is rejected until a later release. With `off`, the other keys are not checked. |
+| `volume_grace_minutes` | integer | `30` | `25`–`1440`. How long a cache volume must stay superseded, from its first record, before it counts as eligible. |
+| `image_grace_hours` | integer | `24` | `1`–`720`. How long a retired image is kept, from its retirement. |
+| `evidenced_image_grace_days` | integer | `7` | `1`–`90`. The grace of an image that only an externals volume of this controller proves it ran. |
+| `keep_previous_images` | integer | `1` | `0`–`3`. Retired images kept per lineage (the top-level runner image, each flavor's, the DinD image) for a rollback. |
+| `probe_interval_minutes` | integer | `15` | `5`–`1440`, or `0` to turn the disk probe and every pressure level off. Under soft or hard pressure the round probes every time. |
+| `soft_free_percent`, `soft_free_cap_gib` | integer | `20`, `50` | Soft pressure is free space under the smaller of the two, so a large disk is not held to a large percentage. Percentages are `1`–`90`. |
+| `hard_free_percent`, `hard_free_cap_gib` | integer | `10`, `20` | The same for hard pressure. Each may not exceed its soft value. |
+| `soft_free_inodes_percent`, `hard_free_inodes_percent` | integer | `10`, `5` | Free inodes under this percentage is pressure too. The hard value may not exceed the soft one. |
+| `job_reserve_gib` | integer | `2` | `0`–`1024`. Added to each threshold for every allocation created since the last probe. |
+| `layer_filesystem` | string | `advisory` | How a `/` reading on a different filesystem from the volumes counts: `advisory` logs it and warns when it would be under pressure, but sets no level; `use` counts it; `ignore` does not read it. Use `use` only where layers live on their own filesystem without a per-container `size` quota. |
+| `hard_pressure_action` | string | `log` | Only `log` is accepted in this release. |
+| `evict_current_caches` | string | `never` | Only `never` is accepted in this release. |
+
+**What a round does.** At most once per controller every 5 minutes:
+
+- `ListInstances` and `CreateInstance` no longer run the housekeeping
+  themselves. Within 5 seconds a call publishes its provider entry's
+  protection record when due (a never-started `garm-gcprot-*` container listing
+  the images and cache salts this config file uses), claims the window's round
+  (a never-started `garm-hostgc-*` container; a peer gets a conflict and does
+  nothing), and starts the round as a detached process of the provider binary,
+  released like the status watcher. A call never waits for the round, and past
+  5 seconds it abandons the rest of its observation.
+- The round runs the housekeeping the calls used to run (the leaked-helper
+  reaper, the stale-cache and cruft reports, the diagnostic-log prune and the
+  `[dind_cache]` idle-slot GC), each on its own interval as before. It then
+  merges every controller's protection records, decides which cache volumes
+  are superseded and which images are retired, writes the records that hold
+  those times (empty `garm-gcrecord-*` volumes, never mounted), probes the
+  disk, and stores its summary on a result container. It stops itself 12
+  minutes after it starts.
+- The orphan sweep and the create-path slot scrub stay in the calls.
+- Volume decisions are made only when every read succeeded and every active
+  controller (one with a managed container created in the last 24 hours) has a
+  fresh, complete protection record; otherwise the round says why
+  (`protection = stale`, `incomplete` or `unpublished`) and records nothing for
+  volumes. A removed provider entry, or a controller on an older provider
+  version, therefore keeps volume decisions log-only for up to 24 hours, or
+  until it is upgraded. A protection record is fresh for 15 minutes, so a host
+  whose calls are rare keeps them log-only between calls; a timer (below)
+  closes that gap.
+
+**Requirements.**
+
+- **An init where the provider runs.** The round is a detached process, as the
+  status watcher is. When GARM runs in a container, start it with an init
+  (`docker run --init`, or `init: true` in Compose). Without one, calls keep the
+  housekeeping inline as before, the host gets no disk probe, and the newest
+  result carries the `no_reaper` notice. The same fallback applies when the
+  round cannot be started (`start_failed`) or the runner image is not present
+  locally. A call records either notice at most once a day.
+- **A `[logging]` file.** Recommended whenever `mode` is not `off`: a round's
+  lines, including per-volume and per-image detail at `debug`, reach only that
+  file. Without it the round still stores its summary, and the result carries
+  the `no_log_file` notice.
+
+**Disk probe.** When due, the round runs one short helper from the runner
+image with no network. It mounts a probe volume (`garm-gc-probe-*`) read-only,
+reads `stat -f` for `/` and for that volume, and stores the reading on a
+`garm-gcprobe-*` container. Free space is compared with each threshold plus the
+job reserve; a level ends only when free space is 5% of the filesystem above its
+threshold, so it does not flap. A helper that cannot be created because the
+daemon reports no space left is hard pressure; any other failure keeps the
+previous level for one more interval and then reports `unknown`. Each probe also
+reports the size of the daemon's build cache; under pressure, the round names
+the build cache when it holds more than a quarter of the used space (see
+[Disk space and the build cache](hosts.md#disk-space-and-the-build-cache)). The
+round warns when `[dind_cache].min_free_gib` lies above the hard threshold.
+
+**Where to read it.**
+
+- One `host GC round` line per round, at `info`, `warn` under soft pressure and
+  `error` under hard pressure, with the summary fields below. It goes to the
+  `[logging]` file.
+- The newest result container of each controller,
+  `garm-gcresult-<hash>-<window>`, holds the same fields as
+  `garm.docker/gc.<field>` labels, and the notices of the last 7 days
+  (`pressure_soft`, `pressure_hard`, `pressure_unknown`, `no_reaper`,
+  `start_failed`, `deadline_hit`, `guard_recovered`, `untouched_images`,
+  `inactive_controller`, `no_log_file`) with their first and last times.
+- `garm-provider-docker host-gc status --config <file> [--controller <id>]`
+  prints it. It only reads.
+
+The summary fields: `mode`, `window`, `duration_ms`, `delete_ms`,
+`deadline_hit`, `guard` (`held`, `busy`, `not_needed`, `recovered`),
+`active_controllers`, `provider_entries`, `protection` (`ok`, `stale`,
+`incomplete`, `unpublished`, `unknown`), `reads` (`ok` or the failed reads),
+`pressure` (`none`, `soft`, `hard`, `unknown`, `off`), `probe` (`fresh`,
+`cached`, `none`, `off`, `failed:<reason>`); per filesystem, keyed by what it
+holds (`volumes`, `layers` or `both`), `<fs>.fsid`, `<fs>.free_bytes`,
+`<fs>.total_bytes`, `<fs>.free_inodes`, `<fs>.total_inodes`, `<fs>.counts`
+(`yes` or `advisory`) and `<fs>.level`; `build_cache_bytes`,
+`new_allocations`; for volumes `volumes` (`decided` or `log_only`),
+`superseded`, `in_grace`, `eligible`, `wiped` (always `0` in this release),
+`shells`, `volume_records_written`, `stale_caches`, `cruft`,
+`inactive_controller`; for images `images` (`decided` or `log_only`),
+`images_recorded`, `images_evidenced`, `images_retired`, `images_kept`,
+`images_eligible`, `images_removed` (always `0`), `images_untouched` (of
+unknown origin, never removed), `images_blocked`; and `records`,
+`orphans_removed`, `slots_probed`, `slots_wiped`, `housekeeping`.
+
+**Running rounds from a timer.** Rounds start from calls, so a host with few
+calls gets few rounds. `garm-provider-docker host-gc run --config <file>
+--controller <id>` runs one round in the foreground through the same code: it
+claims the same window first, and when another process already owns it, it
+says so and exits 0. It is optional;
+[hosts](hosts.md#running-rounds-from-a-timer-optional) has a systemd timer and
+a cron line, and says where to find the controller ID.
+
+**What it leaves.** Per controller, one round stamp, one result container, one
+probe result container and one probe volume; per provider entry, one
+protection container; and record volumes, which grow with config changes and
+image upgrades. The round never removes a record volume. To drop them all
+(graces then restart from the next round):
+`docker volume prune -a --filter label=garm.docker/resource=gc-record`.
+
+**Rollback.** Set `mode = "off"`. Calls run the housekeeping inline again; the
+round's containers and volumes stay until removed by hand.
+
 ### `[logging]` (persistent log file)
 
 The provider logs to stderr, and GARM keeps a provider's stderr only when the
@@ -603,6 +756,9 @@ How it behaves:
   instance token or the callback URL. If the file cannot be opened the watcher
   carries on without logging, and its results still appear in GARM's instance
   events. With `file` unset its output stays on `/dev/null`.
+- **Host GC rounds log here too.** A detached round (see `[host_gc]`) gets
+  the `file` path and the level from the call that started it, the same way,
+  and `host-gc run` reads them from this config.
 - **Concurrent calls.** GARM may run several provider processes at once. Each
   record is written with a single `write(2)` on an `O_APPEND` descriptor, which
   local Linux filesystems apply atomically, so lines from different processes do

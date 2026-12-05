@@ -12,6 +12,28 @@ Earlier versions are described on the
 
 ### Added
 
+- Host space management, first phase: log only
+  ([ADR-007](docs/adr/ADR-007-host-cleanup.md)). With `[host_gc]` at its
+  default `mode = "log"`, `ListInstances` and `CreateInstance` no longer run
+  the housekeeping themselves: within a 5 second bound they publish their
+  provider entry's protection record and start a detached round, at most once
+  per controller every 5 minutes. The round runs the moved housekeeping
+  (leaked-helper reaper, stale-cache and cruft reports, diagnostic-log prune,
+  idle-slot GC), probes the disk (`soft`, `hard` or `unknown` pressure, and the
+  build cache's size), decides which cache volumes are superseded and which
+  images are retired, and writes the records that hold those times. It deletes
+  no cache volume and no image. Its summary and 7-day notices are stored on a
+  result container and in one `host GC round` log line. `mode = "off"` keeps
+  the earlier inline housekeeping. Rounds need an init where the provider runs
+  (`docker run --init`); without one, calls keep the housekeeping inline and the
+  result carries a `no_reaper` notice. Set a `[logging]` file to keep the
+  round's lines.
+- `garm-provider-docker host-gc status` prints the newest round result of each
+  controller, and `garm-provider-docker host-gc run --config <file>
+  --controller <id>` runs one round in the foreground, for hosts that want
+  rounds from a timer (see [hosts](docs/hosts.md#running-rounds-from-a-timer-optional)).
+- The DinD burst guard taken by a round carries its deadline, so a guard left by
+  a killed round is removed once the deadline passes instead of after 45 minutes.
 - An opt-in cross-job image cache for `privileged-sidecar` DinD
   ([ADR-006](docs/adr/ADR-006-dind-image-cache.md)). With `[dind_cache]
   enabled = true` in the provider config and `{"dind_cache": true}` in a

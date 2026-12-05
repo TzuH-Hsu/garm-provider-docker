@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/timing"
+	"github.com/xeipuuv/gojsonschema"
 )
 
 // loadHostGC writes a minimal config with the given [host_gc] body and loads it.
@@ -113,5 +114,34 @@ func TestHostGCThresholds(t *testing.T) {
 	// 100 GiB: 10% is 10 GiB, under the 20 GiB cap.
 	if got := h.HardFreeBytes(100 * gib); got != 10*gib {
 		t.Fatalf("HardFreeBytes(100GiB) = %d, want 10%%", got)
+	}
+}
+
+func TestHostGCSchemaMatchesTheLoader(t *testing.T) {
+	schema, err := gojsonschema.NewSchema(gojsonschema.NewStringLoader(JSONSchema()))
+	if err != nil {
+		t.Fatalf("compile schema: %v", err)
+	}
+	cases := map[string]bool{
+		`{"runner_image":"x","host_gc":{}}`:                                  true,
+		`{"runner_image":"x","host_gc":{"mode":"off"}}`:                      true,
+		`{"runner_image":"x","host_gc":{"probe_interval_minutes":0}}`:        true,
+		`{"runner_image":"x","host_gc":{"probe_interval_minutes":5}}`:        true,
+		`{"runner_image":"x","host_gc":{"layer_filesystem":"use"}}`:          true,
+		`{"runner_image":"x","host_gc":{"mode":"act"}}`:                      false,
+		`{"runner_image":"x","host_gc":{"probe_interval_minutes":3}}`:        false,
+		`{"runner_image":"x","host_gc":{"volume_grace_minutes":10}}`:         false,
+		`{"runner_image":"x","host_gc":{"hard_pressure_action":"refuse"}}`:   false,
+		`{"runner_image":"x","host_gc":{"evict_current_caches":"pressure"}}`: false,
+		`{"runner_image":"x","host_gc":{"grace":30}}`:                        false,
+	}
+	for doc, wantValid := range cases {
+		res, err := schema.Validate(gojsonschema.NewStringLoader(doc))
+		if err != nil {
+			t.Fatalf("validate %s: %v", doc, err)
+		}
+		if res.Valid() != wantValid {
+			t.Errorf("schema validity of %s = %v, want %v (%v)", doc, res.Valid(), wantValid, res.Errors())
+		}
 	}
 }
