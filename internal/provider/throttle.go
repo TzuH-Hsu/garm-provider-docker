@@ -131,8 +131,10 @@ func (p *Provider) claimStamp(ctx context.Context, st throttleStamp, image strin
 	if known && age >= 0 && age < st.interval {
 		return false
 	}
-	// Remove by ID, not name, so a slow peer cannot delete the winner's fresh stamp.
-	if err := p.cli.ContainerRemove(ctx, existing.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	// Remove by ID, not name, so a slow peer cannot delete the winner's fresh stamp. With
+	// its anonymous volumes: the DinD slot GC stamp is a dind-image container, whose
+	// VOLUME /var/lib/docker gives it one at create time although it never starts.
+	if err := p.cli.ContainerRemove(ctx, existing.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		if cerrdefs.IsConflict(err) {
 			// "removal of container ... is already in progress": a peer found the same
 			// stamp expired and owns this round, so losing the claim is not a warning.
