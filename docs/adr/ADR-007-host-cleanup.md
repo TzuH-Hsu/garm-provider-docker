@@ -23,7 +23,7 @@ The provider creates three kinds of long-lived data on the Docker host, and toda
 
 On a host that has run the provider for a few months through several upgrades, unmounted superseded cache
 volumes and superseded runner image digests together took tens of gigabytes, a large share of the space Docker
-used. The maintainer's ruling is that keeping the host's Docker environment within its disk is the provider's
+used. The maintainer decided that keeping the host's Docker environment within its disk is the provider's
 job: automatic by default, with operator knobs.
 
 Constraints carried over from the earlier decisions:
