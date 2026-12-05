@@ -156,6 +156,18 @@ func TestHostGCProbeFailureKeepsLevelThenUnknown(t *testing.T) {
 	}
 }
 
+func TestHostGCProbeReadsOutputWhenTheDaemonDefaultsToNoLogs(t *testing.T) {
+	p, fake, clk, _ := newHostGCProvider(t)
+	fake.DefaultLogDriver = "none"
+	answerProbe(fake, func() string { return probeOutput(availSoft) })
+	if err := p.runHostGCRound(context.Background(), newRoundRequest(p, clk)); err != nil {
+		t.Fatal(err)
+	}
+	if s := latestResult(t, fake); s["pressure"] != string(hostgc.LevelSoft) || s["probe"] != "fresh" {
+		t.Fatalf("the probe helper must pin a readable log driver, got %v", s)
+	}
+}
+
 func TestHostGCProbeFirstFailureIsUnknown(t *testing.T) {
 	p, fake, clk, _ := newHostGCProvider(t)
 	fake.HelperResultFunc = func(string, []string) (int, string, bool) { return 1, "", true }

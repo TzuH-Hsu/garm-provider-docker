@@ -207,6 +207,10 @@ func (r *hostGCRound) runProbe(ctx context.Context) (root, vol hostgc.FSReading,
 	hostCfg := &container.HostConfig{
 		NetworkMode: network.NetworkNone,
 		Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: volName, Target: hostgc.ProbeMountDir, ReadOnly: true}},
+		// The result is read back through ContainerLogs, so the helper pins the
+		// built-in json-file driver instead of inheriting a daemon default (none,
+		// or a remote driver) that cannot be read.
+		LogConfig: container.LogConfig{Type: hostGCProbeLogDriver},
 	}
 	var out string
 	code, err := p.runHelperContainerThen(ctx, cfg, hostCfg, "garm-gcprobe-helper-"+nonce, hostGCProbeTimeout, nil,
@@ -231,6 +235,10 @@ func probeErr(what string, err error) error {
 	}
 	return fmt.Errorf("%s: %w", what, err)
 }
+
+// hostGCProbeLogDriver is the probe helper's log driver: built into every daemon and
+// readable by ContainerLogs. The helper's output is a few hundred bytes.
+const hostGCProbeLogDriver = "json-file"
 
 // readHelperStdout reads at most limit bytes of a helper's stdout; stderr is dropped.
 func (p *Provider) readHelperStdout(ctx context.Context, id string, limit int64) (string, error) {
