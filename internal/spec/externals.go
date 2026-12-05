@@ -33,18 +33,31 @@ const externalsSeedStagingDir = "/garm-externals-seed"
 // seeder that lost the lock race, sees it and skips seeding.
 const externalsSeededMarker = externalsSeedStagingDir + "/" + externalsSeededMarkerBasename
 
-// externalsSeedLock is the flock file inside the volume. Racing seeders mount the same
-// volume, so they lock the same inode. flock releases when the holder's fd closes, so
-// a crashed seeder cannot deadlock the next one.
-const externalsSeedLock = externalsSeedStagingDir + "/.garm-seed.lock"
+// externalsSeedLockBasename is the flock file inside the volume. Racing seeders, and a
+// host GC wipe of the volume, mount the same volume, so they lock the same inode. flock
+// releases when the holder's fd closes, so a crashed seeder cannot deadlock the next
+// one.
+const externalsSeedLockBasename = ".garm-seed.lock"
 
-// externalsSeedScript takes the lock, exits if the marker exists, and otherwise copies
-// the image's externals and writes the marker last. `cp -a` preserves ownership so the
+const externalsSeedLock = externalsSeedStagingDir + "/" + externalsSeedLockBasename
+
+// externalsSeedWipeID is the file a host GC wipe of the volume writes last (ADR-007,
+// Volume wipes).
+const externalsSeedWipeID = externalsSeedStagingDir + "/" + externalsWipeIDBasename
+
+// externalsSeedScript takes the lock, prints the ID of the last host GC wipe of the
+// volume when there was one, exits if the marker exists, and otherwise copies the
+// image's externals and writes the marker last. `cp -a` preserves ownership so the
 // runner can execute the binaries through the read-only mount, and under `sh -e` a
 // failed copy fails the allocation rather than mounting a partial tree. An image with
-// no externals seeds an empty, marked volume rather than failing the create.
+// no externals seeds an empty, marked volume rather than failing the create. The wipe
+// ID is printed under the lock, so an allocation that printed a wipe's ID ran entirely
+// after that wipe (ADR-007, Volume wipes).
 const externalsSeedScript = `exec 9>"` + externalsSeedLock + `"
 flock 9
+if [ -f "` + externalsSeedWipeID + `" ]; then
+  printf '` + SeedWipeIDPrefix + `%s\n' "$(head -c 128 "` + externalsSeedWipeID + `" | tr -d '\n')"
+fi
 if [ -e "` + externalsSeededMarker + `" ]; then
   exit 0
 fi
@@ -124,6 +137,9 @@ func BuildExternalsSeedContainer(s ExternalsSeedContainerSpec) (*container.Confi
 	host := &container.HostConfig{
 		// The copy is local, so the helper gets no network.
 		NetworkMode: "none",
+		// The provider reads the wipe ID line back through ContainerLogs, so the helper
+		// pins a readable log driver instead of the daemon default.
+		LogConfig: container.LogConfig{Type: HelperLogDriver},
 		Mounts: []mount.Mount{{
 			Type:   mount.TypeVolume,
 			Source: s.VolumeName,

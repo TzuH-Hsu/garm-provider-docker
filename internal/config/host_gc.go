@@ -9,11 +9,11 @@ import (
 
 // [host_gc] modes (ADR-007, Configuration).
 const (
-	// HostGCModeAct wipes superseded caches and removes retired images. It is not
-	// accepted in this release: host GC ships log-only first (ADR-007, Rollout).
+	// HostGCModeAct does everything log does, and also wipes superseded cache
+	// volumes and removes retired images (ADR-007, Rollout phase 2).
 	HostGCModeAct = "act"
 	// HostGCModeLog runs the detached round, computes and logs every decision, and
-	// writes only records. It is the default.
+	// writes only records and tombstone releases. It is the default.
 	HostGCModeLog = "log"
 	// HostGCModeOff runs no round, no probe and no records; the housekeeping runs
 	// inside ListInstances and CreateInstance as it did before host GC.
@@ -28,8 +28,8 @@ const (
 	LayerFilesystemIgnore   = "ignore"
 )
 
-// The two open-question switches. Only their safe values are accepted in this
-// release.
+// The two open-question switches (ADR-007, Q2 and Q3). evict_current_caches accepts
+// only "never" in this release.
 const (
 	HardPressureActionLog    = "log"
 	HardPressureActionRefuse = "refuse"
@@ -168,11 +168,9 @@ func (h HostGC) validate() error {
 	switch h.EffectiveMode() {
 	case HostGCModeOff:
 		return nil
-	case HostGCModeLog:
-	case HostGCModeAct:
-		return fmt.Errorf(`mode = "act" is not available in this release: host GC ships log-only first (ADR-007, Rollout); use "log" or "off"`)
+	case HostGCModeLog, HostGCModeAct:
 	default:
-		return fmt.Errorf(`mode = %q is invalid: must be "log" or "off"`, h.Mode)
+		return fmt.Errorf(`mode = %q is invalid: must be "act", "log" or "off"`, h.Mode)
 	}
 	if err := h.validateGraces(); err != nil {
 		return err
@@ -233,9 +231,16 @@ func (h HostGC) validateSwitches() error {
 	switch h.HardPressureAction {
 	case HardPressureActionLog:
 	case HardPressureActionRefuse:
-		return fmt.Errorf(`hard_pressure_action = "refuse" is not available in this release: the probe's readings are checked in the log-only phase first (ADR-007, Q3)`)
+		// Refusing is fair only after a round tried to reclaim, which a log-mode
+		// round never does; and without a probe there is no level to act on.
+		if h.EffectiveMode() != HostGCModeAct {
+			return fmt.Errorf(`hard_pressure_action = "refuse" needs mode = "act": a create is refused only after a round has tried to reclaim space (ADR-007, Q3)`)
+		}
+		if h.ProbeIntervalMinutes == 0 {
+			return fmt.Errorf(`hard_pressure_action = "refuse" needs the disk probe: set probe_interval_minutes above 0`)
+		}
 	default:
-		return fmt.Errorf(`hard_pressure_action = %q is invalid: must be "log"`, h.HardPressureAction)
+		return fmt.Errorf(`hard_pressure_action = %q is invalid: must be "log" or "refuse"`, h.HardPressureAction)
 	}
 	switch h.EvictCurrentCaches {
 	case EvictCurrentCachesNever:
