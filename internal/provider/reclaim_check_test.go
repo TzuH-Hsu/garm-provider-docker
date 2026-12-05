@@ -3,12 +3,14 @@ package provider
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/network"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/hostgc"
@@ -100,6 +102,132 @@ func TestCheckSeedTombstone(t *testing.T) {
 	}
 }
 
+// refClient records the reference of every ContainerRemove and fails the
+// ContainerInspect of the names in inspectErr, over the fake daemon.
+type refClient struct {
+	*docker.FakeClient
+	removed    []string
+	inspectErr map[string]error
+}
+
+func (c *refClient) ContainerRemove(ctx context.Context, ref string, o container.RemoveOptions) error {
+	c.removed = append(c.removed, ref)
+	return c.FakeClient.ContainerRemove(ctx, ref, o)
+}
+
+func (c *refClient) ContainerInspect(ctx context.Context, ref string) (container.InspectResponse, error) {
+	if err := c.inspectErr[ref]; err != nil {
+		return container.InspectResponse{}, err
+	}
+	return c.FakeClient.ContainerInspect(ctx, ref)
+}
+
+const tombVol = "garm-toolcache-v"
+
+// expiryProvider is a provider over a refClient whose daemon clock the test moves,
+// with a tombstone of kind planted at that clock's start. It returns the tombstone's
+// ID.
+func expiryProvider(t *testing.T, kind spec.CacheKind) (*Provider, *refClient, *time.Time, string) {
+	t.Helper()
+	p, fake := newTestProvider(t)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fake.Now = func() time.Time { return now }
+	rc := &refClient{FakeClient: fake, inspectErr: map[string]error{}}
+	p.cli = rc
+	id := plantTombstone(t, p, tombVol, kind)
+	return p, rc, &now, id
+}
+
+func TestExpiredTombstoneWithoutHelperPassesAndIsRemovedByID(t *testing.T) {
+	for _, kind := range []spec.CacheKind{spec.CacheKindToolcache, spec.CacheKindExternals, "unknown"} {
+		t.Run(string(kind), func(t *testing.T) {
+			p, fake, now, id := expiryProvider(t, kind)
+			logs := captureLogs(t)
+			*now = now.Add(timing.TombstoneHold)
+			if err := p.checkMountedTombstone(context.Background(), tombVol, kind, ""); err != nil {
+				t.Fatalf("an expired tombstone must not block: %v", err)
+			}
+			if _, err := fake.ContainerInspect(context.Background(), id); err == nil {
+				t.Fatal("the expired tombstone must be removed")
+			}
+			if !slices.Equal(fake.removed, []string{id}) {
+				t.Fatalf("removed refs = %v, want only the tombstone's ID %s", fake.removed, id)
+			}
+			if strings.Count(logs.String(), "expired reclaim tombstone ignored") != 1 {
+				t.Fatalf("want one expiry warning, logs:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+func TestExpiredTombstoneStillBlocksWhileItsWipeHelperExists(t *testing.T) {
+	p, fake, now, id := expiryProvider(t, spec.CacheKindToolcache)
+	if _, err := fake.ContainerCreate(context.Background(), &container.Config{Image: "x"}, &container.HostConfig{}, nil, nil, hostgc.WipeHelperName(tombVol)); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(2 * timing.TombstoneHold)
+	if err := p.checkMountedTombstone(context.Background(), tombVol, spec.CacheKindToolcache, ""); err == nil {
+		t.Fatal("a tombstone whose wipe helper exists must block, however old")
+	}
+	if _, err := fake.ContainerInspect(context.Background(), id); err != nil {
+		t.Fatal("a blocking tombstone must stay")
+	}
+}
+
+func TestTombstoneInsideItsHoldBlocks(t *testing.T) {
+	p, fake, now, id := expiryProvider(t, spec.CacheKindToolcache)
+	*now = now.Add(timing.TombstoneHold - time.Second)
+	if err := p.checkMountedTombstone(context.Background(), tombVol, spec.CacheKindToolcache, ""); err == nil {
+		t.Fatal("a tombstone inside its hold must block")
+	}
+	if _, err := fake.ContainerInspect(context.Background(), id); err != nil {
+		t.Fatal("a blocking tombstone must stay")
+	}
+}
+
+func TestTombstoneExpiryFailsClosedWhenTheDaemonTimeIsUnreadable(t *testing.T) {
+	p, fake, now, _ := expiryProvider(t, spec.CacheKindToolcache)
+	*now = now.Add(2 * timing.TombstoneHold)
+	fake.InfoErr = errors.New("daemon busy")
+	if err := p.checkMountedTombstone(context.Background(), tombVol, spec.CacheKindToolcache, ""); err == nil {
+		t.Fatal("an unreadable daemon time must fail closed")
+	}
+}
+
+func TestTombstoneExpiryFailsClosedWhenTheHelperCannotBeChecked(t *testing.T) {
+	p, fake, now, _ := expiryProvider(t, spec.CacheKindToolcache)
+	*now = now.Add(2 * timing.TombstoneHold)
+	fake.inspectErr[hostgc.WipeHelperName(tombVol)] = errors.New("daemon busy")
+	if err := p.checkMountedTombstone(context.Background(), tombVol, spec.CacheKindToolcache, ""); err == nil {
+		t.Fatal("an unreadable wipe helper must fail closed")
+	}
+}
+
+func TestCreateInstancePassesAnExpiredTombstoneItCannotRemove(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	p, fake := newCacheProvider(t, false)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	fake.Now = func() time.Time { return now }
+	toolName := spec.ToolcacheVolumeName(spec.RepoKey(cacheRepoURL), testOSKey, "1")
+	id := plantTombstone(t, p, toolName, spec.CacheKindToolcache)
+	now = now.Add(timing.TombstoneHold)
+	fake.RemoveErrFunc = func(name string) error {
+		if name == hostgc.TombstoneName(toolName) {
+			return errors.New("daemon busy")
+		}
+		return nil
+	}
+
+	if _, err := p.CreateInstance(ctx, cacheBootstrap("job-e", cacheRepoURL, srv.URL)); err != nil {
+		t.Fatalf("a failed removal of an expired tombstone must not fail the create: %v", err)
+	}
+	if _, err := fake.ContainerInspect(ctx, id); err != nil {
+		t.Fatal("the tombstone the daemon would not remove stays")
+	}
+}
+
 // claimNetwork creates p's claim network for nonce at the fake's current time.
 func claimNetwork(t *testing.T, p *Provider, fake *docker.FakeClient, nonce string) {
 	t.Helper()
@@ -129,11 +257,7 @@ func TestCheckCreateWindow(t *testing.T) {
 			fake.Now = clk.now
 			claimNetwork(t, p, fake, "n1")
 			clk.advance(tt.took)
-			resp, err := fake.ContainerCreate(ctx, &container.Config{Image: "x"}, &container.HostConfig{}, nil, nil, "runner")
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = p.checkCreateWindow(ctx, resp.ID, "n1")
+			err := p.checkCreateWindow(ctx, "n1")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, want error %v", err, tt.wantErr)
 			}
@@ -143,15 +267,60 @@ func TestCheckCreateWindow(t *testing.T) {
 		})
 	}
 	t.Run("no claim network fails closed", func(t *testing.T) {
-		p, fake := newTestProvider(t)
-		resp, err := fake.ContainerCreate(ctx, &container.Config{Image: "x"}, &container.HostConfig{}, nil, nil, "runner")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := p.checkCreateWindow(ctx, resp.ID, "missing"); err == nil {
+		p, _ := newTestProvider(t)
+		if err := p.checkCreateWindow(ctx, "missing"); err == nil {
 			t.Fatal("want a fail-closed error")
 		}
 	})
+	t.Run("an unreadable daemon time fails closed", func(t *testing.T) {
+		p, fake := newTestProvider(t)
+		claimNetwork(t, p, fake, "n1")
+		fake.InfoErr = errors.New("daemon busy")
+		if err := p.checkCreateWindow(ctx, "n1"); err == nil {
+			t.Fatal("want a fail-closed error")
+		}
+	})
+}
+
+// stallAfterRunnerCreate stalls the daemon clock by d right after the runner's create
+// returns, as a delayed create response or a stalled revalidation would: the runner's
+// Created stays inside the window, and only the time of the post-pin check is late.
+type stallAfterRunnerCreate struct {
+	*docker.FakeClient
+	runner string
+	stall  func()
+}
+
+func (c *stallAfterRunnerCreate) ContainerCreate(ctx context.Context, cfg *container.Config, hostCfg *container.HostConfig, netCfg *network.NetworkingConfig, plat *ocispec.Platform, name string) (container.CreateResponse, error) {
+	resp, err := c.FakeClient.ContainerCreate(ctx, cfg, hostCfg, netCfg, plat, name)
+	if err == nil && name == c.runner && c.stall != nil {
+		c.stall()
+	}
+	return resp, err
+}
+
+func TestCreateInstanceFailsClosedWhenThePostPinCheckRunsPastTheWindow(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	p, fake := newCacheProvider(t, false)
+	ctx := context.Background()
+	clk := &testClock{t: time.Now()}
+	fake.Now = clk.now
+	sc := &stallAfterRunnerCreate{FakeClient: fake, runner: spec.RunnerContainerName("job-d")}
+	sc.stall = func() { clk.advance(timing.InflightCreateGrace + time.Minute) }
+	p.cli = sc
+
+	_, err := p.CreateInstance(ctx, cacheBootstrap("job-d", cacheRepoURL, srv.URL))
+	if err == nil || !strings.Contains(err.Error(), "in-flight create deadline") {
+		t.Fatalf("CreateInstance err = %v, want the window check to fail it closed", err)
+	}
+	if _, err := fake.ContainerInspect(ctx, spec.RunnerContainerName("job-d")); err == nil {
+		t.Fatal("the runner must not be left behind")
+	}
+	sc.stall = nil
+	if _, err := p.CreateInstance(ctx, cacheBootstrap("job-d", cacheRepoURL, srv.URL)); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
 }
 
 func TestCreateInstanceFailsClosedOnATombstonedToolcache(t *testing.T) {

@@ -126,7 +126,7 @@ func (p *Provider) createAndStartRunnerOnce(ctx context.Context, cfg *container.
 	// Every wipe hold assumes a create pins its caches within the in-flight deadline
 	// of its claim network; a slower one fails closed (ADR-007).
 	if len(plan.cacheRefs) > 0 {
-		if werr := p.checkCreateWindow(ctx, created.ID, plan.allocNonce); werr != nil {
+		if werr := p.checkCreateWindow(ctx, plan.allocNonce); werr != nil {
 			p.bestEffortRemoveContainer(ctx, created.ID)
 			return "", werr
 		}
