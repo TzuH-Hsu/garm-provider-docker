@@ -54,8 +54,9 @@ const (
 
 // runCacheGC is the opportunistic housekeeping pass (ADR-003, Garbage collection). It
 // reaps leaked helpers, logs stale and unprovable cache volumes, and prunes diagnostic
-// logs at most once per diagPruneInterval. It never removes a cache volume and never
-// fails the caller.
+// logs at most once per diagPruneInterval, and wipes idle or quarantined DinD slots at
+// most once per dindSlotGCInterval. It never removes a cache volume and never fails the
+// caller.
 func (p *Provider) runCacheGC(ctx context.Context) {
 	p.reapLeakedHelpers(ctx)
 
@@ -88,6 +89,9 @@ func (p *Provider) runCacheGC(ctx context.Context) {
 	p.pruneDiagVolumes(ctx, runnerImage)
 
 	p.logUnprovableCacheCruft(ctx)
+
+	// Throttled on its own, slower stamp (ADR-006, Size cap and GC).
+	p.runDindSlotGC(ctx)
 }
 
 // logStaleCaches logs one bounded line naming the stale cache volumes and the `docker

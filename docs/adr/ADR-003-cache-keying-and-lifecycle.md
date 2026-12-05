@@ -49,6 +49,7 @@ and organization-keyed caches when `allow_org_shared` is set.
 | pnpm store | `garm-cache-pnpm-<repokey>-<oskey>-<pnpm major>` | `/opt/pnpm-store` |
 | externals | `garm-cache-externals-<image content ID>` | `/actions-runner/externals`, read-only |
 | diagnostic logs | `garm-cache-diag-logs-<repokey>` | `/actions-runner/_diag` |
+| DinD slot | `garm-dind-slot-<repokey>-<poolkey>-<n>` | the sidecar's `/var/lib/docker`, never the runner ([ADR-006](ADR-006-dind-image-cache.md)) |
 
 The paths of the first two are `[cache].toolcache_path` and `pnpm_store_path`. `generation` and `pnpm_major`
 are operator salts: changing one points new jobs at a new, empty volume. The cache volume names omit the
@@ -67,7 +68,8 @@ stay shared across releases.
 
 **Labels.** Every cache volume carries `garm.docker/managed=true`, `controller-id`, `cache=true`,
 `cache-kind`, `last-used` and its identity keys (`repo`, `repo-url-digest`, `generation`, `pnpm-major`,
-`os-release`, `image-digest`, depending on kind). It never carries `instance-name` or `create-nonce`. The
+`os-release`, `image-digest`, and for a DinD slot `pool-key`, `storage-driver`, `dind-mode` and `slot`, depending
+on kind). It never carries `instance-name` or `create-nonce`. The
 teardown and sweep predicate of ADR-004 requires an `instance-name`, so no teardown, sweep or rollback path
 can match a cache volume. This is a structural exclusion, not a value check that one call site could get wrong.
 

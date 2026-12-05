@@ -65,6 +65,7 @@ and the `privileged` flag out of this channel: they have no field at all.
 | `job_hooks` | `fail` \| `warn` \| `off` | What the runner image's job-started hook does when a check finds damage. Overrides the configured `job_hooks` for this pool. No ceiling: turning a check off grants no privilege. See [Job hooks](#job-hooks-job_hooks). |
 | `runner_labels` | array of strings | Appended to the runner's labels. **Non-JIT mode only.** With JIT, GARM bakes the label set server-side, so these are inert. |
 | `extra_env` | object of string→string | Extra runner-container env. Governed by an **operator allowlist** and a **hard-reserved** set (see below). |
+| `dind_cache` | boolean | Opts the pool into the DinD image cache. Needs the `[dind_cache]` ceiling and an effective `dind_mode` of `privileged-sidecar`; otherwise `ValidatePoolInfo` rejects it. See [`[dind_cache]`](#dind_cache-dind-image-cache). |
 
 ### GARM-reserved keys (accepted and ignored)
 
@@ -134,6 +135,7 @@ This is the exact schema the binary validates against (`internal/extraspecs/sche
     "storage_driver": { "type": "string", "enum": ["overlay2", "vfs"] },
     "job_hooks": { "type": "string", "enum": ["fail", "warn", "off"] },
     "runner_labels": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "dind_cache": { "type": "boolean" },
     "extra_env": {
       "type": "object",
       "additionalProperties": { "type": "string" },
@@ -208,6 +210,7 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `[cache]` `diagnostic_log_retention_days` | `7` | Runner diagnostic logs older than this are deleted by the provider. `0` deletes every file as soon as a prune round runs. |
 | `[extra_specs]` `allowed_env` | empty | See above. |
 | `[status_report]` `timeout_seconds` | `90` | `0` to `600`. |
+| `[dind_cache]` | off | The DinD image cache. See below. |
 | `[logging]` `file` | unset | See below. |
 | `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`. Unset fields use the top-level value. |
 
@@ -434,6 +437,83 @@ plain http only to a loopback host; no userinfo; `ca-cert-bundle` honored), and
 no redirect is followed. The runner container is unchanged: it never sees the
 instance token or the callback URL, and `docker inspect` shows neither. This
 key is config-only; `extra_specs` cannot change it.
+
+### `[dind_cache]` (DinD image cache)
+
+A pool that builds or pulls the same images in every job can keep the sidecar's
+images and build cache between jobs. The provider then mounts a persistent,
+per-pool **slot** as the sidecar's `/var/lib/docker` instead of a fresh per-job
+volume, and scrubs the slot before each job: containers, volumes, networks and
+the daemon's configuration state go, image layers and (by default) only pulled
+images stay. The design, the scrub table and the failure handling are in
+[ADR-006](adr/ADR-006-dind-image-cache.md). It is **off by default** and takes
+two switches: the operator ceiling below, and `{"dind_cache": true}` in a pool's
+`extra_specs`.
+
+```toml
+[dind_cache]
+enabled = true          # operator ceiling; default false
+slots_per_pool = 2      # 1-8; one slot is one concurrent job's data root
+max_size_gib = 20       # images + build cache per slot before the scrub trims it
+min_free_gib = 10       # below this free space, the scrub wipes the slot and the largest idle one
+max_idle_days = 14      # slots unused this long are wiped by the GC round; 0 = never
+retain = "pulled"       # "pulled" (default) or "all"
+scrub_timeout_seconds = 300 # 30-600
+```
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | bool | `false` | The ceiling. With it off, `ValidatePoolInfo` rejects `dind_cache`, and a pool that still has it gets a per-job data root. |
+| `slots_per_pool` | integer | `1` | `1`–`8`. A job that finds every slot leased falls back to a per-job data root. |
+| `max_size_gib` | integer | `20` | `>= 1`. Images and build cache above this are pruned at the scrub. |
+| `min_free_gib` | integer | `10` | `>= 0`. When free space on the host's Docker data root is below this after the scrub, the leased slot is wiped and so is the largest idle slot of this provider that holds data (by recorded usage, then the oldest lease). `0` turns the check off. |
+| `max_idle_days` | integer | `14` | `>= 0`. `0` turns the idle wipe off. A slot volume is never removed by the provider, only emptied. |
+| `retain` | string | `"pulled"` | `pulled` keeps only images whose digest came from a registry. `all` also keeps the build cache of images the jobs built. Every tag is removed either way: a pulled image stays under a `garm-slot-hold-<image ID>` tag, and a job's `docker pull` resolves its usual tag again and reuses the image. |
+| `scrub_timeout_seconds` | integer | `300` | `30`–`600`. The scrub helper is killed after this, and the job falls back to a per-job data root. |
+
+The table is validated only when `enabled = true`, and none of its keys can be
+set from `extra_specs`.
+
+Who may use it:
+
+- **Only `privileged-sidecar` pools of a repository-scoped entity.** The
+  slot is keyed on the repository, the pool, the storage driver and the DinD
+  mode. `sysbox-runc`, `none`, and organization or enterprise pools always get
+  a per-job data root.
+- **Only pools whose jobs are all trusted.** A privileged sidecar is
+  host-root-equivalent, and a job can leave an image under a tag that a later
+  job of the same pool runs. The scrub removes every tag, so a job pulls its
+  tags again through the registry, but it cannot judge content. Do not enable it on
+  a pool that runs public-repository or fork pull-request jobs.
+- **Route dependency-update and fork pull-request jobs elsewhere.** Give them
+  a second pool without `dind_cache` and pick the label in the workflow:
+
+  ```yaml
+  runs-on: ${{ (github.actor == 'dependabot[bot]' || github.actor == 'renovate[bot]' || github.event_name == 'pull_request_target' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'docker-ephemeral' || 'docker-cached' }}
+  ```
+
+  The labels are examples; use the labels of your two pools.
+- **Keep `retain = "pulled"`** unless the jobs need their own build output in
+  the next job. With `all`, a built image stays until the size cap or the idle
+  wipe removes it.
+
+What you see:
+
+- Every DinD create logs one `CreateInstance: DinD data root` line with
+  `dind_state=slot` or `dind_state=ephemeral`, the fallback reason, the slot,
+  the scrub duration, image and build-cache usage before and after, the actions
+  taken and the free space.
+- The sidecar carries the labels `garm.docker/dind-state` (`slot` or
+  `ephemeral`) and, on a slot, `garm.docker/dind-slot` (the slot volume).
+- A slot whose job failed to start, or was rolled back, is wiped before the next
+  job. A slot that fails twice in a row is skipped until the idle GC round or an
+  operator clears it.
+
+**Downgrading.** Remove `dind_cache` from every pool's `extra_specs` first, then
+install a release without this feature: an older release rejects the unknown
+`extra_specs` key, and every create of such a pool would fail. The slot volumes
+(`garm-dind-slot-*`) stay behind; remove them with `docker volume rm` once no
+sidecar uses them.
 
 ### `[logging]` (persistent log file)
 

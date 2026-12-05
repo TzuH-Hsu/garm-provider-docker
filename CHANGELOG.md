@@ -10,6 +10,32 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Added
+
+- An opt-in cross-job image cache for `privileged-sidecar` DinD
+  ([ADR-006](docs/adr/ADR-006-dind-image-cache.md)). With `[dind_cache]
+  enabled = true` in the provider config and `{"dind_cache": true}` in a
+  repository-scoped pool's `extra_specs`, the sidecar's `/var/lib/docker` is a
+  persistent per-pool slot instead of a fresh volume. Before each job a
+  network-less helper scrubs the slot: it removes the previous job's
+  containers, volumes, networks, plugins and swarm state, removes every tag
+  (pulled images stay under a hold tag, and the next pull reuses them), keeps
+  only pulled images by default (`retain = "pulled"`), and trims the slot to `max_size_gib`. A slot
+  that fails a scrub, or whose job failed to start, is wiped before it is used
+  again; when anything else fails, the job falls back to a per-job data root.
+  Idle slots are wiped after `max_idle_days`, and the provider never removes a
+  slot volume. Each DinD create logs one `CreateInstance: DinD data root` line,
+  and the sidecar carries the `garm.docker/dind-state` and
+  `garm.docker/dind-slot` labels. Enable it only on pools whose jobs are all
+  trusted; see [the config reference](docs/config-reference.md#dind_cache-dind-image-cache)
+  for routing dependency-update and fork pull-request jobs to another pool.
+- DinD sidecars on a slot get a 30-second stop timeout, so the daemon can shut
+  down cleanly before teardown.
+- **Downgrading:** remove `dind_cache` from every pool's `extra_specs` before
+  installing an older release. Older releases reject the key, and every create
+  of such a pool would fail. Slot volumes (`garm-dind-slot-*`) are left behind;
+  remove them by hand once no sidecar uses them.
+
 ## [0.2.13] - 2026-12-03
 
 ### Security

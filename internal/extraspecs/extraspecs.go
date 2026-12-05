@@ -67,6 +67,11 @@ type ExtraSpecs struct {
 	// ExtraEnv holds extra runner-container variables. Provider-injected values win
 	// any collision when the provider merges them.
 	ExtraEnv map[string]string `json:"extra_env,omitempty"`
+
+	// DindCache opts the pool into the cross-job DinD image cache (ADR-006). It is
+	// accepted only under the [dind_cache] ceiling and with an effective dind_mode of
+	// privileged-sidecar. Retention stays operator-only.
+	DindCache bool `json:"dind_cache,omitempty"`
 }
 
 // envNameRE is the env-name charset, mirrored from the schema. Without it the key
@@ -221,6 +226,11 @@ type Resolved struct {
 
 	// ExtraEnv is merged after the provider's own env, so provider values win.
 	ExtraEnv map[string]string
+
+	// DindCache reports that the pool opted into the DinD image cache. Whether an
+	// allocation gets a slot also depends on the ceiling, the mode and the entity
+	// scope, decided at create time (ADR-006); CheckDindCache validates the first two.
+	DindCache bool
 }
 
 // Resolve checks s against cfg and returns the values to provision with. A memory
@@ -289,7 +299,27 @@ func (s ExtraSpecs) Resolve(cfg config.Config) (Resolved, error) {
 		JobHooks:          cfg.EffectiveJobHooks(s.JobHooks),
 		ExtraRunnerLabels: s.RunnerLabels,
 		ExtraEnv:          s.ExtraEnv,
+		DindCache:         s.DindCache,
 	}, nil
+}
+
+// CheckDindCache rejects dind_cache=true unless the operator ceiling is on and the
+// effective dind_mode is privileged-sidecar. ValidatePoolInfo runs it, so a pool that
+// could never use a slot is reported when it is edited (ADR-006, Configuration).
+// CreateInstance does not: an allocation of such a pool falls back to a per-job data
+// root with a log line, so turning the ceiling off is a safe rollback that never fails
+// a create.
+func CheckDindCache(cfg config.Config, r Resolved) error {
+	if !r.DindCache {
+		return nil
+	}
+	if !cfg.DindCache.Enabled {
+		return fmt.Errorf("extra_specs.dind_cache is true but the operator ceiling [dind_cache].enabled is false; enable it in the provider config or remove the key from the pool")
+	}
+	if r.DindMode != config.DindModePrivilegedSidecar {
+		return fmt.Errorf("extra_specs.dind_cache requires the effective dind_mode %q, got %q", config.DindModePrivilegedSidecar, r.DindMode)
+	}
+	return nil
 }
 
 // boundMemory returns the ceiling when there is no override, else the override,

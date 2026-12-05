@@ -59,6 +59,17 @@ const (
 	// generation's volume, and teardown checks it before removing the stable-named
 	// network. It is not part of the ownership predicate.
 	LabelCreateNonce = "garm.docker/create-nonce"
+
+	// DinD slot labels (ADR-006). A slot volume carries the cache labels above plus
+	// LabelPoolKey, LabelStorageDriver, LabelDindMode and LabelSlot, its identity. A
+	// sidecar carries LabelDindState ("slot" or "ephemeral") and, on a slot,
+	// LabelDindSlot naming the slot volume; a lease carries LabelDindSlot too.
+	LabelPoolKey       = "garm.docker/pool-key"
+	LabelStorageDriver = "garm.docker/storage-driver"
+	LabelDindMode      = "garm.docker/dind-mode"
+	LabelSlot          = "garm.docker/slot"
+	LabelDindState     = "garm.docker/dind-state"
+	LabelDindSlot      = "garm.docker/dind-slot"
 )
 
 // Role values for LabelRole. Containers only.
@@ -79,6 +90,15 @@ const (
 	// RoleThrottleStamp marks the never-started per-controller containers that throttle
 	// the orphan sweep and the cache GC (ThrottleStampName), labelled like RoleDiagPruneStamp.
 	RoleThrottleStamp = "throttle-stamp"
+
+	// RoleDindSlotLease marks a DinD slot lease (ADR-006): a small running container
+	// that holds a slot exclusively by its name. It carries the allocation's
+	// job-scoped labels, so every teardown path releases it, after the sidecar.
+	RoleDindSlotLease = "dind-slot-lease"
+
+	// RoleDindSlotPrune marks the host-wide burst-guard claim that serialises large
+	// deletes in DinD slots (DindSlotPruneClaimName). It is never started.
+	RoleDindSlotPrune = "dind-slot-prune"
 )
 
 // Resource kind values for LabelResource. Networks and volumes only.

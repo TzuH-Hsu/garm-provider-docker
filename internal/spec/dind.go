@@ -153,6 +153,10 @@ func BuildDindContainer(s DindContainerSpec) (*container.Config, *container.Host
 	if s.MemoryBytes > 0 {
 		host.Resources.Memory = s.MemoryBytes
 	}
+	if s.StopTimeoutSeconds > 0 {
+		timeout := s.StopTimeoutSeconds
+		cfg.StopTimeout = &timeout
+	}
 
 	return cfg, host
 }
