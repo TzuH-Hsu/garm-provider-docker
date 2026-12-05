@@ -200,13 +200,27 @@ root), so host build cache comes from the operator's own builds. Concretely, the
 
 ### Where acting happens: a detached round process
 
-Neither `CreateInstance` nor `ListInstances` acts. Each only **observes** inline, in a few Engine API calls bounded
-to 5 seconds in total: it publishes its provider entry's protection record and image events when they are due
-(below), reads the last round's result, logs that result's summary line once, and decides whether a round is
-due. If one is, it claims the round and starts a **detached round process**, then returns without waiting for
-it. A round therefore never delays a job, never holds a scale set's lock, and is not cut short by
+Neither `CreateInstance` nor `ListInstances` runs housekeeping inline any more. Each only **observes**, in a few
+Engine API calls bounded to 5 seconds in total: one `GET /info` for the daemon's time (an extra call on every
+invocation), the protection record and image events of its provider entry when they are due (below), the last
+round's result, and whether a round is due. If one is, it claims the round and starts a **detached round
+process**, then returns without waiting for it. Past 5 seconds the call abandons whatever observation remains,
+logs that at DEBUG and carries on with its real work; observation never fails or delays a call beyond that bound.
+A round therefore never delays a job, never holds a scale set's lock, and is not cut short by
 `exec_timeout_seconds`. Rounds happen at the rate of either call, so a host with pools only gets them at the rate
 of its creates, and an idle host, which writes nothing new, gets few.
+
+Two existing steps stay inline, because they are part of the call's own job rather than housekeeping, and are
+bounded by it:
+
+- **ADR-004's orphan sweep** (unthrottled before a create, throttled to 3 minutes in `ListInstances`). It removes
+  allocations past their deadline so that a create of the same instance name is not a duplicate, and it starts no
+  helper. This ADR does not change it.
+- **ADR-006's create-path slot scrub**, including its low-free-space wipe of the largest idle slot when the
+  filesystem is below `[dind_cache].min_free_gib`. It makes room for the job being created, under the burst guard,
+  and falls back to a per-job data root when a round holds the guard. This ADR does not change it either.
+
+The round is claimed, started and bounded like this:
 
 - **Claim.** A never-started container `garm-hostgc-<16 hex of sha256(controller ID)>-<window>`, where `<window>` is
   the daemon's time (`SystemTime` from `/info`) divided by the 5 minute interval. Creating it is the claim; a peer
@@ -220,22 +234,70 @@ of its creates, and an idle host, which writes nothing new, gets few.
   watcher's environment allowlist. It is released, not waited for. Signals sent to the caller's process group,
   including GARM's kill on `exec_timeout_seconds`, do not reach it.
 - **No reaping init, no round.** If PID 1 of the provider's PID namespace does not reap orphans (the watcher's
-  existing check), the caller does not start a round and logs a warning at most once per day (claimed by a daily stamp, like the
-  round), and the host gets no rounds:
-  no probe, no wipes and no removals. Unlike the watcher, a round never falls back to running inline.
-- **Lifetime.** The process works under a hard deadline of 12 minutes from its start, and exits when it passes:
-  the probe, the reads, then deletes within the delete budget (below), then its result. It sets no timers and
-  starts nothing that outlives it except helpers that carry their own timeouts.
-- **Logging.** It logs to the provider's `[logging]` file when one is set, with the same level. Its summary is
-  also stored on a result container (`garm-gcresult-<16 hex of sha256(controller ID)>-<window>`, created before
-  the older ones are removed by ID), and the next `CreateInstance` or `ListInstances` logs that summary to its
-  own stderr, which GARM keeps. Without a log file, per-volume detail is lost, but every round's summary still
-  reaches GARM's log one call later.
+  existing check), the caller starts no round. It then runs the existing housekeeping inline exactly as before this
+  ADR (next section), so an upgrade changes nothing on such a host, and it records a `no_reaper` notice at most
+  once per day (below). The host gets no probe, no wipes and no image removals. [`install.md`](../install.md) and
+  [`hosts.md`](../hosts.md) say how to run GARM's container with an init (`docker run --init`). The new work never runs inline.
+- **Lifetime.** The process works under a hard deadline of 12 minutes from its start, and exits when it passes. It
+  sets no timers and starts nothing that outlives it except helpers that carry their own timeouts.
+- **Output.** See "Where the operator sees it" below: the round's summary and notices are stored in Docker, and
+  its full log goes to the `[logging]` file when one is set.
 - **Crash recovery.** A round killed at any point leaves only things that recover by themselves: the window stamp
   (the next window claims a new round), create-once records (each complete or absent), a wipe helper (killed by its
   own timeout, then removed by the leaked-helper reaper), a tombstone (below), and the burst guard, which carries
   the round's deadline in a label so that any process may remove it by ID once that deadline has passed, instead
   of waiting for ADR-006's 45 minute stale age.
+
+### What the round runs
+
+Everything the throttled cache GC runs inside both calls today (`runCacheGCThrottled`, from `CreateInstance` and
+`ListInstances`), and ADR-006's periodic slot GC that the slot work adds to it, moves into the round. Each keeps its
+own interval stamp and caps; the round only checks them. In order, against the round's deadline `D` (start + 12
+minutes):
+
+1. **Observe.** Listings (protection records, records, cache and diagnostic volumes, images, slots), and the leaked
+   helper reaper (ADR-003; removals of `role=cache-helper` containers by ID).
+2. **Log-only reports** as today: stale caches by age, unprovable cache cruft, volumes of inactive controllers.
+3. **Take the burst guard.** A round that does not get it skips to step 5 (see "Overlapping rounds").
+4. **Under the guard:** the probe when due (below), then deletes: volume wipes, image removals, and, when its 6
+   hour stamp is due, ADR-006's slot GC (idle and quarantined slots, at most 8 probes and 2 wipes, unchanged). The
+   guard is released at the end of this step.
+5. **Diagnostic-log prune** (ADR-003), when its 6 hour stamp is due, without the guard, as today. It keeps its cap
+   of 20 helpers of at most 2 minutes each, and starts a helper only while `now ≤ D − 3 minutes`. Volumes it did
+   not reach are pruned on its next due round.
+6. **Result** (below).
+
+With `mode = "off"` there are no rounds, and the existing housekeeping runs inline as it does today, so turning the
+feature off restores the earlier behaviour exactly.
+
+### Where the operator sees it
+
+GARM keeps a provider's stderr only when a call fails: `garm-provider-common`'s `util/exec.Exec` returns stdout
+alone, and puts stderr only inside the error of a failed run, which GARM then logs (the `[logging]` section of
+[`config-reference.md`](../config-reference.md) says the same). GARM keeps two things per instance that a provider
+can write, and neither suits host state: a `ProviderFault` returned by `CreateInstance` or `ListInstances` is
+stored and shown by `garm-cli runner show`, but every later update of the instance overwrites it (GARM's SQL
+store assigns it unconditionally), and it marks the runner as faulty; status messages posted through the instance
+callback (at most 30 per instance) belong to one runner and are deleted with it. GARM has no host or provider
+event log that a provider can write to. So:
+
+- **Docker, always.** The round's summary (the fields under Observability) is stored as labels on a never-started
+  result container `garm-gcresult-<16 hex of sha256(controller ID)>-<window>` with `role=hostgc-result`, created
+  before older ones are removed by ID. It also carries **notices**: for each condition that needs the operator
+  (`pressure_soft`, `pressure_hard`, `pressure_unknown`, `no_reaper`, `start_failed`, `deadline_hit`, `guard_recovered`,
+  `untouched_images`, `inactive_controller`, `no_log_file`), the first and last time it was seen in the last 7
+  days, carried forward from the previous result container. A caller that cannot start a round (`no_reaper`)
+  writes a result container itself, at most once per day. Nothing grows: one result container per controller.
+  `docker inspect` on the newest result container shows it all, and the implementation adds a
+  `garm-provider-docker host-gc status` subcommand that prints it.
+- **The `[logging]` file, when set.** The round writes every line there, with the same level, including per-volume
+  and per-image detail at DEBUG. It stays optional, so no existing config fails to load on upgrade, but
+  [`config-reference.md`](../config-reference.md) recommends it whenever `[host_gc].mode` is not `off`, and its
+  absence is itself a notice (`no_log_file`).
+- **GARM, where a call fails.** A create that fails closed (a tombstone, or the window check below) and a create
+  refused under hard pressure (Q3, `refuse`) fail the call, so their reason is in the error GARM logs. Under the
+  default `log`, hard pressure reaches GARM only once it makes jobs fail; this is one more reason for the Q3
+  recommendation.
 
 ### Protection records: what every config still uses
 
@@ -344,7 +406,11 @@ check; past it, ADR-004's sweep reclaims the allocation. This ADR derives from i
 | `volume_grace_minutes` minimum | `inflightCreateGrace` + 5 minutes = 25 minutes | a create that started under the old protection set has ended before its volume is eligible |
 
 The implementation defines these as expressions of the one constant, so a change to ADR-004's window moves
-them all. The window assumes a pool's `runner_bootstrap_timeout` is at most 20 minutes, as ADR-004 does. GARM
+them all. **The provider enforces the window instead of assuming it:** at the post-pin check of a runner create,
+if the runner container's `Created` is more than `inflightCreateGrace` after the allocation's claim network's
+`Created` (both daemon times; the claim network is created before any cache lookup), the create fails closed like
+a tombstone hit, and GARM retries with a fresh lookup. ADR-004's sweep would tear such a slow create down anyway.
+GARM v0.2.2 also bounds a pool's create call by the pool's `runner_bootstrap_timeout` (`runner/pool/pool.go`). The window assumes a pool's `runner_bootstrap_timeout` is at most 20 minutes, as ADR-004 does. GARM
 does not pass that value to providers (the `garm-provider-common` parameters carry no bootstrap timeout), so
 the provider cannot check it per pool. The implementation states the limit in
 [`config-reference.md`](../config-reference.md), and when the sweep reclaims
@@ -468,13 +534,23 @@ older version) keeps ADR-006's 45 minute stale age. Because the round runs detac
 that started it (for example GARM's `exec_timeout_seconds`) does not stop the round, and a round killed by other
 means leaks the guard only until its deadline.
 
-**Budget.** The round starts no new removal or wipe after 3 minutes of deleting, and one wipe takes at most the
-5.5 minute wipe deadline, so the guard is held for at most about 9 minutes, inside the 12 minute deadline. While
-the round holds the guard, a DinD create whose slot scrub needs a wipe falls back to a per-job data root (ADR-006,
-Amendments), so that fallback lasts at most one round. Per round: at most 4 volume wipes and 2 image removals, run
-one after another, in random order. Under hard pressure the volume cap rises to 8, still within the budget. A
-round that cannot get the guard deletes nothing, writes its events and logs `guard=busy`. Nothing in the round
-holds a GARM lock: `ListInstances` and `CreateInstance` have returned long before.
+**Budget, from the absolute deadline.** Every limit is measured from the round's deadline `D`, not from when
+deleting began, so a slow listing or probe shortens the delete phase instead of pushing it past `D`. With a 1
+minute margin: a new wipe (a volume wipe or a slot GC wipe) starts only while `now ≤ D − 5.5 − 1` minutes, that is
+within 5.5 minutes of the round's start; a new image removal only while `now ≤ D − 1` minute; a diagnostic prune
+helper only while `now ≤ D − 3` minutes. The guard is therefore held for at most about 11 minutes and is always
+released before `D`, which is its `guard-deadline`. While the round holds the guard, a DinD create whose slot scrub
+needs a wipe falls back to a per-job data root (ADR-006, Amendments), so that fallback lasts at most one round. Per
+round: at most 4 volume wipes and 2 image removals, run one after another, in random order, plus the slot GC's own
+caps. Under hard pressure the volume cap rises to 8, still within the budget. Nothing in the round holds a GARM
+lock: `ListInstances` and `CreateInstance` have returned long before.
+
+**Overlapping rounds.** A round may still run when the next window's round starts. Deletes are serialised by the
+guard. A round that does not get the guard writes its records and its result, and runs only the steps outside the guard:
+it creates no tombstone, starts no wipe, slot or probe helper, and reports the newest stored probe instead of taking
+its own. It logs `guard=busy`. Diagnostic prunes are claimed by their own 6 hour stamp, so two overlapping rounds
+never both run them, and the leaked-helper reaper removes by ID and tolerates NotFound, so running it twice is
+harmless.
 
 ### Disk probe and pressure
 
@@ -557,11 +633,22 @@ removal, the volume shell staying, the burst guard, the time budget and per-roun
 which runs whatever `mode` is because it is a correctness step, not housekeeping. Slot retention stays under
 `[dind_cache]`. `[cache].stale_cache_eviction_days` stays log-only.
 
+**`mode` rather than `enabled`.** `[dind_cache]` and `[status_report]` use a boolean or a zero value because they
+have two states. Host GC has three that operators need: act, log the same decisions without acting (the first
+release's default, and the way to inspect a host before letting it act), and off (the behaviour before this ADR).
+A boolean plus a dry-run flag would allow a fourth, meaningless combination, so one enum is used.
+
+**Relation to `[dind_cache].min_free_gib`.** `min_free_gib` (default 10) is ADR-006's last-moment check on the
+create path: below it, the create's scrub wipes its slot and the largest idle one. The `[host_gc]` thresholds are
+the round's earlier, host-wide levels. Keep `min_free_gib` at or below the hard threshold's absolute value (on a
+200 GB disk: at most about 18 GiB with the defaults), so that the round reclaims first and the create path's wipe
+remains a backstop rather than the usual way space is freed. The round logs a WARN when it is not.
+
 ### Observability
 
-One INFO line per round, `host GC round`, with aggregate fields only (names at DEBUG). The round process writes
-it to the `[logging]` file; it is also stored on the round's result container, and the next `CreateInstance` or
-`ListInstances` of that controller logs it to its stderr, which GARM keeps, tagged with the round's window:
+One INFO line per round, `host GC round`, with aggregate fields only (names at DEBUG). It is written to the
+`[logging]` file when one is set, and stored on the round's result container in every case (see "Where the
+operator sees it"):
 
 - `mode`, `window`, `duration_ms`, `delete_ms`, `deadline_hit`, `guard` (`held`, `busy`, `not_needed`,
   `recovered`), `active_controllers`,
@@ -575,16 +662,19 @@ it to the `[logging]` file; it is also stored on the round's result container, a
   never removed);
 - slots: the slot GC's `probed` and `wiped` when it ran in this round;
 - `records`, `tombstones` (held), `tombstones_released` (aborted or toolcache/pnpm done), `orphans_removed`
-  (protection records), and `no_reaper` when rounds are off because PID 1 does not reap orphans.
+  (protection records), `housekeeping` (which of the leaked-helper reaper, diagnostic prune and slot GC ran), and
+  the notices with their first and last times.
 
-When the round could not start (no reaping init, or the binary could not be re-executed), the calling process
-logs that at WARN once per day, since there is no round line to carry it. Allocations that fail closed on a
-tombstone log at INFO with the volume and the tombstone's age, because GARM's retry is the expected outcome.
+When a round could not start (no reaping init, or the binary could not be re-executed), the calling process
+records the `no_reaper` (or `start_failed`) notice on a result container at most once per day, and logs it at
+WARN, which reaches a file only when `[logging]` is set. An allocation that fails closed on a tombstone or on the
+window check returns an error that names the volume and the tombstone's age; that error is what GARM logs.
 
 The line is WARN under soft pressure and ERROR under hard pressure, and names the build cache when it holds more
 than a quarter of the used space. When shells, unprovable volumes, volumes of inactive controllers or record
 volumes exist, the line carries the operator command for them, as ADR-003's log does. A probe failure is logged
-once per level change, not every round.
+once per level change, not every round. Without a `[logging]` file these levels survive only as notices on the
+result container, which is why phase 1 sets a log file on every test host.
 
 ### Security
 
@@ -623,15 +713,22 @@ once per level change, not every round.
 - A volume wipe can make a create that raced it fail once and be retried by GARM. An externals create retried
   after the wipe passes, because its seed step sees the wipe's ID.
 - Rounds need a reaping PID 1 where the provider runs, as the status watcher already does; without one the host
-  gets no rounds (no probe, no wipes, no removals), and the provider says so once a day.
+  gets no rounds (no probe, no wipes, no removals), keeps today's inline housekeeping, and records a daily notice.
+- The existing housekeeping (leaked-helper reaper, stale and cruft logs, diagnostic prune) and ADR-006's slot GC
+  leave both calls and run in the round, so a create no longer waits for up to 20 diagnostic prune helpers.
+  ADR-004's orphan sweep and ADR-006's create-path scrub stay inline.
+- Each call makes one more Engine API request (`GET /info`) than before, inside the 5 second observation bound.
+- Operators who want the round's detail need a `[logging]` file; without one they read the newest result
+  container (or `host-gc status`).
 - ADR-003's sentence "cache volumes are never deleted automatically" stays true: their contents are emptied.
 - The build cache stays the daemon's to delete. On hosts that build images, its limits are the daemon's
   `builder.gc` settings, which the provider recommends and reports on.
 
 ## Rollout
 
-1. **Log only.** Ship the protection records, the record volumes, the probe, the build-cache reporting and the
-   round's log line with `mode = "log"` as the default. On real hosts, over at least one runner image upgrade and
+1. **Log only.** Ship the detached round with the moved housekeeping, the protection records, the record volumes,
+   the probe, the build-cache reporting, the result container and the round's log line, with `mode = "log"` as
+   the default. Every test host sets a `[logging]` file. On real hosts, over at least one runner image upgrade and
    one flavor change:
    - check that no current identity is ever counted as superseded, and that the probe reads the filesystems an
      operator expects;
@@ -663,7 +760,17 @@ once per level change, not every round.
    - overlay2 on XFS with a per-container `size` option: the `/` reading is advisory and never sets the level;
    - a rollback to the previous runner image within `image_grace_hours` keeps it (it is current again) and
      needs no pull;
-   - all of the above on the containerd image store and on the classic graph-driver store.
+   - all of the above on the containerd image store and on the classic graph-driver store;
+   - with a PID 1 that does not reap orphans (GARM in a container without `--init`), no round starts, the
+     housekeeping runs inline as before, and the `no_reaper` notice is on the result container;
+   - `CreateInstance` and `ListInstances` meet their 5 second observation bound while a diagnostic prune is due
+     (the prune runs in the round, not in the call);
+   - without a `[logging]` file, the round summary and a hard-pressure level are readable from the result
+     container and `host-gc status`, and with `hard_pressure_action = "refuse"` the refused create's reason is in
+     GARM's log;
+   - a create held past `inflightCreateGrace` between its claim network and its runner's pin (for example by a
+     paused daemon call in a test double, or a slow pull on the live gate) fails closed at the post-pin check and
+     succeeds on retry.
 3. **Default on.** Flip the default to `act` in a minor release, with matching updates to ADR-003, ADR-004,
    ADR-005, ADR-006 and `docs/config-reference.md`.
 4. **Decide Q2 and Q3** with the pressure data the round has logged, under the conditions below.
@@ -704,6 +811,28 @@ check fails the job) do, and a full disk breaks running jobs and can corrupt the
 than a queued job. The risk is a misread threshold stopping CI on a healthy host, which those conditions are
 there to rule out.
 
+## Implementation notes
+
+Points the implementation must get right, recorded here because review found them:
+
+- **Read helper output before removal.** `runHelperContainer` (`gc.go`) removes the helper in a deferred force
+  remove. The externals seed step's `.garm-wipe-id` line and the probe helper's `stat -f` output must be read
+  from the helper's logs (stdout only, size-capped) after the wait returns and before that removal runs, for
+  example through a callback beside `afterCreate`. A read failure fails the seed (the allocation retries) or makes
+  the probe `unknown`.
+- **Tombstone and window checks** live in `revalidateReferencedCaches` and in the seed and diagnostic-prune
+  `afterCreate` hooks, with the hash taken over the resolved volume name.
+- **One constant.** The tombstone hold, the minimum `volume_grace_minutes` and the post-pin window check are
+  expressions of `inflightCreateGrace`, not literals.
+- **Shared start code.** The round is started by the status watcher's detach path (`status_watch_unix.go`),
+  factored so both use the same `Setsid`, environment allowlist and reaper check; only the fallback differs
+  (the watcher runs in-process, the round falls back to today's inline housekeeping).
+- **Moving housekeeping.** `runCacheGCThrottled` leaves `CreateInstance` (`create.go`) and `ListInstances`
+  (`list.go`) only on the path where a round can start; with `mode = "off"` or without a reaping PID 1 it stays
+  where it is. On the DinD slot work, `runDindSlotGC` moves with it; the create-path scrub does not.
+- **The `[logging]` file is opened by the round process itself**, from the path in its request, with the same
+  one-`O_APPEND`-write-per-record discipline as today (`internal/logging`), so concurrent writers do not tear lines.
+
 ## Alternatives considered
 
 - **The ledger as labels on the cache-GC stamp.** The stamp is replaced by remove-then-create, so there is a
@@ -720,7 +849,17 @@ there to rule out.
 - **Acting inline in `CreateInstance`.** It would put helper starts and deletes on the path of a job. Rejected;
   `CreateInstance` only starts the detached round.
 - **Running the round inline when PID 1 does not reap.** It brings back every problem of acting inline.
-  Rejected; such hosts get no rounds and a daily warning.
+  Rejected; such hosts get no rounds, keep today's housekeeping and get a daily notice.
+- **Reporting through GARM's per-instance fields.** A `ProviderFault` is overwritten by the next update of the
+  instance, including the status callback's, and marks the runner faulty; instance status messages need the
+  instance's callback token, exist only for JIT runners and vanish with the runner. Neither holds host state.
+  Rejected.
+- **Making `[logging].file` required when `[host_gc]` is on.** Every existing config would fail to load on
+  upgrade, since `[host_gc]` defaults to on (`log`). Rejected for a notice and documentation.
+- **A default log file.** There is no path the provider knows to be writable and kept: it may run in GARM's
+  container, as GARM's user, with a read-only config directory. Rejected.
+- **Keeping the existing housekeeping inline next to the round.** The diagnostic prune alone can start 20 helpers
+  of up to 2 minutes in a create. Rejected; it moves into the round where rounds can run.
 - **Protection keyed on `controller-id` alone.** Two provider entries of one controller would overwrite each
   other's sets. Rejected.
 - **`statfs` in the provider process on the daemon's `DockerRootDir`.** Wrong when the provider is in a
@@ -767,7 +906,9 @@ there to rule out.
   [kubelet config defaults](https://github.com/kubernetes/kubernetes/blob/master/pkg/kubelet/apis/config/v1beta1/defaults.go),
   [eviction defaults](https://github.com/kubernetes/kubernetes/blob/master/pkg/kubelet/eviction/defaults_linux.go).
 
-Not verified: the cost of `/system/df?type=build-cache` on a busy builder; whether any Engine API call reports
+Not verified: the cost of `GET /info` on a daemon with many images and containers, which every call now makes
+(phase 1 measures it; the HTTP `Date` header of a response the call already makes is the fallback for the
+daemon's time); the cost of `/system/df?type=build-cache` on a busy builder; whether any Engine API call reports
 a daemon's default per-container `size` storage option (the design assumes none does, and `layer_filesystem`
 defaults to `advisory` for that reason); what `f_fsid` overlay reports for a container's root on each driver (to
 be recorded in phase 1); that a container create on a full disk fails with a no-space error rather than another

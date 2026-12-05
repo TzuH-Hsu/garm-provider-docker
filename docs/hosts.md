@@ -28,7 +28,11 @@ resource limits.
   [package store installs](package-store-installs.md).
 - **Limited storage:** cache volumes are never deleted automatically, so plan to
   reclaim them. See [How it works](how-it-works.md#caches).
-  [ADR-007](adr/ADR-007-host-cleanup.md) proposes automatic reclamation.
+  [ADR-007](adr/ADR-007-host-cleanup.md) proposes automatic reclamation. Its
+  rounds run as a detached process, so when GARM runs in a container, start it
+  with an init (`docker run --init`, or `init: true` in Compose), as
+  [install](install.md) already advises for status reporting. Without one the
+  provider still works, but no reclamation round can run.
 
 ## Disk space and the build cache
 
@@ -42,8 +46,8 @@ leaves too little room for job workspaces, DinD data roots and caches.
 
 Set all three limits in `/etc/docker/daemon.json`, then restart the daemon.
 Setting any one of them turns the inferred values off for all three. The values
-are byte sizes with binary units (`20GB` means 20 GiB); percentages are not
-accepted. A starting point for a host with a 200 GB data disk:
+are byte sizes with binary units: the daemon reads `20GB` as 20 GiB, and
+percentages are not accepted. A starting point for a host with a 200 GB data disk:
 
 ```json
 {
@@ -62,8 +66,9 @@ accepted. A starting point for a host with a 200 GB data disk:
   want to stay warm, whichever is larger.
 - `defaultMinFreeSpace`: above the free space you want for jobs, so the daemon
   trims its build cache before jobs run short. Keep it above any disk-pressure
-  threshold you alert on: on this 200 GB example, 45 GB sits above a soft
-  threshold of 20% (40 GB) with room for one job's workspace.
+  threshold you alert on: on this 200 GB example, `45GB` (45 GiB) sits above a
+  soft threshold of 20% of the disk (about 37 GiB) with room for a job's
+  workspace.
 - `defaultReservedSpace`: the cache the daemon keeps even when the other limits
   are exceeded. A few GB is enough.
 
