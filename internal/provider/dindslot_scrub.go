@@ -124,11 +124,13 @@ func (p *Provider) readHelperOutput(ctx context.Context, id string) (string, err
 	return buf.String(), nil
 }
 
-// removeSlotHelper force-removes a helper by ID or name under a detached context.
+// removeSlotHelper force-removes a helper by ID or name under a detached context, with
+// any anonymous volume the dind image's VOLUME gave it. The slot it mounts is named,
+// so it stays.
 func (p *Provider) removeSlotHelper(ctx context.Context, ref string) error {
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := p.cli.ContainerRemove(rmCtx, ref, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := p.cli.ContainerRemove(rmCtx, ref, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("%w: %s: %w", errSlotHelperNotRemoved, ref, err)
 	}
 	return nil

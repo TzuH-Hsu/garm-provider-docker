@@ -174,6 +174,10 @@ func TestPlanDindSlotLeasesAndScrubsTheFirstSlot(t *testing.T) {
 	if !strings.Contains(strings.Join(h.Entrypoint, " "), "ALLOW_DELETE=1") {
 		t.Error("the scrub ran without the burst guard although it was free")
 	}
+	// The helper and the guard are dind-image containers: each has an anonymous volume.
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("removed without their anonymous volumes: %v", fake.KeptVolumes)
+	}
 }
 
 func TestPlanDindSlotMovesToTheNextIndexOnA409(t *testing.T) {
@@ -344,6 +348,9 @@ func TestPruneGuardReapsOnlyAStaleGuard(t *testing.T) {
 	g.release(context.Background(), p)
 	if containerExists(t, fake, spec.DindSlotPruneClaimName) {
 		t.Error("release left the guard")
+	}
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("the reap or the release kept the guard's anonymous volume: %v", fake.KeptVolumes)
 	}
 
 	// A foreign container of that name is never removed.

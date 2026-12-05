@@ -86,7 +86,8 @@ func (p *Provider) reapStalePruneGuard(ctx context.Context) bool {
 	if known && age < pruneGuardStaleAge {
 		return false
 	}
-	if err := p.cli.ContainerRemove(ctx, existing.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	// With its anonymous volume, which the dind image's VOLUME gave it.
+	if err := p.cli.ContainerRemove(ctx, existing.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		return false
 	}
 	slog.InfoContext(ctx, "DinD slot: reaped a stale burst guard left by a dead holder",

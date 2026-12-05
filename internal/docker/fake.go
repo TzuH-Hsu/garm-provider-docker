@@ -148,6 +148,10 @@ type FakeClient struct {
 	// "volume:<name>" or "network:<id>".
 	RemoveOrder []string
 
+	// KeptVolumes records the name of every container removed without RemoveVolumes,
+	// which on a real daemon leaves the container's anonymous volumes behind.
+	KeptVolumes []string
+
 	// CreateHook, when set, runs at the start of every ContainerCreate, before the name
 	// check, so a test can occupy a name in the window between another caller's
 	// duplicate check and its create. This and the other hooks run without the fake's
@@ -734,7 +738,7 @@ func (f *FakeClient) ContainerInspect(_ context.Context, containerID string) (co
 }
 
 // ContainerRemove deletes the container, found by ID or name.
-func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, _ container.RemoveOptions) error {
+func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, options container.RemoveOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -753,6 +757,9 @@ func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, _ co
 	delete(f.containers, c.id)
 	c.wakeLogFollowers()
 	f.RemoveOrder = append(f.RemoveOrder, "container:"+c.id)
+	if !options.RemoveVolumes {
+		f.KeptVolumes = append(f.KeptVolumes, c.name)
+	}
 	return nil
 }
 
