@@ -17,9 +17,11 @@ const watcherHandoffTimeout = 5 * time.Second
 
 // watcherArgv is the watcher's full command line. The request, with its token and
 // callback URL, never appears in argv.
-func watcherArgv(exe string) []string {
-	return []string{exe, StatusWatcherArg}
-}
+func watcherArgv(exe string) []string { return detachedArgv(exe, StatusWatcherArg) }
+
+// detachedArgv is a detached child's full command line: the binary and one hidden
+// argument. Every request travels on stdin.
+func detachedArgv(exe, arg string) []string { return []string{exe, arg} }
 
 // watcherExecEnvVars are the only variables the watcher's exec environment carries,
 // when set. They hold no secret and must be present at start: Go loads root CAs from
@@ -64,14 +66,22 @@ func watcherProcAttr(stdin, devNull *os.File, env []string) *os.ProcAttr {
 // and hands it req over its stdin. It returns as soon as the request is
 // written; it does not wait for the watcher, which outlives this process and
 // is reparented when it exits.
-func startDetachedWatcher(_ context.Context, req statusWatchRequest) (err error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("locating the provider binary: %w", err)
-	}
+func startDetachedWatcher(_ context.Context, req statusWatchRequest) error {
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("encoding the status watch request: %w", err)
+	}
+	return startDetachedProcess(StatusWatcherArg, payload, "status watcher")
+}
+
+// startDetachedProcess re-executes the provider binary with the hidden argument arg,
+// detached as watcherProcAttr describes, and writes payload to its stdin. It returns
+// once the payload is handed over, and never waits for the child. The status watcher
+// and the host GC round both start this way (ADR-002, ADR-007).
+func startDetachedProcess(arg string, payload []byte, what string) (err error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locating the provider binary: %w", err)
 	}
 
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
@@ -81,14 +91,14 @@ func startDetachedWatcher(_ context.Context, req statusWatchRequest) (err error)
 	defer devNull.Close()
 	pr, pw, err := os.Pipe()
 	if err != nil {
-		return fmt.Errorf("creating the watcher pipe: %w", err)
+		return fmt.Errorf("creating the %s pipe: %w", what, err)
 	}
 	defer pw.Close()
 
-	proc, err := os.StartProcess(exe, watcherArgv(exe), watcherProcAttr(pr, devNull, watcherExecEnv()))
-	_ = pr.Close() // the watcher holds its own copy
+	proc, err := os.StartProcess(exe, detachedArgv(exe, arg), watcherProcAttr(pr, devNull, watcherExecEnv()))
+	_ = pr.Close() // the child holds its own copy
 	if err != nil {
-		return fmt.Errorf("starting the status watcher: %w", err)
+		return fmt.Errorf("starting the %s: %w", what, err)
 	}
 	defer func() {
 		if err != nil {
@@ -100,13 +110,13 @@ func startDetachedWatcher(_ context.Context, req statusWatchRequest) (err error)
 	}()
 
 	if err := pw.SetWriteDeadline(time.Now().Add(watcherHandoffTimeout)); err != nil && !errors.Is(err, os.ErrNoDeadline) {
-		return fmt.Errorf("handing the request to the status watcher: %w", err)
+		return fmt.Errorf("handing the request to the %s: %w", what, err)
 	}
 	if _, err := pw.Write(payload); err != nil {
-		return fmt.Errorf("handing the request to the status watcher: %w", err)
+		return fmt.Errorf("handing the request to the %s: %w", what, err)
 	}
 	if err := pw.Close(); err != nil {
-		return fmt.Errorf("handing the request to the status watcher: %w", err)
+		return fmt.Errorf("handing the request to the %s: %w", what, err)
 	}
 	return nil
 }

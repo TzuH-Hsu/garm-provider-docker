@@ -156,6 +156,21 @@ func (p *Provider) claimStamp(ctx context.Context, st throttleStamp, image strin
 	return p.createStamp(ctx, st, image)
 }
 
+// stampDue reports, without claiming anything, whether claimStamp could win a round of
+// st's pass now: no stamp, or this controller's stamp past its interval or without a
+// usable time. A daemon error, or a foreign container under the name, is not due.
+func (p *Provider) stampDue(ctx context.Context, st throttleStamp) bool {
+	existing, err := p.cli.ContainerInspect(ctx, st.name)
+	if err != nil {
+		return cerrdefs.IsNotFound(err)
+	}
+	if existing.Config == nil || !p.isOwnStamp(existing.Config.Labels, st.role) {
+		return false
+	}
+	age, known := helperAge(time.Now(), existing.Config.Labels[spec.LabelCreatedAt])
+	return !known || age < 0 || age >= st.interval
+}
+
 // createStamp creates st's stamp and reports whether this process owns the round. The
 // create is the atomic claim: Docker answers a second container of the same name with a
 // 409.

@@ -131,6 +131,9 @@ func TestExampleFullMatchesDocumentedDefaults(t *testing.T) {
 	if cfg.Cache != wantCache {
 		t.Errorf("Cache = %+v, want the documented defaults %+v", cfg.Cache, wantCache)
 	}
+	if cfg.HostGC != defaultHostGC() {
+		t.Errorf("HostGC = %+v, want the documented defaults %+v", cfg.HostGC, defaultHostGC())
+	}
 }
 
 // TestExampleFullShowsRegistrySettings checks that config.full.toml keeps an

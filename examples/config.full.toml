@@ -171,7 +171,8 @@ insecure_registries = ["registry.lan.example:5001"]
 #   # Optional log file, appended to in addition to stderr (GARM keeps a
 #   # provider's stderr only when a call fails). Absolute path; the directory
 #   # must exist. Default: unset (stderr only). Needed to collect the
-#   # "teardown: DinD sidecar IO" line. See docs/config-reference.md.
+#   # "teardown: DinD sidecar IO" line and the host GC round's lines. See
+#   # docs/config-reference.md.
 #   file = "/var/log/garm-provider-docker/provider.log"
 
 [status_report]
@@ -206,6 +207,30 @@ insecure_registries = ["registry.lan.example:5001"]
   untrusted = "wipe"          # "wipe" or "keep"
   trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group"]
   untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
+
+[host_gc]
+  # Host space management (ADR-007): a detached round at most every 5 minutes
+  # per controller measures the disk and decides which cache volumes and
+  # images could be reclaimed. This release only logs those decisions and
+  # writes its own records; it deletes no cache volume and no image. Set a
+  # [logging] file to keep the round's lines. "off" restores the inline
+  # housekeeping. Values shown are the defaults. See docs/config-reference.md.
+  mode = "log"                    # "log" or "off"
+  volume_grace_minutes = 30       # 25-1440
+  image_grace_hours = 24          # 1-720
+  evidenced_image_grace_days = 7  # 1-90
+  keep_previous_images = 1        # 0-3 per lineage
+  probe_interval_minutes = 15     # 5-1440; 0 turns the disk probe off
+  soft_free_percent = 20          # soft pressure: free < min(20%, 50 GiB)
+  soft_free_cap_gib = 50
+  hard_free_percent = 10          # hard pressure: free < min(10%, 20 GiB)
+  hard_free_cap_gib = 20
+  soft_free_inodes_percent = 10
+  hard_free_inodes_percent = 5
+  job_reserve_gib = 2             # per allocation created since the last probe
+  layer_filesystem = "advisory"   # "advisory", "use" or "ignore"
+  hard_pressure_action = "log"    # only "log" in this release
+  evict_current_caches = "never"  # only "never" in this release
 
 # Named [flavors.<name>] entries: per-pool overrides for
 # runner_memory/dind_memory/runner_image, selected via extra_specs.flavor.
