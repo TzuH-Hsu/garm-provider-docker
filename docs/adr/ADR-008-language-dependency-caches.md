@@ -166,9 +166,10 @@ documentation, and ADR-007's implementation in its open pull request (#111, head
     ([`JobHookProvider.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/JobHookProvider.cs#L81-L91)),
     so a variable a job-started hook writes to `$GITHUB_ENV` reaches every later step. It does not reach the
     variables in fact 1, which the handlers set last. A container job (`container:`) runs its steps in a container
-    the runner creates with its own mounts and environment, so it does not get volumes or variables the provider
-    gave the runner container. A hook sees neither the job's steps nor their inputs. The runner writes step logs to page files under `_diag/pages`
-    and deletes each page once it is uploaded
+    the runner creates with its own mounts and environment, so it gets neither the volume nor the variables the
+    provider gave the runner container. It does get what a hook wrote to `$GITHUB_ENV`, which the runner passes to
+    container steps (`ProcessFiles(..., Global.Container)` above). A hook sees neither the job's steps nor their
+    inputs. The runner writes step logs to page files under `_diag/pages` and deletes each page once it is uploaded
     ([`JobServerQueue.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Common/JobServerQueue.cs#L918-L926)),
     so the provider cannot read them afterwards either.
 12. **A self-hosted runner must stay current.** With automatic updates off, the runner must be updated within
@@ -351,7 +352,9 @@ at the first `volume-superseded` record. The previous epoch is therefore not pro
 two full volumes per repository at all times for a case whose worst outcome is a cold cache. **The next epoch is
 protected**, because that costs nothing in steady state, where its volume does not exist yet. If the clock steps
 forward across a boundary and back, a volume created for the next epoch is kept until that epoch arrives instead
-of being superseded and wiped in between.
+of being superseded and wiped in between. It also helps the backward step above: the volume that was current
+before the step is the next epoch's from the stepped-back clock's view, so it stays protected and is not wiped
+while the clock is behind.
 
 ### Mount and environment
 
@@ -384,8 +387,24 @@ directory instead (fact 7), which is an opt-out, not a hazard; so are `--no-conf
   `XDG_CONFIG_DIRS` as the container starts, or `/etc/xdg` when it is unset or empty, and if any holds
   `uv/uv.toml` it leaves uv out and logs `dep_cache uv ineligible: system config <path> takes precedence`. It also
   refuses, with a logged reason, to overwrite an `/etc/uv/uv.toml` the image already has, since that file is the
-  image builder's. In both cases the other tools are unaffected and uv uses its own default, job-local cache. A
-  later step that sets `XDG_CONFIG_DIRS` itself is the workflow's choice, like `--no-config`.
+  image builder's. A later step that sets `XDG_CONFIG_DIRS` itself is the workflow's choice, like `--no-config`.
+- **A relative entry in `XDG_CONFIG_DIRS`.** uv resolves it against the working directory of each uv command, which
+  is the job's checkout, so a repository could supply a system file. The entrypoint treats any relative entry as
+  making uv ineligible, with the entry in the logged reason.
+- **A user-level file.** User configuration beats system configuration
+  ([`uv` `lib.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv/src/lib.rs#L340-L347)), so a
+  `cache-dir` in `~/.config/uv/uv.toml` or `$XDG_CONFIG_HOME/uv/uv.toml` baked into the image wins. The entrypoint
+  marks uv ineligible when either file exists in the image at start, with the path in the logged reason.
+- **`UV_CACHE_DIR` or `UV_NO_CONFIG` in the environment**, from the image's `ENV` or a pool's `extra_env`. Both beat
+  the system file (fact 7). The entrypoint marks uv ineligible when either is set at start, with the name in the
+  logged reason.
+
+In each of these cases the other tools are unaffected, uv uses its own default or the configured directory, and
+the job runs uncached; nothing breaks.
+
+In the v6 remedy, `<path>` is `[dep_cache].path` as the job sees it, the mount point inside the runner container
+(default `/opt/dep-cache`). Action inputs do not expand environment variables, so the workflow writes the path out,
+for example `cache-local-path: /opt/dep-cache/uv`.
 
 `UV_LINK_MODE` is left unset at first: uv falls back to copying across mounts. Phase 0 measures `clone` on a
 reflink host against `copy` (open question 4). `GOFLAGS`, `GOPROXY` and the indexes are left to option (e) and the
@@ -413,14 +432,33 @@ derived image never runs a job on a cache it cannot use safely.
   fact 11; for npm by replacing its own symlink). The job runs uncached instead of failing, so a repository
   cannot be stopped by one bad job. The message names two remedies: the repository's next rotation replaces its
   volume within one period, and raising `[dep_cache].generation` replaces every repository's volume at once.
+- **What the pre-check prints.** Nothing when every tool passes. After a redirect, exactly one line:
+  `Dependency cache: redirected <tools>`, where `<tools>` is a space-separated list of the redirected tools.
 - **How the dispatcher runs it.** Like `slot-trust.sh`: before the `job_hooks` switch, whatever `job_hooks` says,
-  under its own timeout, with its status ignored. Only its first output line is printed, and only if it starts
-  with the fixed prefix `Dependency cache: `, so it shows as one plain line in the job log and cannot start a
-  workflow command. The dispatcher contract for drop-ins (`0`, `10`, anything else) is unchanged; no new status is
-  added.
+  under its own timeout. The dispatcher reads only the first output line and parses it, never prints it:
+  - if it is `Dependency cache: redirected ` followed by tokens that are each one of `go`, `pip`, `uv` or `npm`,
+    the dispatcher emits one warning annotation from a fixed template, `::warning title=Dependency cache::The
+    persistent <tools> cache of this repository is damaged; this job uses a job-local cache. It is replaced at the
+    repository's next rotation, or at once for every repository when the operator raises [dep_cache].generation.`,
+    with `<tools>` rebuilt from the validated tokens, so nothing the pre-check or a planted file name produced
+    reaches the annotation;
+  - any other output is dropped;
+  - the pre-check's own exit status is read from a status file (or `PIPESTATUS` when it runs outside the output
+    pipe), because `timeout ... | head -c` would hide it. On `124` or `137`, a timeout or the kill after it, the
+    dispatcher prints the fixed line `Dependency cache: pre-check timed out; tools run on the volume unchecked`.
+    Any other status is ignored.
+
+  The dispatcher contract for drop-ins (`0`, `10`, anything else) is unchanged; no new status is added.
 - **The one new power.** Today a check's output is only an escaped message. The amendment to ADR-002 lets
   `dep-cache.sh`, and no other check, write `$GITHUB_ENV`, and only the names `GOMODCACHE`, `GOCACHE`,
-  `PIP_CACHE_DIR` and `UV_CACHE_DIR`, each set to a directory under `$RUNNER_TEMP`.
+  `PIP_CACHE_DIR` and `UV_CACHE_DIR`, each set to a directory under `$RUNNER_TEMP`. Two measures back this up:
+  - the dispatcher runs every `job-started.d` drop-in under `env -u GITHUB_ENV -u GITHUB_PATH`, so a drop-in does
+    not get the file names;
+  - a unit test pins `dep-cache.sh`: it writes only those four names, each value lies under `$RUNNER_TEMP` and has
+    no newline, each line is written with `printf '%s=%s\n'`, and it writes nothing when `RUNNER_TEMP` is unset.
+
+  This is review plus a test, not a sandbox: a drop-in running as the runner user can still find the file under
+  the runner's `_runner_file_commands` directory.
 - **If the pre-check times out** or crashes, nothing is redirected: the job runs on the volume, unchecked, as it
   would without the pre-check. A damaged directory then makes the tool fail or run uncached, and the next job's
   pre-check tries again.
@@ -480,7 +518,8 @@ volume; the previous one is no longer selected and becomes **superseded**. ADR-0
   `dep-epoch` equals the epoch the round computes for its `repo-url-digest` and rotation at the round's daemon
   time, or the one after it (Clock steps). A repository served by entries with different rotations has one volume
   per rotation, each protected by its own pair. The pair is per provider entry, not per pool: removing
-  `dep_cache` from a repository's pools leaves the current volume protected until its epoch ends. Turning
+  `dep_cache` from a repository's pools leaves the current volume protected until its epoch ends, and with
+  `rotate_days = 0` it never ends, so only turning the ceiling off or raising `generation` releases it. Turning
   `[dep_cache]` off in every provider entry removes the pairs and supersedes every `deps` volume at once.
 - **Old releases.** A round from a release without this ADR treats `deps` as an unknown kind, which counts as
   protected, and its helper refuses the kind (fact 13); mixed versions on one host never wipe a `deps` volume
@@ -504,9 +543,17 @@ The disk bound is, per active repository, OS release and rotation, what its jobs
 plus `GOCACHE`'s own trimming, plus a superseded volume while it is in grace or referenced. That bound holds only
 while rounds can wipe. While the protection set is not OK (fact 13), nothing is wiped and each period leaves one
 more full volume per active repository, OS release and rotation; the epoch in the name keeps those stale volumes
-out of use, but not off the disk. The round therefore logs a WARN, with the count and the oldest epoch, when it
-finds superseded `deps` volumes it has not emptied: more than one per repository, OS release and rotation, or any
-older than two periods. The line names the protection status that is holding the wipes back.
+out of use, but not off the disk. The round therefore logs a WARN when it finds superseded `deps` volumes it has
+not emptied:
+
+- it counts only volumes past their grace, so a generation change that coincides with an epoch rollover, which
+  briefly supersedes two volumes of one repository, does not warn;
+- it warns when a repository, OS release, generation and rotation key has more than one such volume, or any older
+  than two periods;
+- it logs one line per round, not one per key: the number of affected keys, the total, the worst example (its
+  volume name and oldest epoch), and the protection status that is holding the wipes back;
+- with `rotate_days = 0` there are no periods: the line reports only the count of superseded, unemptied volumes,
+  and is expected when `mode` is not `act`.
 
 ### Configuration
 
@@ -553,8 +600,9 @@ A create with rotation on where rounds cannot run is ineligible with reason `hos
 One field set on the existing create log line: `dep_cache=mounted|off|ineligible`, the reason when ineligible
 (`scope`, `image_label`, `ceiling`, `host_gc_unavailable`), the tools, the rotation and epoch, and the volume name
 at DEBUG. `deps` volumes are listed with `docker volume ls --filter label=garm.docker/cache-kind=deps`. ADR-007's
-round counts them with the other cache kinds. A redirect by the pre-check shows one `Dependency cache: ` line in
-the job log that names the tool and the remedies.
+round counts them with the other cache kinds. A redirect by the pre-check shows one warning annotation in the job,
+from the dispatcher's fixed template, that names the tools and both remedies. A pre-check timeout shows the fixed
+line `Dependency cache: pre-check timed out; tools run on the volume unchecked` in the job log.
 
 ## Security
 
@@ -585,6 +633,9 @@ the job log that names the tool and the remedies.
   raising `generation` empties every repository at once after an incident.
 - **Cross-repository isolation** is structural, as for the toolcache: the key, the labels and the revalidation
   carry the repository.
+- **The pre-check guards against accidental structural damage; it is not a security boundary.** A concurrent job
+  of the same repository can swap a directory right after the check passes, which the same-repository trust
+  boundary already allows.
 - **Root never acts inside the volume.** The entrypoint changes only the mount root and writes `/etc/uv/uv.toml` in
   the container layer, so a planted symlink or file in the volume cannot steer a root operation. The wipe helper
   runs as root but with no network, a fixed script and only the target volume (ADR-007).
@@ -605,7 +656,9 @@ the job log that names the tool and the remedies.
   and npm jobs reuse downloads and built wheels; installing into a virtual environment or `node_modules` still
   copies from the cache, across mounts, as the pnpm store does (reflink hosts clone; ext4 copies).
 - Workflows on opted-in pools follow the input table above.
-- Container jobs (`container:`) get neither the volume nor the variables (fact 11) and run uncached, as today.
+- Container jobs (`container:`) get neither the volume nor the provider's variables (fact 11) and run uncached, as
+  today. After a redirect they do get the pre-check's `$GITHUB_ENV` values, which point at runner-side paths under
+  `$RUNNER_TEMP`; the tool creates that directory inside the job container, which is harmless.
 - One more cache volume per repository, OS release and rotation, emptied and replaced every period, leaving one
   shell and a few records per period.
 - The runner images gain a directory, a label, an entrypoint step and a fixed job-started pre-check. A
@@ -651,11 +704,14 @@ the job log that names the tool and the remedies.
    - **pip and uv:** a uv job and a pip job of one repository at once both pass, and the second run of each
      downloads nothing it already has.
    - **Planted damage:** a job replaces `go/mod` with a symlink, `pip` with a file, and `uv` with a directory owned
-     by another uid. The next job shows one `Dependency cache: ` warning line naming each tool, runs those tools on
+     by another uid. The next job shows one warning annotation from the fixed template naming `go pip uv`, runs
+     those tools on
      job-local directories (`go env GOMODCACHE`, `pip cache dir` and `uv cache dir` in a later step point under
      `$RUNNER_TEMP`), and passes; the entrypoint log shows no root operation inside the volume; with
      `job_hooks = "off"` the redirect still happens. A pre-check held past its timeout leaves the job on the
-     volume, unredirected, and the job's log says the pre-check timed out.
+     volume, unredirected, and the job's log shows `Dependency cache: pre-check timed out; tools run on the volume
+     unchecked`. A pre-check that prints an extra line, or a tool name outside the fixed set, produces no
+     annotation. A drop-in under `job-started.d` sees no `GITHUB_ENV` or `GITHUB_PATH`.
    - **Eligibility:** a pool without `dep_cache`, an organization pool without `allow_org_shared`, a runner image
      without the label, and a host without a reaping init (with rotation on) all get no volume and no variables,
      with the reason in the create line.
@@ -673,7 +729,9 @@ the job log that names the tool and the remedies.
      next epoch (by stepping the test daemon's clock) is protected, not wiped.
    - **Wipes held back:** with a stale protection record, two test periods leave two superseded full volumes, the
      round wipes neither, and it logs the WARN with the count, the oldest epoch and the protection status.
-   - **Container job:** a job with `container:` on an opted-in pool passes, with no mount and no variables.
+   - **Container job:** a job with `container:` on an opted-in pool passes, with no mount and none of the
+     provider's variables; after a planted redirect, the redirected variables point at a directory that the tool
+     creates inside the job container.
    - **Epoch boundary:** a create whose claim network is made just before the boundary and whose runner is held
      until after it either pins the old epoch's volume within `inflightCreateGrace` or fails closed on the window
      check, and the round does not wipe a volume it pinned.
@@ -689,7 +747,8 @@ Rollback has two levels:
 
 - **Remove `dep_cache` from a repository's pools.** New creates of those pools mount nothing at once. The
   provider entry's protection record still carries its pair, so the repository's current volume stays protected
-  and full until its epoch ends, then is superseded and wiped like any other.
+  and full until its epoch ends, then is superseded and wiped like any other. With `rotate_days = 0` the epoch
+  never ends: only turning the ceiling off or raising `[dep_cache].generation` releases the volume.
 - **Turn the ceiling off** (`[dep_cache].enabled = false`) in every provider entry on the host. The records lose
   their pairs, the next round sees every `deps` volume as superseded, and, since the ceiling required
   `mode = "act"` while rotation was on, it empties them after the grace.
@@ -717,6 +776,9 @@ With `rotate_days = 0` and `mode` not `act`, the volumes stay until an operator 
    supported way to cut downloads, with the `allowed_env` entries and the public-upstream rule. (b) as a short
    note that names the runner patch, the 63-day update rule and the fact that it must not serve tools this feature
    covers, without support from the provider.
+
+Follow-ups, outside this ADR: cap `[cache].generation` and `pnpm_major`, which have no length limit today, as
+`[dep_cache].generation` is capped here (an ADR-003 and ADR-005 change).
 
 ## Alternatives considered
 
