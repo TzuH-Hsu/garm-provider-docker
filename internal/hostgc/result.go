@@ -70,6 +70,30 @@ func (n Notices) CarryForward(now time.Time) Notices {
 	return out
 }
 
+// Merge returns n with other's notices added: for a notice in both, the earlier first
+// and the later last time.
+func (n Notices) Merge(other Notices) Notices {
+	out := maps.Clone(n)
+	if out == nil {
+		out = Notices{}
+	}
+	for k, v := range other {
+		cur, ok := out[k]
+		if !ok {
+			out[k] = v
+			continue
+		}
+		if v.First.Before(cur.First) {
+			cur.First = v.First
+		}
+		if v.Last.After(cur.Last) {
+			cur.Last = v.Last
+		}
+		out[k] = cur
+	}
+	return out
+}
+
 // Seen returns a copy of n with name seen at now.
 func (n Notices) Seen(name string, now time.Time) Notices {
 	out := maps.Clone(n)

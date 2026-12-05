@@ -399,3 +399,47 @@ func TestHostGCStatus(t *testing.T) {
 		t.Fatalf("status on a daemon error = %d", code)
 	}
 }
+
+func TestHostGCRoundReplacesANotStartedPlaceholder(t *testing.T) {
+	p, fake, clk, _ := newHostGCProvider(t)
+	answerProbe(fake, func() string { return probeOutput(availSoft) })
+	req := newRoundRequest(p, clk)
+	// A provider call on a host without a reaper wrote its placeholder in this window
+	// before a foreground `host-gc run` got there.
+	o := hostGCObservation{now: clk.now(), window: req.Window, image: p.cfg.RunnerImage}
+	p.noteRoundNotStarted(context.Background(), o, hostgc.NoticeNoReaper, "test")
+	if s := latestResult(t, fake); s["round"] != "not_started" {
+		t.Fatalf("placeholder not written: %v", s)
+	}
+
+	if err := p.runHostGCRound(context.Background(), req); err != nil {
+		t.Fatalf("a completed round must replace the placeholder, got %v", err)
+	}
+	s := latestResult(t, fake)
+	if s["round"] == "not_started" || s["pressure"] != string(hostgc.LevelSoft) {
+		t.Fatalf("result = %v", s)
+	}
+	list, err := p.listOwned(context.Background(), hostgc.RoleResult, p.controllerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("want one result container, got %d", len(list))
+	}
+	labels := list[0].Labels
+	if _, ok := hostgc.ParseNotices(labels)[hostgc.NoticeNoReaper]; !ok {
+		t.Fatalf("the placeholder's notice must be kept, labels = %v", labels)
+	}
+}
+
+func TestHostGCRoundDoesNotReplaceACompletedResult(t *testing.T) {
+	p, fake, clk, _ := newHostGCProvider(t)
+	answerProbe(fake, func() string { return probeOutput(availSoft) })
+	req := newRoundRequest(p, clk)
+	if err := p.runHostGCRound(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.runHostGCRound(context.Background(), req); err == nil {
+		t.Fatal("a second completed result in one window must still be refused")
+	}
+}

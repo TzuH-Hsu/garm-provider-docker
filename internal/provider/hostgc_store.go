@@ -169,16 +169,26 @@ func (p *Provider) latestResultLabels(ctx context.Context) (map[string]string, e
 	return nil, nil
 }
 
+// resultRoundNotStarted is the summary's round field on a placeholder result that a
+// provider call writes when it cannot start a round.
+const resultRoundNotStarted = "not_started"
+
 // writeResult stores a round's summary and notices on this window's result container,
-// then removes the older ones by ID (ADR-007, Where the operator sees it).
+// then removes the older ones by ID (ADR-007, Where the operator sees it). A completed
+// round's result replaces this window's not-started placeholder, keeping its notices,
+// so a foreground `host-gc run` on a host without a reaper is not lost to it; any
+// other existing result for the window is kept and reported.
 func (p *Provider) writeResult(ctx context.Context, o hostGCObservation, sum *hostgc.Summary, notices hostgc.Notices) error {
-	labels := hostgc.OwnedLabels(p.controllerID, hostgc.RoleResult)
-	maps.Copy(labels, sum.Labels())
-	maps.Copy(labels, notices.Labels())
 	name := hostgc.ResultName(p.controllerID, o.window)
-	won, err := p.createOwned(ctx, name, o.image, labels)
+	won, err := p.createResult(ctx, name, o.image, sum, notices)
 	if err != nil {
 		return err
+	}
+	if !won && sum.Get("round") != resultRoundNotStarted {
+		won, err = p.replacePlaceholderResult(ctx, name, o.image, sum, notices)
+		if err != nil {
+			return err
+		}
 	}
 	if !won {
 		return fmt.Errorf("a result for window %d already exists", o.window)
@@ -188,4 +198,39 @@ func (p *Provider) writeResult(ctx context.Context, o hostGCObservation, sum *ho
 		return err
 	}
 	return p.replaceOlder(ctx, list, name)
+}
+
+// createResult creates the result container name with the summary and notices.
+func (p *Provider) createResult(ctx context.Context, name, image string, sum *hostgc.Summary, notices hostgc.Notices) (bool, error) {
+	labels := hostgc.OwnedLabels(p.controllerID, hostgc.RoleResult)
+	maps.Copy(labels, sum.Labels())
+	maps.Copy(labels, notices.Labels())
+	return p.createOwned(ctx, name, image, labels)
+}
+
+// replacePlaceholderResult removes the existing result container name, by ID, only
+// when it is a not-started placeholder of this controller, then creates the completed
+// result once, with the placeholder's notices merged in. won is false when the
+// existing container is not a placeholder or another writer took the name again.
+func (p *Provider) replacePlaceholderResult(ctx context.Context, name, image string, sum *hostgc.Summary, notices hostgc.Notices) (bool, error) {
+	c, err := p.cli.ContainerInspect(ctx, name)
+	if err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return p.createResult(ctx, name, image, sum, notices)
+		}
+		return false, fmt.Errorf("inspecting %s: %w", name, err)
+	}
+	var labels map[string]string
+	if c.Config != nil {
+		labels = c.Config.Labels
+	}
+	if !hostgc.IsOwned(labels, p.controllerID, hostgc.RoleResult) ||
+		labels[hostgc.LabelSummaryPrefix+"round"] != resultRoundNotStarted {
+		return false, nil
+	}
+	merged := notices.Merge(hostgc.ParseNotices(labels))
+	if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		return false, fmt.Errorf("removing the placeholder %s: %w", name, err)
+	}
+	return p.createResult(ctx, name, image, sum, merged)
 }

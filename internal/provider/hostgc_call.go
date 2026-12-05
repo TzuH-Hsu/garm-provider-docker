@@ -153,7 +153,7 @@ func (p *Provider) noteRoundNotStarted(ctx context.Context, o hostGCObservation,
 	var sum hostgc.Summary
 	sum.Set("mode", p.cfg.HostGC.EffectiveMode())
 	sum.Set("window", o.window)
-	sum.Set("round", "not_started")
+	sum.Set("round", resultRoundNotStarted)
 	sum.Set("reason", notice)
 	if err := p.writeResult(ctx, o, &sum, notices); err != nil {
 		slog.DebugContext(ctx, "host GC: could not record that no round started (continuing)", "error", err)
