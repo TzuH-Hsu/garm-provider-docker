@@ -546,7 +546,7 @@ func TestDindSlotGCSkipsAVolumeReplacedSinceTheListing(t *testing.T) {
 			}
 			replaceVolume(t, fake, refs[0].Name, replacement(p, req))
 
-			p.dindSlotGCRound(context.Background(), refs)
+			p.dindSlotGCRound(context.Background(), refs, nil)
 			if len(h.ran()) != 0 {
 				t.Error("the GC wiped a volume that replaced the listed slot")
 			}
@@ -567,7 +567,7 @@ func TestDindSlotGCStillWipesAnUnchangedSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.dindSlotGCRound(context.Background(), refs)
+	p.dindSlotGCRound(context.Background(), refs, nil)
 	if len(h.ran()) != 1 {
 		t.Errorf("helper runs = %v, want one wipe of the unchanged slot", h.ran())
 	}
@@ -590,7 +590,7 @@ func TestDindSlotGCVisitsEverySlotAcrossRounds(t *testing.T) {
 	visited := map[string]bool{}
 	seen := 0
 	for round := 0; round < 40 && len(visited) < slots; round++ {
-		p.dindSlotGCRound(context.Background(), refs)
+		p.dindSlotGCRound(context.Background(), refs, nil)
 		claims := createdNamed(fake, "garm-dind-lease-")
 		if n := len(claims) - seen; n > dindSlotGCMaxProbes {
 			t.Fatalf("round %d probed %d slots, over the cap of %d", round, n, dindSlotGCMaxProbes)

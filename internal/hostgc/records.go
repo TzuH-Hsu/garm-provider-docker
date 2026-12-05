@@ -3,7 +3,9 @@ package hostgc
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
@@ -155,6 +157,49 @@ func newer(a, b Record) bool {
 // volumeKey identifies the volume a volume event is about: its name and CreatedAt, so
 // a new volume that took a freed name starts with no history.
 func volumeKey(name, createdAt string) string { return name + "\x00" + createdAt }
+
+// LatestByLineage returns the latest image-current or lineage-removed record of each
+// lineage of configKey.
+func LatestByLineage(records []Record, configKey string) map[string]Record {
+	out := map[string]Record{}
+	for _, r := range records {
+		if (r.Kind != KindImageCurrent && r.Kind != KindLineageRemoved) || r.ConfigKey != configKey {
+			continue
+		}
+		if cur, ok := out[r.Lineage]; !ok || newer(r, cur) {
+			out[r.Lineage] = r
+		}
+	}
+	return out
+}
+
+// LineageChanges returns the image records to write so that configKey's history
+// matches current, its lineages and their present image IDs and references: an
+// image-current record for each lineage whose latest record does not name its image,
+// and a lineage-removed record for each recorded lineage no longer configured. A
+// lineage whose image is not present (no ID) gets no record until it is pulled.
+func LineageChanges(controllerID, configKey string, current map[string]ProtectedImage, records []Record) []Record {
+	latest := LatestByLineage(records, configKey)
+	var out []Record
+	for lineage, img := range current {
+		if img.ImageID == "" {
+			continue
+		}
+		if l, ok := latest[lineage]; ok && l.Kind == KindImageCurrent && l.ImageID == img.ImageID {
+			continue
+		}
+		out = append(out, Record{Kind: KindImageCurrent, ControllerID: controllerID, ConfigKey: configKey,
+			Lineage: lineage, ImageID: img.ImageID, ImageRef: img.Ref})
+	}
+	for lineage, l := range latest {
+		if _, ok := current[lineage]; ok || l.Kind == KindLineageRemoved {
+			continue
+		}
+		out = append(out, Record{Kind: KindLineageRemoved, ControllerID: controllerID, ConfigKey: configKey, Lineage: lineage})
+	}
+	slices.SortFunc(out, func(a, b Record) int { return strings.Compare(a.Lineage, b.Lineage) })
+	return out
+}
 
 // LatestVolumeEvents returns the latest volume event per volume (name and CreatedAt).
 func LatestVolumeEvents(records []Record) map[string]Record {

@@ -106,6 +106,10 @@ func defaultHostGC() HostGC {
 	}
 }
 
+// DefaultHostGC returns the [host_gc] defaults Load applies, for callers that build a
+// Config by hand.
+func DefaultHostGC() HostGC { return defaultHostGC() }
+
 // EffectiveMode is Mode, with an empty value (a Config built without Load) as off.
 func (h HostGC) EffectiveMode() string {
 	if h.Mode == "" {

@@ -22,6 +22,9 @@ type hostGCFakeState struct {
 	// ImageListErr, when set, is returned by ImageList.
 	ImageListErr error
 
+	// ContainerListErr, when set, is returned by ContainerList.
+	ContainerListErr error
+
 	// ImageIDs maps a ref to the content ID ImageInspectWithRaw and ImageList report,
 	// so two refs can name one image. A ref without an entry gets fakeImageID(ref).
 	ImageIDs map[string]string

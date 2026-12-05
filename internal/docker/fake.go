@@ -841,6 +841,9 @@ func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, _ co
 func (f *FakeClient) ContainerList(_ context.Context, options container.ListOptions) ([]container.Summary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.ContainerListErr != nil {
+		return nil, f.ContainerListErr
+	}
 
 	var out []container.Summary
 	for _, c := range f.containers {

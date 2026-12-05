@@ -59,6 +59,20 @@ func windowed(prefix, hash string, window int64) string {
 	return prefix + hash + "-" + strconv.FormatInt(window, 10)
 }
 
+// NameWindow returns the window a windowed name ends with. ok is false for a name
+// without one.
+func NameWindow(name string) (window int64, ok bool) {
+	i := strings.LastIndexByte(name, '-')
+	if i < 0 {
+		return 0, false
+	}
+	w, err := strconv.ParseInt(name[i+1:], 10, 64)
+	if err != nil || w < 0 {
+		return 0, false
+	}
+	return w, true
+}
+
 // ConfigKey names one provider config file: a hash of its absolute path. Two provider
 // entries that share a file share a protection record.
 func ConfigKey(absPath string) string {

@@ -13,11 +13,12 @@ import (
 
 // ListInstances returns this controller's runner containers, scoped to poolID when it
 // is non-empty. There is no background daemon, so it also runs the throttled orphan
-// sweep and cache GC (ADR-004, Orphan sweep); neither can fail the list.
+// sweep and the housekeeping (ADR-004, Orphan sweep; ADR-007, Where rounds start);
+// neither can fail the list.
 func (p *Provider) ListInstances(ctx context.Context, poolID string) ([]params.ProviderInstance, error) {
 	p.sweepThrottled(ctx)
 
-	p.runCacheGCThrottled(ctx)
+	p.housekeep(ctx, "ListInstances")
 
 	f := filters.NewArgs(
 		filters.Arg("label", spec.LabelManaged+"=true"),

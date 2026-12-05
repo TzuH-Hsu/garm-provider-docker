@@ -28,6 +28,10 @@ type Provider struct {
 	// spawnStatusWatcher starts idle detection for a runner. It defaults to
 	// startStatusWatcher; WithInProcessStatusWatcher replaces it.
 	spawnStatusWatcher statusWatcherFunc
+
+	// configPath is the absolute path of the provider config. A call needs it to start a
+	// detached host GC round (ADR-007); without it, housekeeping runs inline.
+	configPath string
 }
 
 // New returns a Provider scoped to controllerID, the GARM controller that owns its

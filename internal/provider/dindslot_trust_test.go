@@ -350,7 +350,7 @@ func TestDindSlotGCWipeClearsTheMarker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.dindSlotGCRound(context.Background(), refs)
+	p.dindSlotGCRound(context.Background(), refs, nil)
 	if len(h.ran()) != 1 {
 		t.Fatalf("helper runs = %v, want one wipe", h.ran())
 	}
