@@ -122,8 +122,9 @@ func (r *hostGCRound) setPressure(level hostgc.Level) {
 }
 
 // probe takes a reading, decides the level and stores it on this window's probe
-// result. A failed reading keeps the previous level for one more interval, then sets
-// unknown; a helper that cannot be created for want of space is hard pressure.
+// result. A failed reading keeps the previous valid level for one more interval, then
+// sets unknown; with no previous valid reading it is unknown at once. A helper that
+// cannot be created for want of space is hard pressure.
 func (r *hostGCRound) probe(ctx context.Context, last lastProbe) {
 	prev := hostgc.LevelNone
 	if last.ok && last.level != hostgc.LevelUnknown {
@@ -156,6 +157,15 @@ func (r *hostGCRound) failedProbeLevel(ctx context.Context, last lastProbe, prev
 	switch {
 	case errors.Is(err, errNoSpace):
 		reason, level = "no_space", hostgc.LevelHard
+	case !last.ok || last.level == hostgc.LevelUnknown:
+		// Nothing was ever measured, or the last level is already unknown: there is
+		// no reading to keep, so do not report the zero level as healthy.
+		level = hostgc.LevelUnknown
+		since := r.o.now
+		if last.ok && !last.failedSince.IsZero() {
+			since = last.failedSince
+		}
+		labels[probeLabelFailedSince] = hostgc.FormatTime(since)
 	default:
 		since := r.o.now
 		if last.ok && !last.failedSince.IsZero() {

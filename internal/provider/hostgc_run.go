@@ -6,14 +6,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/hostgc"
 )
 
 // The round's time budget, measured back from its deadline D (ADR-007, Burst guard,
 // time budget), and the time kept for its result.
 const (
-	// hostGCWipeReserve: a new wipe starts only while now ≤ D − 5.5 − 1 minutes.
-	hostGCWipeReserve = 6*time.Minute + 30*time.Second
+	// hostGCWipeHeadroom is kept after the longest wipe for its cleanup and the
+	// round's result; see hostGCWipeReserve.
+	hostGCWipeHeadroom = time.Minute
 	// hostGCDiagReserve: a diagnostic prune helper starts only while now ≤ D − 3 minutes.
 	hostGCDiagReserve = 3 * time.Minute
 	// hostGCResultTimeout bounds writing the result, which runs past the work context.
@@ -41,6 +43,19 @@ type hostGCRound struct {
 	housekeeping []string
 	logArgs      []any
 	pressure     hostgc.Level
+}
+
+// hostGCWipeReserve is how long before the deadline D the last slot wipe may start:
+// the configured helper timeout, the provider's wait slack on top of it, and
+// hostGCWipeHeadroom, so an admitted wipe is never cut off by the round's own
+// deadline (6.5 minutes at the default 300 second scrub timeout). A config built
+// without Load has no timeout set and gets the longest supported one.
+func (p *Provider) hostGCWipeReserve() time.Duration {
+	secs := p.cfg.DindCache.ScrubTimeoutSeconds
+	if secs <= 0 {
+		secs = config.MaxDindCacheScrubTimeoutSeconds
+	}
+	return time.Duration(secs)*time.Second + slotHelperWaitSlack + hostGCWipeHeadroom
 }
 
 // notice records that a condition was seen in this round.
@@ -130,7 +145,7 @@ func (r *hostGCRound) guarded(ctx context.Context) {
 		r.reportCachedProbe(last)
 	}
 	if needSlot {
-		if res := r.p.runDindSlotGCHeld(ctx, r.before(hostGCWipeReserve)); res.ran {
+		if res := r.p.runDindSlotGCHeld(ctx, r.before(r.p.hostGCWipeReserve())); res.ran {
 			r.housekeeping = append(r.housekeeping, "slot_gc")
 			r.sum.Set("slots_probed", res.probed)
 			r.sum.Set("slots_wiped", res.wiped)

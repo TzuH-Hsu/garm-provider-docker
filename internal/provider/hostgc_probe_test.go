@@ -156,6 +156,25 @@ func TestHostGCProbeFailureKeepsLevelThenUnknown(t *testing.T) {
 	}
 }
 
+func TestHostGCProbeFirstFailureIsUnknown(t *testing.T) {
+	p, fake, clk, _ := newHostGCProvider(t)
+	fake.HelperResultFunc = func(string, []string) (int, string, bool) { return 1, "", true }
+	if err := p.runHostGCRound(context.Background(), newRoundRequest(p, clk)); err != nil {
+		t.Fatal(err)
+	}
+	s := latestResult(t, fake)
+	if s["pressure"] != string(hostgc.LevelUnknown) || s["probe"] != "failed:helper" {
+		t.Fatalf("a failed first reading has no level to keep, got %v", s)
+	}
+	clk.advance(hostgc.Interval)
+	if err := p.runHostGCRound(context.Background(), newRoundRequest(p, clk)); err != nil {
+		t.Fatal(err)
+	}
+	if s := latestResult(t, fake); s["pressure"] != string(hostgc.LevelUnknown) {
+		t.Fatalf("an unknown level must not turn into a cached none, got %v", s)
+	}
+}
+
 // seedRoundGuard creates the burst guard as a round would, with deadline.
 func seedRoundGuard(t *testing.T, p *Provider, deadline *time.Time) {
 	t.Helper()
@@ -223,13 +242,33 @@ func TestHostGCRoundReportsBusyGuard(t *testing.T) {
 	}
 }
 
+func TestHostGCWipeReserveFollowsTheScrubTimeout(t *testing.T) {
+	cases := []struct {
+		seconds int
+		want    time.Duration
+	}{
+		{300, 6*time.Minute + 30*time.Second},
+		{600, 11*time.Minute + 30*time.Second},
+		{30, 2 * time.Minute},
+		{0, 11*time.Minute + 30*time.Second}, // a config built without Load: assume the longest
+	}
+	for _, c := range cases {
+		p := &Provider{}
+		p.cfg.DindCache.ScrubTimeoutSeconds = c.seconds
+		if got := p.hostGCWipeReserve(); got != c.want {
+			t.Errorf("scrub_timeout_seconds=%d: reserve = %v, want %v", c.seconds, got, c.want)
+		}
+	}
+}
+
 func TestHostGCRoundBudget(t *testing.T) {
-	r := &hostGCRound{req: hostGCRoundRequest{Deadline: time.Now().Add(hostGCWipeReserve + time.Minute)}}
-	if !r.before(hostGCWipeReserve)() {
+	reserve := 6*time.Minute + 30*time.Second
+	r := &hostGCRound{req: hostGCRoundRequest{Deadline: time.Now().Add(reserve + time.Minute)}}
+	if !r.before(reserve)() {
 		t.Fatal("a wipe may start while the budget lasts")
 	}
-	r.req.Deadline = time.Now().Add(hostGCWipeReserve - time.Second)
-	if r.before(hostGCWipeReserve)() {
+	r.req.Deadline = time.Now().Add(reserve - time.Second)
+	if r.before(reserve)() {
 		t.Fatal("no wipe may start past D - 6.5 min")
 	}
 	if !r.before(hostGCDiagReserve)() {
