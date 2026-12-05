@@ -168,15 +168,15 @@ The script:
 1. Compares the marker `.garm-slot` (engine `major.minor`, storage driver) with the current values. On a mismatch,
    or with no marker on a non-empty data root, it **wipes** the data root's contents, never the volume.
 2. Starts `dockerd`. If it does not become ready, stop it, wipe, and start again on the empty data root.
-3. Removes state:
+3. Removes state, in this order:
 
    | State | Action | Why |
    |---|---|---|
+   | Swarm membership | `docker swarm leave --force` if in a swarm; first, because a swarm keeps `docker_gwbridge` in use and restarts its service tasks | swarm state lives in the data root |
    | Containers, every state | `docker rm -f` on all | their env (secrets passed with `-e`), logs, writable layers, restart policies |
    | Volumes | `docker volume prune -a -f` | database files and anything a job stored |
    | User-defined networks | `docker network prune -f` | leftover topology |
    | Plugins | `docker plugin rm -f` on all | they live in the data root and return with the daemon |
-   | Swarm membership | `docker swarm leave --force` if in a swarm | swarm state lives in the data root |
    | Build cache | `retain = "pulled"`: `docker builder prune -af`. `"all"`: kept, trimmed by the cap | may hold build arguments and copied files |
    | Images without a registry digest | `"pulled"`: removed. `"all"`: kept | built, committed or loaded images may hold secrets and can shadow registry names |
    | Every tag | untagged | undoes `docker tag attacker/evil postgres:16` and a same-repository `docker tag postgres:16 postgres:17`; Docker records no tag-to-digest link, so a retag cannot be told from a pull |
