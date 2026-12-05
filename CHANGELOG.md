@@ -35,8 +35,9 @@ Earlier versions are described on the
   create closed and GARM retries), and removes eligible retired provider images
   by digest reference, never forced and never one with a tag. Rounds cap their
   work (4 wipes, 8 under hard pressure, and 2 image removals) and keep it within
-  their 12 minute deadline. A runner create whose cache pin comes more than 20
-  minutes after its claim network now fails closed, so keep each pool's
+  their 12 minute deadline. A tombstone no round released stops blocking creates
+  after its 30.5 minute hold. A runner create whose post-pin check runs more than
+  20 minutes after its claim network now fails closed, so keep each pool's
   `runner_bootstrap_timeout` at most 20 minutes; the orphan sweep's warning names
   it when it tears down a runner that never started.
   `hard_pressure_action = "refuse"` (needs `act` and the probe) fails creates

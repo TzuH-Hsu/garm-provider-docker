@@ -685,9 +685,10 @@ as eligible.
   it before; a completed externals wipe lets new creates through at once. A wipe
   that stops before it moved anything (a live user, or the seed lock busy)
   releases its tombstone at once.
-- **A create that runs too long fails closed.** When a runner's cache pin comes
-  more than 20 minutes (the in-flight create deadline) after its allocation's
-  claim network, the create fails closed and GARM retries. **Keep each pool's
+- **A create that runs too long fails closed.** When a runner create's post-pin
+  check (after its cache pin and tombstone checks) runs more than 20 minutes (the
+  in-flight create deadline) after its allocation's claim network, by the
+  daemon's clock, the create fails closed and GARM retries. **Keep each pool's
   `runner_bootstrap_timeout` at most 20 minutes**: GARM does not pass it to
   providers, and the wipe protocol's windows assume it. When the orphan sweep
   tears down an allocation whose runner was created but never started, its
@@ -707,12 +708,14 @@ as eligible.
   image removal while 1 minute remains; what is left waits for the next round.
   Under pressure, images go first, since a removal frees space faster than a
   wipe.
-- **Tombstones of earlier rounds** are released by a later round that holds the
-  guard, in `act` and in `log`, so turning `act` back to `log` leaves none
-  behind. With `mode = "off"` no round runs: before switching to `off`, let one
-  `log` round run, or remove them by hand with
-  `docker rm $(docker ps -aq --filter label=garm.docker/role=reclaim-tombstone)`.
-  A held externals tombstone otherwise keeps failing creates of that volume.
+- **Tombstones expire.** A later round that holds the guard releases the
+  tombstones of earlier rounds, in `act` and in `log`. When no round releases
+  one (`mode = "off"`, no init, rounds that keep failing to start), it stops
+  blocking creates 30.5 minutes after its creation, by the daemon's clock, once
+  no wipe helper of its volume exists: the next create of that volume logs
+  `expired reclaim tombstone ignored; no round released it` and removes it. So
+  leaving `act` for `log` or straight for `off` is safe; at worst a tombstone
+  delays creates of one volume for its hold.
 
 **Requirements of `act`.** The runner image must provide `sh`, `timeout`, `mv`,
 `rm` and `mkdir`, and `flock` for externals volumes; the provider's runner
@@ -786,7 +789,7 @@ image upgrades. The round never removes a record volume. To drop them all
 **Rollback.** From `act`, set `mode = "log"`: rounds keep releasing tombstones
 and delete nothing else. Nothing `act` did needs undoing: emptied volumes refill
 on use, and removed images are pulled again. Set `mode = "off"` to stop rounds
-entirely (see the tombstone note above). Calls run the housekeeping inline
+entirely; tombstones then expire on their own (above). Calls run the housekeeping inline
 again; the round's containers and volumes stay until removed by hand.
 
 ### `[logging]` (persistent log file)

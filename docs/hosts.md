@@ -118,9 +118,10 @@ Before turning on `act`:
   `sh`, `timeout`, `mv`, `rm`, `mkdir` and, for externals volumes, `flock`. The
   provider's runner images have them; a custom image without them gets no wipes
   (`wipe_skipped` counts `lock_busy`).
-- **Leaving `act`.** Switch to `log`, not straight to `off`: a `log` round
-  releases the tombstones a wipe left. With `off`, remove them by hand
-  (`docker rm $(docker ps -aq --filter label=garm.docker/role=reclaim-tombstone)`).
+- **Leaving `act`.** Switch to `log` or `off`. A `log` round releases the
+  tombstones a wipe left; with `off`, or with no rounds at all, a tombstone
+  stops blocking creates of its volume 30.5 minutes after its creation, and the
+  next create removes it.
 - **`hard_pressure_action = "refuse"`** stops new runners while the disk stays
   under hard pressure after a round tried to reclaim; it needs `act` and the
   probe. The refused create's reason is in GARM's log. See
