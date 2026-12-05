@@ -84,14 +84,16 @@ func (p *Provider) findSlotMarker(ctx context.Context, volume string) (slotMarke
 	return m, nil
 }
 
-// removeSlotMarker removes an owned marker by ID.
+// removeSlotMarker removes an owned marker by ID, with the anonymous volume Docker gave
+// it for the dind image's VOLUME /var/lib/docker; a marker is created for every cached
+// job, so a kept volume would pile up on the host.
 func (p *Provider) removeSlotMarker(ctx context.Context, m slotMarker) error {
 	if m.id == "" {
 		return nil
 	}
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := p.cli.ContainerRemove(rmCtx, m.id, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := p.cli.ContainerRemove(rmCtx, m.id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("failed to remove the untrusted marker %s: %w", m.id, err)
 	}
 	return nil

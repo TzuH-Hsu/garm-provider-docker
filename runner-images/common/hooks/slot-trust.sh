@@ -45,11 +45,17 @@ PATH=/usr/bin:/bin
 readonly TRUST_DIR=/var/tmp/garm-slot-trust
 readonly REQUEST_FILE="$TRUST_DIR/request"
 readonly ATTEST_FILE="$TRUST_DIR/attestation"
-readonly MAX_REQUEST_BYTES=4096
+# The largest request a valid configuration produces is about 4.4 KiB: two lists
+# of 32 entries each at their longest. A larger file is rejected, never cut short:
+# a cut list would drop its last entries, an untrusted actor among them.
+readonly MAX_REQUEST_BYTES=8192
 
 [ -f "$REQUEST_FILE" ] || exit 0
 
-request=$(head -c "$MAX_REQUEST_BYTES" "$REQUEST_FILE" 2>/dev/null) || request=""
+# One byte past the limit tells an oversized request apart. The trailing x keeps
+# the request's own trailing newlines, which $(...) would strip.
+request=$(head -c "$((MAX_REQUEST_BYTES + 1))" "$REQUEST_FILE" 2>/dev/null && echo x) || request="x"
+request=${request%x}
 rm -f "$REQUEST_FILE" 2>/dev/null
 # A key a step could still read proves nothing, and the provider voids any
 # attestation while the request is present, so attest nothing at all.
@@ -154,6 +160,18 @@ decide() {
   [ "$ref" = "refs/heads/$default" ] || { echo ref_not_default; return; }
   echo trusted
 }
+
+# request_bytes prints the request's length in bytes, not characters.
+request_bytes() {
+  local LC_ALL=C
+  printf '%s' "${#request}"
+}
+
+if [ "$(request_bytes)" -gt "$MAX_REQUEST_BYTES" ]; then
+  write_attestation untrusted request_too_large
+  echo "DinD image cache: the trust request was too large; the cache is wiped before the next job."
+  exit 0
+fi
 
 if [ "$version" != 2 ] || ! [[ "$mac_key" =~ ^[0-9a-f]{64}$ ]] ||
   ! [[ "$instance" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || ! [[ "$nonce" =~ ^[0-9a-f]{8,64}$ ]]; then

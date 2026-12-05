@@ -135,6 +135,9 @@ func TestDeleteInstanceClearsTheMarkerOfATrustedJob(t *testing.T) {
 	if containerExists(t, fake, spec.DindSlotUntrustedName(job.slot)) {
 		t.Error("a trusted job's slot kept its untrusted marker")
 	}
+	if slices.Contains(fake.KeptVolumes, spec.DindSlotUntrustedName(job.slot)) {
+		t.Error("the marker was removed without its anonymous volume, which piles up one per job")
+	}
 }
 
 func TestDeleteInstanceKeepsTheMarkerUnlessTheJobAttestsTrust(t *testing.T) {
@@ -356,5 +359,8 @@ func TestDindSlotGCWipeClearsTheMarker(t *testing.T) {
 	}
 	if containerExists(t, fake, spec.DindSlotUntrustedName(slot)) {
 		t.Error("a wiped slot kept its untrusted marker")
+	}
+	if slices.Contains(fake.KeptVolumes, spec.DindSlotUntrustedName(slot)) {
+		t.Error("the marker was removed without its anonymous volume")
 	}
 }
