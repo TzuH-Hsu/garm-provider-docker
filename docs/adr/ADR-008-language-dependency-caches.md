@@ -3,7 +3,8 @@
 Status: Proposed
 
 This is a design for a feature that is not implemented. Nothing here changes behaviour. If it is built, it amends
-ADR-002 (a runner image capability label, an entrypoint step and a job-started check), ADR-003 (a new cache kind
+ADR-002 (a runner image capability label, an entrypoint step, and a fixed job-started pre-check that is the only
+hook code allowed to write `$GITHUB_ENV`), ADR-003 (a new cache kind
 keyed like the toolcache, with a rotation epoch), ADR-005 (a new config table and `extra_specs` key) and
 [ADR-007](ADR-007-host-cleanup.md) (the new kind joins the superseded-volume wipe, and protection records carry
 the new salt and rotation). ADR-004's teardown predicate is unchanged.
@@ -91,26 +92,42 @@ documentation, and ADR-007's implementation in its open pull request (#111, head
    ([`action.yml`](https://github.com/actions/setup-node/blob/v7.2.0/action.yml)). **`setup-python`** caches only
    with `cache:` ([`action.yml`](https://github.com/actions/setup-python/blob/v7.1.0/action.yml)). Both ask the
    tool for its cache directory, so they restore into whatever the environment points at.
-6. **`setup-uv` picks its cache directory from four sources and exports it.** In order: the `cache-local-path`
-   input; `cache-dir` in the project's `uv.toml` or `pyproject.toml`; a `UV_CACHE_DIR` already in the
-   environment; and, only when caching is on, a default, which on a self-hosted runner is `$HOME/.cache/uv`
-   ([`inputs.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/utils/inputs.ts#L272-L320)). It then
-   exports `UV_CACHE_DIR` for later steps unless the source was the project file
-   ([`setup-uv.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/setup-uv.ts#L318-L329)). With
-   `enable-cache: auto` (the default) caching is off unless `RUNNER_ENVIRONMENT` is `github-hosted`
-   ([`inputs.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/utils/inputs.ts#L198-L215)). With caching
-   on, its post step runs `uv cache prune --ci --force` on a key miss when `prune-cache` is true
-   ([`save-cache.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/save-cache.ts#L59-L125)).
-   `prune-cache` defaults to `false` from v9.0.0 and to `true` in v6.0.0 through v8.0.0
-   ([v10.4.2 `action.yml`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/action.yml#L68-L70),
-   [v8.0.0 `action.yml`](https://github.com/astral-sh/setup-uv/blob/v8.0.0/action.yml)). `--force` skips uv's
-   cache lock, and `--ci` removes pre-built wheels and unzipped source distributions: on a shared directory that
-   empties what concurrent jobs are using. setup-uv looks up the uv binary in `RUNNER_TOOL_CACHE`
-   ([`setup-uv.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/setup-uv.ts#L144-L181)).
-7. **uv reads a system-wide configuration file.** On Linux it reads `/etc/uv/uv.toml` (or the first
-   `uv/uv.toml` under `XDG_CONFIG_DIRS`, which takes priority). Project configuration beats user configuration,
-   which beats system configuration, and environment variables and command-line flags beat every file
-   ([configuration files](https://docs.astral.sh/uv/concepts/configuration-files/)).
+6. **What `setup-uv` does with the cache directory depends on its major version.**
+   - **v7 and later** pick the directory from four sources: the `cache-local-path` input; `cache-dir` in the
+     project's `uv.toml` or `pyproject.toml`; a `UV_CACHE_DIR` already in the environment; and, only when caching
+     is on, a default, which on a self-hosted runner is `$HOME/.cache/uv`
+     ([v10.4.2 `inputs.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/utils/inputs.ts#L272-L320)).
+     They export `UV_CACHE_DIR` for later steps unless the source was the project file
+     ([v10.4.2 `setup-uv.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/setup-uv.ts#L318-L329)); v7.0.0
+     exports only when caching is on
+     ([v7.0.0 `setup-uv.ts`](https://github.com/astral-sh/setup-uv/blob/v7.0.0/src/setup-uv.ts#L228-L240)). With
+     `enable-cache: auto` (the default) caching is off unless `RUNNER_ENVIRONMENT` is `github-hosted`
+     ([v10.4.2 `inputs.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/utils/inputs.ts#L198-L215)), so
+     on a self-hosted runner with default inputs v7, v8.3.2 and v10.4.2 export nothing.
+   - **v6 and earlier** export `UV_CACHE_DIR` on every run, caching on or off: the `cache-local-path` input, or
+     else `$HOME/.cache/uv` on a self-hosted runner
+     ([v6.0.0 `setup-uv.ts`](https://github.com/astral-sh/setup-uv/blob/v6.0.0/src/setup-uv.ts#L53),
+     [`setCacheDir`](https://github.com/astral-sh/setup-uv/blob/v6.0.0/src/setup-uv.ts#L192-L195),
+     [v6.0.0 `inputs.ts`](https://github.com/astral-sh/setup-uv/blob/v6.0.0/src/utils/inputs.ts#L62-L79)).
+   - **Pruning.** With caching on, the post step runs `uv cache prune --ci --force` on a key miss when
+     `prune-cache` is true
+     ([v10.4.2 `save-cache.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/save-cache.ts#L59-L125)).
+     `prune-cache` defaults to `true` from v4 through v8.3.2 and to `false` from v9.0.0
+     ([v8.3.2 `action.yml`](https://github.com/astral-sh/setup-uv/blob/v8.3.2/action.yml),
+     [v10.4.2 `action.yml`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/action.yml#L68-L70)). `--force`
+     skips uv's cache lock, and `--ci` removes pre-built wheels and unzipped source distributions: on a shared
+     directory that empties what concurrent jobs are using.
+   - setup-uv looks up the uv binary in `RUNNER_TOOL_CACHE`
+     ([`setup-uv.ts`](https://github.com/astral-sh/setup-uv/blob/v10.4.2/src/setup-uv.ts#L144-L181)).
+7. **uv reads one system-wide configuration file.** On Linux it looks for `uv/uv.toml` in each directory of
+   `XDG_CONFIG_DIRS` (default `/etc/xdg`) and uses the first it finds; only if there is none does it read
+   `/etc/uv/uv.toml`. Only one system file is ever used
+   ([`uv-dirs` `lib.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv-dirs/src/lib.rs#L129-L190)).
+   Project configuration beats user configuration, which beats system configuration, and environment variables
+   and command-line flags beat every file
+   ([configuration files](https://docs.astral.sh/uv/concepts/configuration-files/)). `--no-config` and
+   `UV_NO_CONFIG` skip every configuration file, the system file included, and `--config-file` replaces them
+   all with the named file ([`uv` `lib.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv/src/lib.rs#L313-L348)).
 8. **Concurrent use, per tool.** The tools are built for concurrent readers and writers; their maintenance
    commands are not.
 
@@ -120,7 +137,7 @@ documentation, and ADR-007's implementation in its open pull request (#111, head
    | Go build | `GOCACHE` | "safe for concurrent invocations of the go command" ([`go` command](https://pkg.go.dev/cmd/go#hdr-Build_and_test_caching)) | entries not used recently are trimmed | `go clean -cache` |
    | uv | `UV_CACHE_DIR` | "multiple concurrent readers and writers"; cache-modifying commands take a lock ([uv cache](https://docs.astral.sh/uv/concepts/cache/)). Managed Python installs take an exclusive lock on their directory ([`managed.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv-python-managed/src/managed.rs#L114-L123)). | unbounded | `uv cache clean`, `uv cache prune --force` (fact 6) |
    | pip | `PIP_CACHE_DIR` | not documented. Built wheels are written to a temporary directory and moved with `os.replace`, which the code calls "necessary to avoid concurrency issues" ([`wheel_builder.py`](https://github.com/pypa/pip/blob/26.3/src/pip/_internal/wheel_builder.py#L184-L188)); HTTP cache entries go through `adjacent_tmp_file` and a replace ([`network/cache.py`](https://github.com/pypa/pip/blob/26.3/src/pip/_internal/network/cache.py)) | unbounded | `pip cache purge`, `pip cache remove` |
-   | npm | `<cache>/_cacache` | cacache: "Lockless, high-concurrency cache access", full verification on read ([cacache](https://github.com/npm/cacache)) | unbounded | `npm cache clean --force` |
+   | npm | `<cache>/_cacache` | cacache: "Lockless, high-concurrency cache access", full verification on read ([cacache](https://github.com/npm/cacache)) | unbounded | `npm cache verify`, which works through the symlink and whose garbage collection removes content no index entry names yet, and whose cleanup removes `tmp`, both racing with concurrent writers (cacache 20.0.4, as bundled with npm 11.21.3, [`verify.js`](https://github.com/npm/cacache/blob/v20.0.4/lib/verify.js#L143-L147), [#L171](https://github.com/npm/cacache/blob/v20.0.4/lib/verify.js#L171), [#L242-L245](https://github.com/npm/cacache/blob/v20.0.4/lib/verify.js#L242-L245)). `npm cache clean --force` removes `<cache>/_cacache` ([`cache.js`](https://github.com/npm/cli/blob/v11.21.3/lib/commands/cache.js#L143)), which in the layout below is only the job's own symlink |
 
 9. **What each tool trusts in its cache.**
    - **pip** reuses a wheel it built earlier if the entry's `origin.json` records a source-archive hash that the
@@ -144,9 +161,13 @@ documentation, and ADR-007's implementation in its open pull request (#111, head
     therefore reaches a toolcache volume only while it is empty.
 11. **Hooks can change later steps' environment, but nothing sees step inputs or keeps step logs.** Job-started
     hooks "can also use environment files"
-    ([run scripts](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts)), so a
-    hook can write `$GITHUB_ENV`; this does not reach the variables in fact 1, which the handlers set last. A hook
-    sees neither the job's steps nor their inputs. The runner writes step logs to page files under `_diag/pages`
+    ([run scripts](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts)): the
+    runner sets up the file commands before the hook and processes them after it, as for any step
+    ([`JobHookProvider.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/JobHookProvider.cs#L81-L91)),
+    so a variable a job-started hook writes to `$GITHUB_ENV` reaches every later step. It does not reach the
+    variables in fact 1, which the handlers set last. A container job (`container:`) runs its steps in a container
+    the runner creates with its own mounts and environment, so it does not get volumes or variables the provider
+    gave the runner container. A hook sees neither the job's steps nor their inputs. The runner writes step logs to page files under `_diag/pages`
     and deletes each page once it is uploaded
     ([`JobServerQueue.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Common/JobServerQueue.cs#L918-L926)),
     so the provider cannot read them afterwards either.
@@ -327,7 +348,10 @@ steps back across a boundary, creates compute the previous epoch and find either
 its emptied shell (a cold cache, which ADR-007 sees protected again) or a tombstone, on which the create fails
 closed and GARM retries. ADR-007's wipe never empties a volume a container references, and its grace starts only
 at the first `volume-superseded` record. The previous epoch is therefore not protected separately: that would keep
-two full volumes per repository at all times for a case whose worst outcome is a cold cache.
+two full volumes per repository at all times for a case whose worst outcome is a cold cache. **The next epoch is
+protected**, because that costs nothing in steady state, where its volume does not exist yet. If the clock steps
+forward across a boundary and back, a volume created for the next epoch is kept until that epoch arrives instead
+of being superseded and wiped in between.
 
 ### Mount and environment
 
@@ -338,7 +362,7 @@ is pointed at it in the way its setup action leaves alone or overrides harmlessl
 |---|---|---|---|
 | `go` | `GOMODCACHE`, `GOCACHE` set by the provider | `go/mod`, `go/build` | Go reads only `go env`; `setup-go` with `cache: false` leaves them alone |
 | `pip` | `PIP_CACHE_DIR` set by the provider | `pip` | pip reads only its config and environment |
-| `uv` | `cache-dir` in `/etc/uv/uv.toml`, written by the entrypoint as root in the container layer | `uv` | not `UV_CACHE_DIR`: `setup-uv` adopts a preset `UV_CACHE_DIR` and with caching on would prune and upload it (fact 6). With the system file, `setup-uv` without caching exports nothing and uv uses the volume; with caching on it exports its own `$HOME/.cache/uv`, which beats the system file (fact 7), so its prune and upload touch only a job-local directory |
+| `uv` | `cache-dir` in `/etc/uv/uv.toml`, written by the entrypoint as root in the container layer, only when no other system file would win (below) | `uv` | not `UV_CACHE_DIR`: `setup-uv` v7 and later adopt a preset `UV_CACHE_DIR` and with caching on would prune and upload it (fact 6). With the system file, `setup-uv` v7 and later without caching export nothing and uv uses the volume; with caching on they export their own `$HOME/.cache/uv`, which beats the system file (fact 7), so the prune and upload touch only a job-local directory |
 | `npm` | `$HOME/.npm/_cacache` is a symlink to the volume's `npm/_cacache`; no variable | `npm/_cacache` | only the verified tarball store is shared; `_npx` and `_tuf` (fact 9) stay in the job's home |
 
 Provider-injected names win over `extra_env` (ADR-005), so a pool cannot point `GOMODCACHE`, `GOCACHE` or
@@ -346,7 +370,22 @@ Provider-injected names win over `extra_env` (ADR-005), so a pool cannot point `
 one repository's pools share the volume whatever subset each enables. npm's directory is separate from the pnpm
 store and its `cache-dir` (ADR-003), and pnpm reads neither `npm_config_cache` nor `~/.npm`; a gate case confirms
 it for pnpm 10 and 11. A project that sets uv's `cache-dir` in its own `uv.toml` or `pyproject.toml` uses that
-directory instead (fact 7), which is an opt-out, not a hazard.
+directory instead (fact 7), which is an opt-out, not a hazard; so are `--no-config`, `UV_NO_CONFIG` and
+`--config-file`, which skip the system file.
+
+**Where the uv layout does not apply.**
+
+- **`setup-uv` v6 and earlier** export `UV_CACHE_DIR=$HOME/.cache/uv` on every run (fact 6). That beats the
+  system file, so uv silently stops using the volume; nothing breaks, the job is uncached. The remedy is v7 or
+  later, or on v6 `cache-local-path: <path>/uv` with caching off, which points uv at the volume and is safe
+  because v6 prunes only with caching on.
+- **Another system file.** uv uses only the first system file it finds, and one under `XDG_CONFIG_DIRS` (default
+  `/etc/xdg`) wins over `/etc/uv/uv.toml` (fact 7). The entrypoint therefore checks every directory in
+  `XDG_CONFIG_DIRS` as the container starts, or `/etc/xdg` when it is unset or empty, and if any holds
+  `uv/uv.toml` it leaves uv out and logs `dep_cache uv ineligible: system config <path> takes precedence`. It also
+  refuses, with a logged reason, to overwrite an `/etc/uv/uv.toml` the image already has, since that file is the
+  image builder's. In both cases the other tools are unaffected and uv uses its own default, job-local cache. A
+  later step that sets `XDG_CONFIG_DIRS` itself is the workflow's choice, like `--no-config`.
 
 `UV_LINK_MODE` is left unset at first: uv falls back to copying across mounts. Phase 0 measures `clone` on a
 reflink host against `copy` (open question 4). `GOFLAGS`, `GOPROXY` and the indexes are left to option (e) and the
@@ -361,21 +400,30 @@ derived image never runs a job on a cache it cannot use safely.
 
 - **The entrypoint, as root, touches only the mount root.** When the provider sets `GARM_DEP_CACHE_DIR`, it checks
   that the path is a directory and a mount point, `chown`s that one directory (not recursively, not following
-  symlinks) to the runner user, and, when `uv` is enabled (`GARM_DEP_CACHE_TOOLS`), writes `/etc/uv/uv.toml`.
-  Root never creates, follows or repairs anything inside the volume, which every job of the repository can write.
-- **Sub-directories are created as the runner user**, by a job-started check
-  (`job-started.d/20-dep-cache.sh`) that runs before the first step. For each enabled tool it creates the
-  sub-directory if missing, then checks that it is a real directory (not a symlink, not a file) owned by the runner
-  user; for npm it also creates the `$HOME/.npm/_cacache` symlink.
-- **Damage is redirected, never repaired.** If a tool's directory fails the check, the check points that tool at a
-  fresh directory under `$RUNNER_TEMP` for this job (through `$GITHUB_ENV`; for npm by replacing its own symlink),
-  and reports it. The job runs uncached instead of failing, so a repository cannot be stopped by one bad job. The
-  remedy is to raise `[dep_cache].generation`, which the message says.
-- **A new dispatcher status, `11`, "degraded".** Today a check exits `0` (fine), `10` (damage; error or warning by
-  `job_hooks`) or anything else (the check broke). `11` means the check found damage and already worked around it;
-  the dispatcher always shows it as a warning, whatever `job_hooks` says, and the hook still exits `0`. The
-  dependency check runs even with `job_hooks = "off"`, like ADR-006's slot-trust check, because its redirect is
-  what keeps a damaged directory out of the job.
+  symlinks) to the runner user, and, when `uv` is enabled (`GARM_DEP_CACHE_TOOLS`) and eligible (Mount and
+  environment), writes `/etc/uv/uv.toml`. Root never creates, follows or repairs anything inside the volume, which
+  every job of the repository can write.
+- **Sub-directories are created as the runner user**, by a fixed job-started pre-check, `hooks/dep-cache.sh`,
+  next to ADR-006's `slot-trust.sh`. It is not a `job-started.d` drop-in: the dispatcher exits on
+  `job_hooks = "off"` before it runs any drop-in, and only the fixed pre-checks run ahead of that switch. For each
+  enabled tool it creates the sub-directory if missing, then checks that it is a real directory (not a symlink,
+  not a file) owned by the runner user; for npm it also creates the `$HOME/.npm/_cacache` symlink.
+- **Damage is redirected, never repaired.** If a tool's directory fails the check, the pre-check points that tool
+  at a fresh directory under `$RUNNER_TEMP` for this job (through `$GITHUB_ENV`, which reaches later steps,
+  fact 11; for npm by replacing its own symlink). The job runs uncached instead of failing, so a repository
+  cannot be stopped by one bad job. The message names two remedies: the repository's next rotation replaces its
+  volume within one period, and raising `[dep_cache].generation` replaces every repository's volume at once.
+- **How the dispatcher runs it.** Like `slot-trust.sh`: before the `job_hooks` switch, whatever `job_hooks` says,
+  under its own timeout, with its status ignored. Only its first output line is printed, and only if it starts
+  with the fixed prefix `Dependency cache: `, so it shows as one plain line in the job log and cannot start a
+  workflow command. The dispatcher contract for drop-ins (`0`, `10`, anything else) is unchanged; no new status is
+  added.
+- **The one new power.** Today a check's output is only an escaped message. The amendment to ADR-002 lets
+  `dep-cache.sh`, and no other check, write `$GITHUB_ENV`, and only the names `GOMODCACHE`, `GOCACHE`,
+  `PIP_CACHE_DIR` and `UV_CACHE_DIR`, each set to a directory under `$RUNNER_TEMP`.
+- **If the pre-check times out** or crashes, nothing is redirected: the job runs on the volume, unchecked, as it
+  would without the pre-check. A damaged directory then makes the tool fail or run uncached, and the next job's
+  pre-check tries again.
 
 ### Workflow inputs, and the platform limit behind them
 
@@ -386,9 +434,9 @@ These are requirements on every workflow that runs on a pool with `dep_cache`:
 | `actions/setup-go` | `cache: false` | expected: a partial extraction fails over read-only module directories, is treated as a miss (fact 2), and the post step uploads the whole persistent cache (fact 4); the restore costs its download | yes |
 | `actions/setup-node` | `package-manager-cache: false` when `packageManager` names npm, and no `cache: npm` | restores into `~/.npm`, through the shared symlink or replacing it; uploads on a miss | yes |
 | `actions/setup-python` | no `cache: pip` | restores into `PIP_CACHE_DIR` on the volume; uploads on a miss | yes |
-| `astral-sh/setup-uv` | no `enable-cache: true`, no `cache-local-path` pointing into the volume | with `enable-cache: true`: harmless to the volume (it uses a job-local directory), but the job is uncached; with `cache-local-path` into the volume and `prune-cache: true` (the default before v9): `uv cache prune --ci --force` on the shared cache | yes |
+| `astral-sh/setup-uv` | v7 or later; no `enable-cache: true`; no `cache-local-path` pointing into the volume with caching on. On v6 and earlier: `cache-local-path: <path>/uv` with caching off | v7+ with `enable-cache: true`: harmless to the volume (it uses a job-local directory), but the job is uncached. v6 and earlier with default inputs: uv silently uses `$HOME/.cache/uv`, uncached. `cache-local-path` into the volume with caching on and `prune-cache: true` (the default from v4 through v8.3.2): `uv cache prune --ci --force` on the shared cache | yes |
 | `actions/cache` | no step whose `path` is inside the volume or names `GOMODCACHE`, `GOCACHE`, `PIP_CACHE_DIR`, `~/.npm` or uv's cache | same as a setup action's cache | no |
-| any step | no `go clean -modcache`, `go clean -cache`, `uv cache clean`, `uv cache prune`, `pip cache purge`, `npm cache clean` | empties the cache under concurrent jobs of the repository; Go builds running at that moment can fail | yes (`go clean -modcache`) |
+| any step | no `go clean -modcache`, `go clean -cache`, `uv cache clean`, `uv cache prune`, `pip cache purge`, `npm cache verify` (`npm cache clean --force` only removes the job's symlink and is safe) | empties the cache under concurrent jobs of the repository; Go builds running at that moment can fail | yes (`go clean -modcache`) |
 
 - **The limit.** A `setup-*` action cannot tell that its cache directory is already persistent. The runner sets
   the cache variables after the job's environment (fact 1), so the provider cannot redirect or switch off one
@@ -397,10 +445,18 @@ These are requirements on every workflow that runs on a pool with `dep_cache`:
 - **Detection.** The provider cannot see that a workflow broke a requirement: a hook sees no step inputs, and the
   runner deletes step logs after uploading them (fact 11), so neither a job-started check nor a scan at
   `DeleteInstance` has anything to read. What is observable is the result: a duplicated setup-* cache appears in
-  the repository's GitHub cache list (`gh cache list --repo <owner>/<repo>`, keys starting `setup-go-`,
-  `node-cache-`, `setup-python-`, `setup-uv-`). The documentation gives that check, and the create log line
-  carries a pointer to it. uv, the one case that could damage the shared cache through normal inputs, is
-  neutralised by the system-file layout.
+  the repository's GitHub cache list (keys starting `setup-go-`, `node-cache-`, `setup-python-`, `setup-uv-`).
+  - **Who runs it.** The operator, with `gh cache list --repo <owner>/<repo>` and a token that has `actions:read`.
+    The provider holds no GitHub credential and does not run it. The documentation gives the check, and the
+    create log line carries a pointer to it.
+  - **False positives.** Jobs of the same repository on other pools, or on GitHub-hosted runners, legitimately
+    write the same key prefixes.
+  - **Telling them apart for `setup-go`.** Its key embeds `${ImageOS}-` on Linux
+    ([`cache-restore.ts`](https://github.com/actions/setup-go/blob/v7.1.0/src/cache-restore.ts#L33-L35)).
+    GitHub-hosted images set `ImageOS`; this project's images do not, so keys written from them contain
+    `-undefined-`, which identifies a self-hosted writer.
+  - uv, the one case that could damage the shared cache through normal inputs, is neutralised by the system-file
+    layout on `setup-uv` v7 and later.
 - **Pros of living with it.** A few inputs in the workflows that opt in; every other job and every other cache step
   keeps GitHub's cache; nothing is patched.
 - **Cons.** A workflow that misses an input still passes, but wastes the download and may upload a large archive
@@ -422,8 +478,10 @@ volume; the previous one is no longer selected and becomes **superseded**. ADR-0
   (fact 13), a pair cannot be assembled from two entries: a `deps` volume is protected only when its
   `dep-generation` and `dep-rotate` are one record's pair, its `os-release` is in the set's OS keys, and its
   `dep-epoch` equals the epoch the round computes for its `repo-url-digest` and rotation at the round's daemon
-  time. A repository served by entries with different rotations has one volume per rotation, each protected by its
-  own pair. Turning `[dep_cache]` off in every provider entry supersedes every `deps` volume.
+  time, or the one after it (Clock steps). A repository served by entries with different rotations has one volume
+  per rotation, each protected by its own pair. The pair is per provider entry, not per pool: removing
+  `dep_cache` from a repository's pools leaves the current volume protected until its epoch ends. Turning
+  `[dep_cache]` off in every provider entry removes the pairs and supersedes every `deps` volume at once.
 - **Old releases.** A round from a release without this ADR treats `deps` as an unknown kind, which counts as
   protected, and its helper refuses the kind (fact 13); mixed versions on one host never wipe a `deps` volume
   early.
@@ -443,7 +501,12 @@ volume; the previous one is no longer selected and becomes **superseded**. ADR-0
   caches, its recommendation would reclaim it under hard pressure like the others.
 
 The disk bound is, per active repository, OS release and rotation, what its jobs download and build in one period,
-plus `GOCACHE`'s own trimming, plus a superseded volume while it is in grace or referenced.
+plus `GOCACHE`'s own trimming, plus a superseded volume while it is in grace or referenced. That bound holds only
+while rounds can wipe. While the protection set is not OK (fact 13), nothing is wiped and each period leaves one
+more full volume per active repository, OS release and rotation; the epoch in the name keeps those stale volumes
+out of use, but not off the disk. The round therefore logs a WARN, with the count and the oldest epoch, when it
+finds superseded `deps` volumes it has not emptied: more than one per repository, OS release and rotation, or any
+older than two periods. The line names the protection status that is holding the wipes back.
 
 ### Configuration
 
@@ -452,12 +515,18 @@ plus `GOCACHE`'s own trimming, plus a superseded volume while it is in grace or 
 enabled = false                   # ceiling; no volume unless true
 allowed_tools = ["go"]            # what a pool may enable: "go", "pip", "uv", "npm"
 path = "/opt/dep-cache"
-generation = "1"
+generation = "1"                  # up to 32 characters, [cache].generation's character set
 rotate_days = 30                  # 7-365; 0 turns rotation off and must be explicit
 ```
 
 The loader rejects:
 
+- a `generation` longer than 32 characters or outside `cacheSegmentPattern` (`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`,
+  `internal/config/cache.go`). `[cache].generation` has no length limit today; this one needs one because of the
+  name length. The longest name is `garm-cache-deps-` (16) + repokey (40-character slug, `-`, 32 hex: 73) + `-` and
+  an OS key (up to 64) + `-` and the generation + `-r` and up to 3 digits + `-e` and up to 5 digits + ADR-003's
+  reconcile suffix `-x` and 8 hex (10): 177 bytes plus the generation, so 209 at 32 characters, under the 255-byte
+  file-name limit that the local volume driver's directory names are bound by.
 - `enabled = true` with `[cache].enabled = false`. The dependency cache uses ADR-003's eligibility, discovery and
   revalidation, and a provider entry with caches off must mean "nothing of this repository persists", which is
   what an operator relies on for untrusted pools (Security).
@@ -484,8 +553,8 @@ A create with rotation on where rounds cannot run is ineligible with reason `hos
 One field set on the existing create log line: `dep_cache=mounted|off|ineligible`, the reason when ineligible
 (`scope`, `image_label`, `ceiling`, `host_gc_unavailable`), the tools, the rotation and epoch, and the volume name
 at DEBUG. `deps` volumes are listed with `docker volume ls --filter label=garm.docker/cache-kind=deps`. ADR-007's
-round counts them with the other cache kinds. A degraded job-started check shows a warning annotation in the job
-that names the tool and the remedy.
+round counts them with the other cache kinds. A redirect by the pre-check shows one `Dependency cache: ` line in
+the job log that names the tool and the remedies.
 
 ## Security
 
@@ -536,9 +605,10 @@ that names the tool and the remedy.
   and npm jobs reuse downloads and built wheels; installing into a virtual environment or `node_modules` still
   copies from the cache, across mounts, as the pnpm store does (reflink hosts clone; ext4 copies).
 - Workflows on opted-in pools follow the input table above.
+- Container jobs (`container:`) get neither the volume nor the variables (fact 11) and run uncached, as today.
 - One more cache volume per repository, OS release and rotation, emptied and replaced every period, leaving one
   shell and a few records per period.
-- The runner images gain a directory, a label, an entrypoint step, a job-started check and a dispatcher status. A
+- The runner images gain a directory, a label, an entrypoint step and a fixed job-started pre-check. A
   derived image built `FROM` them inherits all of them.
 - Same-repository state crosses jobs in more places, behind two explicit opt-ins and a loader rule that ties
   rotation to ADR-007's act mode.
@@ -565,7 +635,13 @@ that names the tool and the remedy.
      matches.
    - **`setup-uv` with `enable-cache: true`**, on v10 and on a pinned v8 with its default `prune-cache: true`:
      `UV_CACHE_DIR` points into `$HOME`, the post step's prune and upload touch only that directory, and the
-     volume's `uv` directory is unchanged. Without it, uv's cache is the volume's (`uv cache dir`).
+     volume's `uv` directory is unchanged. Without it, uv's cache is the volume's. Each case checks `uv cache dir`
+     in a step after `setup-uv`, not before.
+   - **`setup-uv` pinned at v6:** with default inputs, `uv cache dir` after it is `$HOME/.cache/uv` and the job
+     passes uncached; with `cache-local-path: <path>/uv` and caching off, it is the volume's.
+   - **Another system file:** an image with `/etc/xdg/uv/uv.toml` gets no `/etc/uv/uv.toml`, the entrypoint logs
+     uv as ineligible with the path, the other tools still mount, and uv uses a job-local cache. An image with its
+     own `/etc/uv/uv.toml` keeps it unchanged, with the refusal logged.
    - **`setup-python` with `cache: pip`** and **`setup-node` with `cache: npm`**: record restore and upload
      behaviour, and confirm the volume is still usable by the next job.
    - **pnpm unaffected:** pnpm 10 and pnpm 11 on a pool with the `npm` tool keep using the pnpm store and its
@@ -575,15 +651,17 @@ that names the tool and the remedy.
    - **pip and uv:** a uv job and a pip job of one repository at once both pass, and the second run of each
      downloads nothing it already has.
    - **Planted damage:** a job replaces `go/mod` with a symlink, `pip` with a file, and `uv` with a directory owned
-     by another uid. The next job gets a degraded warning naming each tool, runs those tools on job-local
-     directories, and passes; the entrypoint log shows no root operation inside the volume; with
-     `job_hooks = "off"` the redirect still happens.
+     by another uid. The next job shows one `Dependency cache: ` warning line naming each tool, runs those tools on
+     job-local directories (`go env GOMODCACHE`, `pip cache dir` and `uv cache dir` in a later step point under
+     `$RUNNER_TEMP`), and passes; the entrypoint log shows no root operation inside the volume; with
+     `job_hooks = "off"` the redirect still happens. A pre-check held past its timeout leaves the job on the
+     volume, unredirected, and the job's log says the pre-check timed out.
    - **Eligibility:** a pool without `dep_cache`, an organization pool without `allow_org_shared`, a runner image
      without the label, and a host without a reaping init (with rotation on) all get no volume and no variables,
      with the reason in the create line.
    - **Validation:** `ValidatePoolInfo` rejects `dep_cache` with the ceiling off and a tool outside
      `allowed_tools`; the loader rejects `enabled = true` with `[cache].enabled = false`, with `mode = "log"` and
-     rotation on, with `rotate_days = 3`, and with `path` inside `toolcache_path`; it accepts `mode = "log"` with
+     rotation on, with `rotate_days = 3`, with a 33-character `generation`, and with `path` inside `toolcache_path`; it accepts `mode = "log"` with
      `rotate_days = 0`.
    - **Overrides:** an `extra_env` entry naming `GOMODCACHE` is overridden by the provider's value.
    - **Keys:** two OS releases of one repository get two volumes; two provider entries serving one repository with
@@ -591,7 +669,11 @@ that names the tool and the remedy.
    - **Rotation:** with a test hook that shortens the period, the next create gets a new epoch's volume, and
      ADR-007's round wipes the old one after the grace, including Go's read-only module directories, with a runner
      image whose `USER` is not root. A wipe while a runner still references the old volume aborts and removes its
-     tombstone. A job that runs past the grace on the old epoch's volume is not disturbed.
+     tombstone. A job that runs past the grace on the old epoch's volume is not disturbed. A volume created for the
+     next epoch (by stepping the test daemon's clock) is protected, not wiped.
+   - **Wipes held back:** with a stale protection record, two test periods leave two superseded full volumes, the
+     round wipes neither, and it logs the WARN with the count, the oldest epoch and the protection status.
+   - **Container job:** a job with `container:` on an opted-in pool passes, with no mount and no variables.
    - **Epoch boundary:** a create whose claim network is made just before the boundary and whose runner is held
      until after it either pins the old epoch's volume within `inflightCreateGrace` or fails closed on the window
      check, and the round does not wipe a volume it pinned.
@@ -603,9 +685,16 @@ that names the tool and the remedy.
    `gh cache list` check.
 4. Enable for one Go repository, compare with the phase 0 numbers, then decide on others.
 
-Rollback: remove `dep_cache` from the pools or turn the ceiling off. New creates mount nothing, the next round sees
-every `deps` volume as superseded, and, since the ceiling required `mode = "act"` while rotation was on, it empties
-them after the grace. With `rotate_days = 0` and `mode` not `act`, they stay until an operator prunes them.
+Rollback has two levels:
+
+- **Remove `dep_cache` from a repository's pools.** New creates of those pools mount nothing at once. The
+  provider entry's protection record still carries its pair, so the repository's current volume stays protected
+  and full until its epoch ends, then is superseded and wiped like any other.
+- **Turn the ceiling off** (`[dep_cache].enabled = false`) in every provider entry on the host. The records lose
+  their pairs, the next round sees every `deps` volume as superseded, and, since the ceiling required
+  `mode = "act"` while rotation was on, it empties them after the grace.
+
+With `rotate_days = 0` and `mode` not `act`, the volumes stay until an operator prunes them.
 
 ## Open questions
 
@@ -684,7 +773,8 @@ them after the grace. With `rotate_days = 0` and `mode` not `act`, they stay unt
   [`NodeScriptActionHandler.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/Handlers/NodeScriptActionHandler.cs),
   [`ContainerActionHandler.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/Handlers/ContainerActionHandler.cs),
   [`ActionRunner.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/ActionRunner.cs),
-  [`JobServerQueue.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Common/JobServerQueue.cs).
+  [`JobServerQueue.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Common/JobServerQueue.cs),
+  [`JobHookProvider.cs`](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/JobHookProvider.cs).
 - `@actions/cache` 6.3.0:
   [`config.ts`](https://github.com/actions/toolkit/blob/0c3a9c332b678ff1e776f93d728a4ad279803abe/packages/cache/src/internal/config.ts),
   [`cache.ts`](https://github.com/actions/toolkit/blob/0c3a9c332b678ff1e776f93d728a4ad279803abe/packages/cache/src/cache.ts),
@@ -692,11 +782,13 @@ them after the grace. With `rotate_days = 0` and `mode` not `act`, they stay unt
   [`uploadUtils.ts`](https://github.com/actions/toolkit/blob/0c3a9c332b678ff1e776f93d728a4ad279803abe/packages/cache/src/internal/uploadUtils.ts),
   [`RELEASES.md`](https://github.com/actions/toolkit/blob/0c3a9c332b678ff1e776f93d728a4ad279803abe/packages/cache/RELEASES.md);
   [actions/cache README](https://github.com/actions/cache#readme).
-- Setup actions: [`setup-go` v7.1.0](https://github.com/actions/setup-go/tree/v7.1.0),
+- Setup actions: [`setup-go` v7.1.0](https://github.com/actions/setup-go/tree/v7.1.0) and its
+  [`cache-restore.ts`](https://github.com/actions/setup-go/blob/v7.1.0/src/cache-restore.ts),
   [`setup-node` v7.2.0](https://github.com/actions/setup-node/blob/v7.2.0/action.yml),
   [`setup-python` v7.1.0](https://github.com/actions/setup-python/blob/v7.1.0/action.yml),
-  [`setup-uv` v10.4.2](https://github.com/astral-sh/setup-uv/tree/v10.4.2) and
-  [v8.0.0 `action.yml`](https://github.com/astral-sh/setup-uv/blob/v8.0.0/action.yml).
+  [`setup-uv` v10.4.2](https://github.com/astral-sh/setup-uv/tree/v10.4.2),
+  [v8.3.2](https://github.com/astral-sh/setup-uv/tree/v8.3.2), [v7.0.0](https://github.com/astral-sh/setup-uv/tree/v7.0.0)
+  and [v6.0.0](https://github.com/astral-sh/setup-uv/tree/v6.0.0).
 - GitHub documentation and changelog:
   [dependency caching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching),
   [read-only cache for untrusted triggers](https://github.blog/changelog/2026-06-26-read-only-actions-cache-for-untrusted-triggers/),
@@ -711,14 +803,18 @@ them after the grace. With `rotate_days = 0` and `mode` not `act`, they stay unt
   [configuration files](https://docs.astral.sh/uv/concepts/configuration-files/),
   [package indexes](https://docs.astral.sh/uv/concepts/indexes/),
   [environment variables](https://docs.astral.sh/uv/reference/environment/),
-  [`managed.rs` at 0.13.13](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv-python-managed/src/managed.rs).
+  0.13.13 [`managed.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv-python-managed/src/managed.rs),
+  [`uv-dirs` `lib.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv-dirs/src/lib.rs) and
+  [`uv` `lib.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv/src/lib.rs).
 - pip: [caching](https://pip.pypa.io/en/stable/topics/caching/),
   [secure installs](https://pip.pypa.io/en/stable/topics/secure-installs/); 26.3
   [`network/cache.py`](https://github.com/pypa/pip/blob/26.3/src/pip/_internal/network/cache.py),
   [`wheel_builder.py`](https://github.com/pypa/pip/blob/26.3/src/pip/_internal/wheel_builder.py),
   [`operations/prepare.py`](https://github.com/pypa/pip/blob/26.3/src/pip/_internal/operations/prepare.py).
-- npm: [cacache](https://github.com/npm/cacache), npm 11.21.3
-  [`definitions.js`](https://github.com/npm/cli/blob/v11.21.3/workspaces/config/lib/definitions/definitions.js).
+- npm: [cacache](https://github.com/npm/cacache) and its 20.0.4
+  [`verify.js`](https://github.com/npm/cacache/blob/v20.0.4/lib/verify.js); npm 11.21.3
+  [`definitions.js`](https://github.com/npm/cli/blob/v11.21.3/workspaces/config/lib/definitions/definitions.js) and
+  [`commands/cache.js`](https://github.com/npm/cli/blob/v11.21.3/lib/commands/cache.js).
 - Moby, tag `docker-v29.9.2`:
   [`daemon/container/container_unix.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/container/container_unix.go).
 - Cache services and vendors:
@@ -744,5 +840,6 @@ replaces, which pip does not document; whether GitHub's service sends `actions_c
 cases); the exact uv setting that lets an existing `uv.lock` use a proxy index, which is a preview feature; how
 RunsOn, Ubicloud and Blacksmith get the runner to use their URL, which they do not document; whether the job token
 can be verified by a third party, which the cache server's documentation says it does; the cost estimate for
-option (b), which is arithmetic, not a measurement; and BuildJet's shutdown, which is cited from a competitor's
+option (b), which is arithmetic, not a measurement; whether setup-uv v5 behaves like v6, which was checked only
+at v6.0.0; and BuildJet's shutdown, which is cited from a competitor's
 post.
