@@ -42,6 +42,9 @@ func TestBuildVolumeWipeContainer(t *testing.T) {
 	if cfg.Labels[LabelRole] != RoleCacheHelper {
 		t.Error("the helper must carry the labels it was given")
 	}
+	if cfg.User != wipeHelperUser {
+		t.Errorf("user = %q, want %q: an image with a non-root USER cannot delete Go's read-only module directories", cfg.User, wipeHelperUser)
+	}
 }
 
 func TestBuildVolumeWipeContainerRejects(t *testing.T) {

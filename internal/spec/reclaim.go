@@ -94,6 +94,11 @@ type VolumeWipeContainerSpec struct {
 	Timeout     time.Duration
 }
 
+// wipeHelperUser is the wipe helper's user. It is pinned to root rather than
+// inherited from the image: a runner image derived with a non-root USER could not
+// delete directories a job left without write permission, such as Go's module cache.
+const wipeHelperUser = "0:0"
+
 // BuildVolumeWipeContainer returns the config of the helper that empties one
 // superseded toolcache, pnpm or externals volume (ADR-007, Volume wipes): no network,
 // only the target volume mounted, and a fixed script under its own timeout. Creating
@@ -114,6 +119,7 @@ func BuildVolumeWipeContainer(s VolumeWipeContainerSpec) (*container.Config, *co
 	cfg := &container.Config{
 		Image:  s.Image,
 		Labels: s.Labels,
+		User:   wipeHelperUser,
 		Entrypoint: strslice.StrSlice{"/bin/sh", "-c", wipeOuterScript, "garm-wipe",
 			string(s.Kind), s.TombstoneID, strconv.Itoa(secs), wipeScript},
 		Cmd: strslice.StrSlice{},
