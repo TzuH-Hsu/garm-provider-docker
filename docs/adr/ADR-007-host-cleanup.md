@@ -4,9 +4,9 @@ Status: Proposed
 
 This is a design for a feature that is not implemented. Nothing here changes behaviour yet. If it is built, it
 amends ADR-003 (superseded cache volumes are emptied, not only logged, and the post-pin revalidation gains a
-reclaim check), ADR-004 (the cache-GC stamp carries a ledger, and two new resource names), ADR-005 (a new config
-table) and ADR-006 (the burst guard becomes the host-wide guard for every large delete, and slot GC reports
-through the same round).
+reclaim check), ADR-004 (new provider-owned containers and volumes outside the teardown predicate), ADR-005 (a
+new config table) and ADR-006 (the burst guard becomes the host-wide guard for every large delete, and slot GC
+reports through the same round).
 
 ## Context
 
@@ -34,31 +34,40 @@ Constraints carried over from the earlier decisions:
 - **A volume's identity is its label set, not its name.** `VolumeRemove` is by name with no atomic
   label-qualified form, so an inspect-then-remove can delete a foreign volume that took the freed name. The
   provider never deletes a volume it cannot prove is its own, and never deletes a cache volume by name
-  (ADR-003). This rule rests on how the Engine API works, not on the ADR, and it still holds.
+  (ADR-003). This rule rests on how the Engine API works (fact 1), not on the ADR, and it still holds.
 - **Caches are shared across controllers on one host** (ADR-003): the lookup is by identity labels and does not
   filter on `controller-id`. One controller's "superseded" can be another controller's "current".
+- **One controller can have several provider entries.** GARM's `[[provider]]` entries can point at this provider
+  with different config files under one controller (the non-JIT gate in [`live-gate.md`](../live-gate.md) does
+  this), so `controller-id` alone does not name one config.
 - **Flavors** ([ADR-002](ADR-002-runner-image-and-jit-delivery.md), [ADR-005](ADR-005-config-and-extra-specs-schema.md))
   select other runner images. The current cache GC compares externals volumes with the top-level `runner_image`
   only, so a flavor's externals volume is already logged as superseded while it is in use.
 - **Grace is measured from creation today.** `last-used` records creation time, because labels cannot change.
   A cache created months ago that becomes superseded during an upgrade has no grace at all.
+- **The GC already runs on the create path.** `CreateInstance` reaches the throttled cache-GC pass, and when the
+  runner image is absent the pass runs unthrottled. Anything slow or destructive there delays a job.
 - **No unscoped deletion** ([ADR-004](ADR-004-teardown-and-orphan-cleanup.md)): no `docker system prune`, no
   prune without the provider's labels.
 
 ## What Docker supports
 
-Checked against the Docker documentation and the Moby source for the Engine 29 line (tag `docker-v29.9.2`
-where a file is cited), and against the BuildKit integration on Moby's default branch.
+Checked against the Docker documentation and the Moby source at tag `docker-v29.9.2` (Engine 29).
 
-1. **Volumes are removed by name, and an in-use volume is refused.** The volume service returns a conflict
-   when the volume is still referenced
-   ([`service.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/volume/service/service.go)). There is no
+1. **Volumes are removed by name, and an in-use volume is refused.** `VolumeStore.Remove` takes the per-name
+   lock, refuses a referenced volume, then looks the volume up again **by name** and removes what it finds,
+   without re-checking labels
+   ([`store.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/volume/service/store.go),
+   [`service.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/volume/service/service.go)). There is no
    remove-if-labels form. Local volume labels cannot be changed after creation; the Engine API's volume update
-   applies to cluster volumes only ([Engine API](https://docs.docker.com/reference/api/engine/)).
-2. **Volume prune is label-scoped, has no age filter, and runs one at a time.** It accepts `label`, `label!` and
-   `all` ([`docker volume prune`](https://docs.docker.com/reference/cli/docker/volume/prune/)); named volumes
-   need `--all` since API 1.42. A second concurrent prune fails with "a prune operation is already running"
-   (the atomic flag in `service.go` above). It skips volumes a container uses
+   applies to cluster volumes only ([Engine API](https://docs.docker.com/reference/api/engine/)). Creating a volume
+   whose name exists returns the existing volume with its original labels, which ADR-003 already relies on.
+2. **Volume prune is label-scoped, has no age filter, runs one at a time, and removes by name too.** It accepts
+   `label`, `label!` and `all` ([`docker volume prune`](https://docs.docker.com/reference/cli/docker/volume/prune/));
+   named volumes need `--all` since API 1.42. A second concurrent prune fails with "a prune operation is already
+   running". The prune lists the matching unreferenced volumes, then removes each through the same
+   `VolumeStore.Remove` (`service.go` above), so the filter is evaluated before the per-name lock is taken. It
+   skips volumes a container uses
    ([Prune unused Docker objects](https://docs.docker.com/engine/manage-resources/pruning/)).
 3. **Image removal without force refuses shared or referenced images.** Removing a reference untags it. Deleting
    an image by ID without force fails on a soft conflict (a stopped container uses it, or it has more than one
@@ -67,16 +76,20 @@ where a file is cited), and against the BuildKit integration on Moby's default b
 4. **Image prune is too coarse.** `docker image prune -a` removes every image no container references, and its
    `until` filter compares the image's creation time, not when it was pulled or last used
    ([`docker image prune`](https://docs.docker.com/reference/cli/docker/image/prune/)).
-5. **The daemon already garbage-collects its build cache.** Builder GC is on unless `builder.gc.enabled` is
-   `false` ([`config/builder.go`](https://github.com/moby/moby/blob/master/daemon/config/builder.go)). With no
-   explicit policy, the defaults are derived from the size of the disk holding the data root: reserved space 10%,
-   maximum used space 80%, minimum free space 20%, unused records dropped after 60 days, and a separate 48-hour
-   rule for temporary local sources
-   ([`worker/gc.go`](https://github.com/moby/moby/blob/master/daemon/internal/builder-next/worker/gc.go)).
-   Operators tune it in `daemon.json` with `builder.gc.defaultReservedSpace`, `defaultMaxUsedSpace`,
-   `defaultMinFreeSpace` or an explicit `policy` list
-   ([dockerd](https://docs.docker.com/reference/cli/dockerd/),
-   [Build garbage collection](https://docs.docker.com/build/cache/garbage-collection/)). Build cache records carry
+5. **The daemon garbage-collects its own build cache.** Builder GC is on unless `builder.gc.enabled` is `false`
+   ([`config/builder.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/config/builder.go)). When none of
+   `defaultReservedSpace`, `defaultMaxUsedSpace` and `defaultMinFreeSpace` is set, they are inferred from the size
+   of the disk holding the builder's root: reserved 10%, maximum used 80% and minimum free 20%, each rounded up to
+   a whole GB, with no absolute cap; if the disk cannot be read, only 2 GB of reserved space is set. Setting any
+   one of the three turns the inference off for all three. The default policy then has four rules: temporary
+   sources (local contexts, cache mounts, git checkouts) unused for 48 hours above about 13.8% of the reserved
+   space; anything unused for 60 days; unshared records over the limits; and everything over the limits
+   ([`worker/gc.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/internal/builder-next/worker/gc.go)).
+   The three values are parsed as byte sizes with binary units, so `20GB` means 20 GiB, and percentages are not
+   accepted ([`controller.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/internal/builder-next/controller.go),
+   [`go-units`](https://github.com/docker/go-units/blob/master/size.go)). See also
+   [dockerd](https://docs.docker.com/reference/cli/dockerd/) and
+   [Build garbage collection](https://docs.docker.com/build/cache/garbage-collection/). Build cache records carry
    no provider labels.
 6. **The containerd image store keeps images outside the data root.** It is the default for fresh installs
    from Engine 29.0, stores layers both compressed and uncompressed, and uses its own storage path, which an
@@ -90,9 +103,12 @@ where a file is cited), and against the BuildKit integration on Moby's default b
    root reports the filesystem that holds container layers (the data root with a graph driver, the snapshotter
    directory with the containerd store), and a mounted local volume reports the filesystem under
    `<data-root>/volumes`. This holds when the provider runs in a container, on another machine, or against a
-   daemon inside a VM, where a `statfs` in the provider's own process would measure the wrong filesystem.
-8. **`/system/df` computes sizes.** Its volume usage passes `calcSize(true)` for every local volume
-   (`LocalVolumesSize` in `service.go` above), so the provider does not call it on a schedule.
+   daemon inside a VM, where a `statfs` in the provider's own process would measure the wrong filesystem. With
+   the overlay2 driver on XFS and a per-container `size` storage option, the writable layer sits under a project
+   quota, and `statfs` on the container's root can report that quota instead of the disk.
+8. **`/system/df` can be narrowed.** Without a `type` parameter it sizes every local volume (`calcSize(true)` in
+   `service.go` above). From API 1.42 it accepts `type=build-cache` and then returns only the build cache
+   ([`system_routes.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/server/router/system/system_routes.go)).
 
 ### What other runner systems do
 
@@ -136,270 +152,355 @@ them prunes named volumes by age.
 - **(c) Delete superseded cache volumes by name after a grace.** It frees the most, but it is the
   inspect-then-remove race of fact 1, and "superseded" as computed today is wrong for flavors and other
   controllers. Rejected.
-- **(d) Empty superseded volumes in place, remove recorded images, and measure disk pressure from the daemon's
-  side.** The volume shell stays, so no remove by name happens. Images are removed by the exact reference the
-  provider pulled, without force. Chosen.
+- **(d) Empty superseded volumes in place, remove images the provider can prove it pulled, and measure disk
+  pressure from the daemon's side.** The volume shell stays, so no remove by name happens. Images are removed by
+  reference, without force. Chosen.
 - **(e) Recycle the host** (GitLab's `MaxBuilds`, ephemeral VMs). Out of scope: the provider runs on a host it
   does not own.
+- **(f) A daemon-side `VolumesPrune` filtered on a volume's exact label set** (`all=true`, `managed`, `cache`,
+  `cache-kind`, every identity label and its creation-time `last-used`). It looks like a remove-if-labels: the
+  daemon applies its own reference check, and an unlabelled auto-created volume can never match. But the filter
+  is evaluated when the prune lists volumes, and `VolumeStore.Remove` then re-resolves the name under the lock
+  without re-checking labels (facts 1 and 2), so a volume replaced at that name between the listing and the
+  lock is removed whatever it is. The window is short, not absent. It would also collide with an operator's own
+  prune ("a prune operation is already running"), and it deletes the whole volume, so a create in the window
+  between lookup and mount gets an unlabelled auto-created volume and has to route around it. Rejected for cache
+  volumes. It remains the right tool for an operator, who can stop jobs first.
 
 ## Decision
 
-Adopt option (d). One round of host GC runs inside the existing throttled cache-GC pass. It cleans:
+Adopt option (d). It cleans:
 
 | What | When | How | Never |
 |---|---|---|---|
-| Superseded toolcache, pnpm and externals volumes | superseded for every active controller, for 30 minutes since first recorded as superseded | content wipe by a pinned, revalidated helper | the volume itself; diagnostic-log volumes (ADR-003 retention); DinD slots |
-| Runner and DinD images the provider pulled | retired for 24 hours, not among the newest retired images kept for rollback, unused | non-force removal of the recorded digest reference | images the provider did not record; images with other references |
+| Superseded toolcache, pnpm and externals volumes | superseded for every live provider entry on the host, for 30 minutes since the first superseded record | content wipe by a pinned, revalidated helper under a tombstone claim | the volume itself; diagnostic-log volumes (ADR-003 retention); DinD slots |
+| Runner and DinD images | retired for 24 hours (7 days when only the repository proves origin), not kept for rollback, unused | non-force removal of the digest reference | images with tags or with a repository the provider never configured; any image while `allow_unpinned_*` is set |
 | DinD slots | ADR-006's rules (idle, quarantined, low free space) | ADR-006's slot GC, unchanged | outside ADR-006 |
-| Build cache | not cleaned | left to the daemon's builder GC (fact 5) | — |
-| Unprovable cache-named volumes, empty volume shells | not cleaned | logged with an operator command | — |
+| Build cache | not deleted by the provider | the daemon's builder GC (fact 5); the provider reports and advises | — |
+| Unprovable cache-named volumes, empty volume shells, volumes of inactive controllers, record volumes | not deleted | logged with an operator command | — |
 
-Build cache stays with the daemon: its records carry no ownership label, so pruning it would be unscoped
-deletion, and jobs never build on the host daemon (they have no host socket; DinD builds live in the sidecar's
-data root). The round reports when the host is under pressure, and `docs/hosts.md` will recommend setting
-`builder.gc` limits on hosts that also build images.
+### Who owns what
 
-### Identity proofs
+The provider owns the host's space as a whole: it measures it, reports what uses it, reclaims what it can
+prove is its own, and tells the operator what to configure for the rest. Deletion of the build cache stays with
+the daemon, because build cache records carry no ownership label and the provider cannot prove a record is its
+own; jobs never build on the host daemon (they have no host socket, and DinD builds live in the sidecar's data
+root), so host build cache comes from the operator's own builds. Concretely, the provider:
 
-A volume wipe needs all of these, checked in this order:
+- logs the build cache's size on every disk probe, with `/system/df?type=build-cache` (fact 8), which skips
+  volume sizing (API older than 1.42: reported as `unknown`);
+- names the build cache in the pressure warning and in a refused create (Q3) when it holds more than a quarter
+  of the used space on the filesystem under pressure, with a pointer to `builder.gc`;
+- documents concrete `builder.gc` settings in [`hosts.md`](../hosts.md#disk-space-and-the-build-cache).
+
+### Where acting happens
+
+Only `ListInstances` acts: it runs the disk probe, wipes volumes and removes images. `CreateInstance` only
+observes: it may publish its provider entry's protection record and image events (below), and it reads the last
+probe result for Q3, but it starts no helper and deletes nothing. A slow round therefore never delays a job.
+
+A round is claimed with a never-started container named `garm-hostgc-<16 hex of sha256(controller ID)>-<epoch>`,
+where `<epoch>` is the Unix time divided by the 5 minute cache-GC interval. Creating it is the claim (a peer gets
+409), and the winner then removes the older round stamps of its controller by ID. A new stamp exists before an
+old one goes, so there is never a moment without one. It carries `role=hostgc-stamp`, no `instance-name`, and is
+created from the current top-level runner image.
+
+### Protection records: what every config still uses
+
+A protection record says which identities one provider entry's current config can select. Records are per
+**(controller, config key)**, where the config key is a hash of the provider config file's absolute path
+(`GARM_PROVIDER_CONFIG_FILE`). Two entries that share a file share a record; two entries with different files
+get one each. The record also carries a fingerprint of the effective config that matters here, so a config
+edit under the same path replaces the record instead of leaving a stale one.
+
+- **Contents:** `generation`, `pnpm_major`, `allow_unpinned_runner_image`, `allow_unpinned_dind_image`, and for the
+  top-level and every flavor's runner image and for `dind_image`: the configured reference, the image's content
+  ID and, for runner images, its OS key.
+- **Inspect results.** A configured image that is not present locally (NotFound) contributes nothing: no job can
+  use it before it is pulled, and the create that pulls it publishes it. Any other inspect error marks the record
+  **incomplete**.
+- **Storage.** A never-started container `garm-gcprot-<16 hex of sha256(controller ID, config key)>-<epoch>`,
+  labelled with the record (`role=gc-protect`, no `instance-name`), created from the current runner image. Any
+  provider process of that entry, on either call, publishes when the newest record is older than the 5 minute
+  interval: it creates the new epoch's record (409 means a peer did) and then removes older ones of the same key
+  by ID.
+- **Fresh** means created at most 15 minutes ago (three intervals). **Live** means created in the last 24 hours.
+  A controller is **active** when any managed container with its `controller-id` was created in the last 24 hours.
+- **Merging.** The union of all live records is the protection set. The union is safe only when every live
+  record is fresh and complete, and every active controller has at least one record. Otherwise the round is
+  log-only for volumes and says why (`protection=stale`, `incomplete` or `unpublished`). A removed provider entry
+  therefore blocks volume wipes for up to 24 hours, and a controller on a provider version without records
+  blocks them until it is upgraded or inactive.
+
+### Records: retirement times and image history
+
+Retirement times and image history are kept in **record volumes**: empty, never-mounted volumes created once and
+never changed or removed by the provider. They survive `docker container prune`, they pin no image, and creating
+one is atomic in the way that matters: a create of an existing name returns the existing labels (fact 1), so the
+first writer's timestamp wins. Each is labelled `managed=true`, `controller-id`, `resource=gc-record`,
+`record-kind`, the payload below and a unique `record-id`, and carries neither `cache` nor `instance-name`, so
+no teardown, sweep or cache GC matches it.
+
+| `record-kind` | Name key (hashed) | Payload |
+|---|---|---|
+| `volume-superseded`, `volume-protected`, `volume-reclaimed` | volume name, its `CreatedAt`, event, minute | `target-volume`, `target-created`, `at` |
+| `image-current` | config key, lineage, image ID, minute | `config-key`, `lineage`, `image-id`, `image-ref`, `at` |
+| `lineage-removed` | config key, lineage, minute | `config-key`, `lineage`, `at` |
+| `image-unrecorded-seen` | controller, image ID | `image-id`, `at` |
+
+Events are written only on transitions: a volume's state changes, a lineage's current image changes, or a lineage
+disappears. The latest event wins, and when two processes write the same transition in different minutes, the
+later timestamp counts, which only lengthens a grace. Records grow with config changes, not with jobs. The round
+logs how many exist and the command to drop them all
+(`docker volume prune -a --filter label=garm.docker/resource=gc-record`), which is the loss case below.
+
+- **Act only on what was read.** A round deletes only when its listing of protection records, record volumes,
+  cache volumes and images all succeeded in that round. A failed read makes the round log-only.
+- **Losing records is safe and never leaks for good.** Without records, every grace starts again from the next
+  observation, so nothing is deleted early. Images do not leak: a runner image is still proven by any externals
+  volume of this controller, including an emptied shell, that carries its content ID; and any image is reached
+  by the repository rule below after its longer grace.
+
+### Volume wipes
+
+A volume is wiped only when all of these hold, in this order:
 
 1. **Ownership.** `managed=true`, `cache=true`, a `cache-kind` of `toolcache`, `pnpm` or `externals`, and
-   `controller-id` equal to this controller. A controller only reclaims volumes it created, even though other
-   controllers may use them.
-2. **Superseded for everyone.** The volume's identity is not in the *protection set* of any active controller
-   (see the ledger). A protection set lists the identities a controller's current config can select: its
-   `generation`, its `pnpm_major`, the OS keys of the top-level and every flavor's runner image, and the content
-   IDs of those images. A toolcache volume is protected when its generation and OS key are both listed, a pnpm
-   volume when its major and OS key are, an externals volume when its image digest is. If any active controller
-   has no fresh, complete protection set, no volume is wiped in that round.
-3. **Past the retirement grace.** The ledger records when the volume was first seen superseded. The wipe waits
-   `volume_grace_minutes` (default 30) from that time, never from creation. 30 minutes exceeds the 20 minute
-   in-flight create deadline ([ADR-004](ADR-004-teardown-and-orphan-cleanup.md)), so a create that started with
-   the old config has finished or been abandoned. A volume that stops being superseded (an operator rolled a salt
-   back) loses its record, and its grace starts again if it is superseded later.
-4. **Pinned, revalidated, unreferenced.** The wipe helper's create pins the volume. The provider then re-inspects
-   it and requires the same identity labels and the same `CreatedAt` as the listing, and lists containers that
-   reference it: anything other than the helper aborts the wipe. This is ADR-003's post-pin pattern, already used
-   by the diagnostic-log prune.
+   `controller-id` equal to this controller. A controller reclaims only volumes it created. Volumes whose
+   `controller-id` belongs to no active controller are logged with an operator command and never wiped.
+2. **Superseded for every live entry.** A toolcache volume is protected when its generation and OS key are both in
+   the protection set, a pnpm volume when its major and OS key are, an externals volume when its image content ID
+   is. Superseded means not protected, under a safe merge.
+3. **Past the grace.** The latest event for the volume is `volume-superseded`, at least `volume_grace_minutes`
+   (default 30) ago. A volume that becomes protected again gets a `volume-protected` event, and its grace starts
+   again if it is superseded later. 30 minutes exceeds the 20 minute in-flight create deadline
+   ([ADR-004](ADR-004-teardown-and-orphan-cleanup.md)).
+4. **Claimed by a tombstone.** The round creates a never-started container
+   `garm-reclaim-<16 hex of sha256(volume name)>` with `role=reclaim-tombstone`, the volume's name and
+   `CreatedAt`, and no `instance-name`. A 409 means another wipe holds it. The tombstone is not a cache helper, so
+   the leaked-helper reaper ignores it. It stays for 45 minutes after its creation: the wipe's 5 minute timeout,
+   plus the 20 minute in-flight create deadline, plus margin. A later round removes it by ID after that.
+5. **Pinned, revalidated, unreferenced.** The wipe helper's create pins the volume. The provider re-inspects it
+   and requires the same identity labels and `CreatedAt` as the listing, then lists containers that reference it.
+   Anything other than the helper aborts the wipe, and the tombstone stays until it expires.
 
-An image removal needs all of these:
+**Allocations check the tombstone.** ADR-003's post-pin revalidation (the runner create, the externals seed
+helper and the diagnostic prune helper) also inspects the tombstone name for every cache volume it mounted and
+fails closed if one exists; the allocation rolls back and GARM retries. Both sides create first and check
+second: if the allocation pinned before the wipe's reference check, the wipe aborts; otherwise the tombstone
+already exists when the allocation checks, and the allocation aborts. Because the tombstone outlives the wipe by
+more than the in-flight deadline, an allocation that looked the volume up before or during the wipe always sees
+it. In particular, a create that seeded the externals volume and then lost it to a wipe before the runner pinned
+it fails at revalidation, instead of starting a runner that waits for `.garm-seeded` for
+`GARM_EXTERNALS_WAIT_SECONDS` (default 600) and then fails. A create that starts after the tombstone is gone finds
+an empty, valid volume: its own seed step sees no marker and seeds it, and a toolcache or pnpm store starts cold.
 
-1. **Recorded.** The image is in this controller's image history in the ledger: an image ID that one of its
-   configured references (`runner_image`, a flavor's `runner_image`, `dind_image`) resolved to, with that exact
-   digest reference. Images pulled before this feature, by an operator or by another tool, are not recorded and
-   are never removed. The round counts them in its log line.
-2. **Retired.** Its lineage (the config key it came from: `runner_image`, `flavor:<name>` or `dind_image`) now
-   resolves to a different image, recorded with the time it was first seen retired. It has been retired for
-   `image_grace_hours` (default 24).
-3. **Not kept.** The newest `keep_previous_images` retired images of each lineage (default 1) are kept, so a
-   rollback needs no pull.
-4. **Not protected.** No active controller lists the image ID in its protection set.
-5. **No other origin.** `RepoTags` is empty and every `RepoDigests` entry is a reference the history recorded.
-   An image someone tagged is left alone.
-6. **Unused, by the daemon's own check.** The removal is `ImageRemove(<recorded digest reference>, force=false,
-   prune-children=true)`. A container in any state, including a stamp or an exited runner awaiting teardown,
-   makes the daemon refuse it (fact 3), and the round tries again later.
+**The wipe moves before it deletes.** The helper runs from the runner image with `NetworkMode=none`, only the
+target volume mounted, and a provider-written script under `timeout -s KILL 300`; the provider waits 30 seconds
+longer. Both are below the leaked-helper reaper's 15 minute bound for a running helper. The script:
 
-### The ledger: where retirement times and image history live
+1. For an externals volume, takes the seed's `flock` on `.garm-seed.lock`, then moves `.garm-seeded` into
+   `.garm-trash/` first.
+2. Moves every other top-level entry, except `.garm-trash` and the lock file, into `.garm-trash/` with `rename`,
+   which is atomic within one filesystem. A toolcache tool directory moves with the `<arch>.complete` markers
+   inside it, so a marker never remains beside a partly deleted tree: each tool is either whole or absent.
+3. Deletes `.garm-trash` and exits 0.
 
-There is no state store, and labels cannot change, so the ledger is carried on the cache-GC throttle stamp
-(`garm-cachegc-stamp-<16 hex of sha256(controller ID)>`, ADR-004), which a round already replaces. The ledger is a
-set of labels on that never-started container:
+A wipe cut short by its timeout leaves only `.garm-trash`, which the next wipe of the volume deletes first. On
+success the round writes a `volume-reclaimed` event, so the shell is not wiped again unless it is protected and
+superseded once more. If a volume becomes protected again after a partial wipe, a job may see a leftover
+`.garm-trash`; it costs space until the volume is next wiped, and never a half-present tool.
 
-| Label | Value |
-|---|---|
-| `garm.docker/gc-ledger` | format version, `1` |
-| `garm.docker/gc-protect` | compact JSON of this controller's protection set, plus `complete=false` when an image could not be inspected this round |
-| `garm.docker/gc-vol.<16 hex>` | `<first-superseded RFC3339>\|<retiring or reclaimed>`; the key hashes the volume name and its `CreatedAt`, so a new volume that reuses a name is a new entry |
-| `garm.docker/gc-img.<16 hex of image ID>` | `<lineage>\|<digest reference>\|<first-configured>\|<retired-at or ->` |
-| `garm.docker/gc-probe` | time, status (`ok` or `unknown` with a reason) and pressure level of the last disk probe, and when that level began |
+### Image removal
 
-The ledger holds at most 256 entries. An entry is dropped when its volume no longer exists or no longer matches,
-or when its image is gone. If the ledger is full, new retirements are not recorded that round and the round logs
-it, which only delays reclamation.
+An image is removed only when all of these hold:
 
-**Update.** The stamp is already replaced by ID when it expires, and a create of the same name is the atomic
-claim. A process reads the expired stamp's ledger, computes the next ledger from it and what it lists, and claims
-the round by removing the old stamp by ID and creating the new one with that ledger. Only the process whose
-remove and create both succeed runs the round. After acting, the winner replaces its own stamp once more, by ID
-and with the same `created-at`, to record outcomes (`reclaimed`, removed images). No peer can claim during the
-interval, so the only race is a peer that finds no stamp in the moment between that remove and create; it then
-starts from an empty ledger, which is the loss case below.
+1. **Pinned config.** No live protection record of this controller has `allow_unpinned_runner_image` or
+   `allow_unpinned_dind_image` set. While either is set, no image is removed: a tag reference says nothing about
+   which image the provider pulled.
+2. **Proven origin**, the first that applies:
+   - *recorded:* an `image-current` event names the image ID with that digest reference;
+   - *evidenced:* an externals volume of this controller, including an emptied shell, carries its content ID;
+   - *repository:* every `RepoDigests` entry is in a repository this controller has configured (now or in a
+     recorded event).
+   Anything else, and any image with a `RepoTags` entry or a digest reference outside those repositories, is
+   never touched.
+3. **Retired, with a grace.** Recorded images: the lineage (the config key and the config field it came from:
+   `runner_image`, `flavor:<name>` or `dind_image`) has a later `image-current` or `lineage-removed` event, at
+   least `image_grace_hours` (default 24) ago. A removed flavor retires its lineage that way. A rollback that makes
+   an image current again writes a new `image-current` event, which clears the retirement. Evidenced and
+   repository-only images: an `image-unrecorded-seen` record at least `unrecorded_image_grace_days` (default 7)
+   ago.
+4. **Not kept.** The newest `keep_previous_images` retired images of each lineage (default 1) are kept, so a
+   rollback needs no pull. An image with no recorded lineage is assigned to the lineage whose repository it
+   shares, and is kept if that lineage has fewer kept images than the setting.
+5. **Not protected.** No live protection record of any controller lists its content ID.
+6. **Unused, by the daemon's own check.** The removal is `ImageRemove(<digest reference>, force=false,
+   prune-children=true)`, once per digest reference. A container in any state (a stamp, a record container, an
+   exited runner awaiting teardown) makes the daemon refuse it (fact 3), and a later round tries again.
 
-**Loss is safe.** `docker container prune`, a manual removal or a downgrade drops the ledger. Every retirement
-then starts its grace again, images lose their history and are no longer removed, and an emptied volume may be
-wiped once more (an empty wipe). Nothing is deleted early. The stamp references the current runner image, as
-stamps do today, so it never pins a retired one.
+### Burst guard, time budget and serialisation with ADR-006
 
-**Active controllers.** A controller is active when a managed container labelled with its `controller-id` was
-created in the last 24 hours. A live controller recreates its stamps every few minutes. A controller whose binary
-predates this ADR has stamps but no `gc-protect` label, so the host's volume wipes stay off until it is upgraded
-or gone, and the round says so. A removed controller stops being active a day later.
+Deletes share one host-wide guard: the never-started container `garm-dind-slot-prune` with
+`role=dind-slot-prune` that ADR-006 defines. The name and role stay as they are, so providers of different versions
+on one host agree on one guard. A host GC round creates it from the current top-level runner image (ADR-006's
+slot paths keep using the DinD image; the name is the claim, and both are current images, so neither pins a
+retired one). The round takes the guard once, before its first delete, and releases it by ID at the end.
 
-### Coordination with allocations
+The round has a delete budget: it starts no new removal or wipe after 3 minutes, and one wipe takes at most 5.5
+minutes, so the guard is held for at most about 9 minutes. That is well under ADR-006's 45 minute stale-guard reap.
+While the round holds the guard, a DinD create whose slot scrub needs a wipe falls back to a per-job data root
+(ADR-006, Amendments), so that fallback lasts at most one round. Per round: at most 4 volume wipes and 2 image
+removals, run one after another, in random order. Under hard pressure the volume cap rises to 8, still within the
+budget. A round that cannot get the guard deletes nothing, writes its events and logs `guard=busy`.
 
-A superseded identity is selected by no current config of any active controller, and the grace outlasts any
-create that started before the change, so in normal operation no allocation reaches a volume being wiped. The
-protocol does not rely on that alone:
+### Disk probe and pressure
 
-- **The wipe helper is the claim.** It is named `garm-reclaim-<16 hex of sha256(volume name)>`, so a second wipe
-  of the same volume gets a 409, and it carries `role=cache-helper` and no `instance-name`, so the leaked-helper
-  reaper removes it if its provider dies.
-- **Every cache mount checks for it.** ADR-003's post-pin revalidation (the runner create, the externals seed
-  helper and the diagnostic prune helper) also inspects that name and fails closed if a reclaim helper exists.
-  The allocation rolls back and GARM retries.
-- **Why it is enough.** Both sides create first and check second. If the allocation pins before the wipe's
-  reference check, the wipe sees the reference and aborts. Otherwise the reclaim helper already exists when the
-  allocation checks, and the allocation aborts. A volume found after the wipe is empty but valid: a toolcache or
-  pnpm store starts cold, and an externals volume without `.garm-seeded` is seeded again.
-- **Order inside the wipe.** For externals the helper takes the seed's `flock`, removes `.garm-seeded` first,
-  then the rest. Every wipe runs `find <dir> -mindepth 1 -delete` in a container with `NetworkMode=none`, only
-  the target volume mounted, a provider-written command, and a timeout.
+- **When.** In a `ListInstances` round, when the last probe is older than `probe_interval_minutes` (default 15),
+  and in every round while the level is soft or hard.
+- **How.** One short helper from the runner image, with `NetworkMode=none`, which mounts a provider-owned probe
+  volume (`garm-gc-probe-<16 hex of sha256(controller ID)>`, `resource=gc-probe`, no `cache`, no `instance-name`)
+  and prints `stat -f` for `/` and for the volume mount: filesystem ID (`f_fsid`), block size, total and available
+  blocks, total and free inodes. The result is stored on a never-started container
+  `garm-gcprobe-<16 hex of sha256(controller ID)>-<epoch>` (create the new one, then remove older ones by ID),
+  which `CreateInstance` reads for Q3.
+- **Which filesystem decides.** The volume reading always counts. The `/` reading counts too only when its
+  `f_fsid` differs from the volume's and it does not look like a quota (fact 7): a daemon with a default
+  per-container `size` storage option reports it in `docker info`, and then the `/` reading is logged but not
+  used. When both have the same `f_fsid`, the filesystem counts once. When the two disagree in any other way, the
+  volume reading is preferred and the difference is logged.
+- **A failed create is a reading.** If the probe helper cannot be created because the daemon reports no space
+  left on the device, the level is hard. Any other failure is `unknown`.
+- **Thresholds.** Free space is compared with `min(<percent> of the filesystem, <cap>)`, plus `job_reserve_gib`
+  for each allocation whose claim network ([ADR-004](ADR-004-teardown-and-orphan-cleanup.md)) was created since
+  the last probe. Allocations that already existed at the last probe have written into the reading, so they are
+  not reserved for twice. Soft pressure is free space under the soft threshold or free inodes under
+  `soft_free_inodes_percent`; hard pressure uses the hard values. A level ends only when free space rises above its
+  threshold plus 5% of the filesystem, so it does not flap.
+- **Unknown.** An unparseable or failed reading leaves the level unchanged for one more interval, then sets it
+  to `unknown`, logged with its reason. `unknown` triggers no pressure-only deletion and never refuses a create.
 
-### Burst guard and serialisation with ADR-006
-
-Large deletes share one host-wide guard: the never-started container `garm-dind-slot-prune` with
-`role=dind-slot-prune` that ADR-006 defines. The name and role stay as they are, so a host running providers of
-different versions agrees on one guard. A round takes it once, before its first wipe or removal, and releases it
-by ID at the end. The provider creates it from whichever provider image is present, since it never starts; a
-stale guard is reaped after 45 minutes as in ADR-006. A round that cannot get the guard does no deletes, still
-updates its ledger, and logs `guard=busy`. The slot GC, the slot scrub's cap and wipe paths and this round
-therefore never delete at the same time, on any controller.
-
-Per round: at most 4 volume wipes and 2 image removals, in random order, so a backlog is worked through over
-several rounds. Under hard pressure the volume cap rises to 8.
-
-### Triggers
-
-- **The existing cache-GC round** (at most every 5 minutes per controller, on `CreateInstance` and
-  `ListInstances`) updates the ledger and does the wipes and removals that are due. A round with nothing due
-  costs a few list calls.
-- **A disk probe** runs in a round when the last probe is older than `probe_interval_minutes` (default 15). It is
-  one short helper from the runner image, with `NetworkMode=none`, which mounts a small provider-owned probe
-  volume (`garm-gc-probe-<16 hex of sha256(controller ID)>`, labelled `managed`, `controller-id`,
-  `resource=gc-probe`, no `cache` and no `instance-name`) and prints `stat -f` for `/` and for the volume mount:
-  block size, total and available blocks, total and free inodes. Per fact 7 that is the filesystem for container
-  layers and images and the one for volumes, measured from the daemon's side. The lower reading of the two
-  decides. If both mounts report one filesystem, it counts once.
-- **Pressure.** Each filesystem is compared with a threshold of
-  `min(<percent> of its size, <cap>) + job_reserve_gib x <active allocations on the host>`, where active
-  allocations are the claim networks of every controller ([ADR-004](ADR-004-teardown-and-orphan-cleanup.md)).
-  Soft pressure is free space under the soft threshold or free inodes under `soft_free_inodes_percent`; hard
-  pressure uses the hard values. A level ends only when free space rises above its threshold plus 5% of the
-  filesystem, so the level does not flap.
-- **Under soft pressure** the probe runs in every round and the round's line is a warning. What is reclaimed
-  does not change: graces and caps still apply.
-- **Under hard pressure** the volume cap rises, the round asks the slot GC for ADR-006's low-free-space wipe of
-  the largest idle slot, and the Q2 and Q3 behaviour below applies.
-- **An unknown reading** (the helper cannot run, the output does not parse, the image is absent) is logged with
-  its reason, leaves the pressure level unchanged for one more probe interval, then sets it to `unknown`.
-  `unknown` triggers no pressure-only deletion and never refuses a create.
-
-Reclamation order under pressure: superseded cache contents, then retired images beyond the kept ones, then
-idle DinD slots, then (only if Q2 allows it) least recently used current caches. Current caches in use, the
-current and kept images, and leased slots are never reclaimed.
+Under pressure the round reclaims in this order: retired images first, because a removal needs no helper and a
+helper's create may itself fail on a full disk; then superseded cache contents; then the slot GC's low-free-space
+wipe of the largest idle slot (ADR-006); then, only if Q2 allows it, the least recently seen current caches.
+Current caches in use, the current and kept images, and leased slots are never reclaimed.
 
 ### Configuration
 
 ```toml
 [host_gc]
-mode = "act"                    # "act" | "log" | "off"; the first release ships "log"
-volume_grace_minutes = 30       # 25-1440; wipe superseded cache volumes this long after first seen superseded
-image_grace_hours = 24          # 1-720; remove a retired image this long after it was retired
-keep_previous_images = 1        # 0-3 per lineage
-probe_interval_minutes = 15     # 5-1440; 0 turns the disk probe off
-soft_free_percent = 20          # soft pressure: free < min(20% of the filesystem, soft_free_cap_gib)
+mode = "act"                      # "act" | "log" | "off"; the first release ships "log"
+volume_grace_minutes = 30         # 25-1440; from the first superseded record
+image_grace_hours = 24            # 1-720; from retirement
+unrecorded_image_grace_days = 7   # 1-90; images proven only by evidence or repository
+keep_previous_images = 1          # 0-3 per lineage
+probe_interval_minutes = 15       # 5-1440; 0 turns the disk probe off
+soft_free_percent = 20            # soft pressure: free < min(20% of the filesystem, soft_free_cap_gib)
 soft_free_cap_gib = 50
-hard_free_percent = 10          # hard pressure: free < min(10%, hard_free_cap_gib)
+hard_free_percent = 10            # hard pressure: free < min(10%, hard_free_cap_gib)
 hard_free_cap_gib = 20
 soft_free_inodes_percent = 10
 hard_free_inodes_percent = 5
-job_reserve_gib = 2             # added to each threshold per active allocation on the host
-hard_pressure_action = "log"    # Q3: "log" | "refuse"
-evict_current_caches = "never"  # Q2: "never" | "pressure"
+job_reserve_gib = 2               # per allocation created since the last probe
+hard_pressure_action = "log"      # Q3: "log" | "refuse"
+evict_current_caches = "never"    # Q2: "never" | "pressure"
 ```
 
 | Key | Default | Notes |
 |---|---|---|
-| `mode` | `act` (`log` in the first release) | `act` wipes and removes. `log` computes and logs the same decisions and changes nothing but the ledger. `off` skips the round and the probe, and the cache GC returns to ADR-003's log-only behaviour. |
+| `mode` | `act` (`log` in the first release) | `act` wipes and removes. `log` computes and logs the same decisions and writes only records. `off` skips the round, the probe and the records, and the cache GC returns to ADR-003's log-only behaviour. |
 | `volume_grace_minutes` | `30` | The floor of 25 keeps it above the in-flight create deadline. |
 | `image_grace_hours` | `24` | Measured from retirement, not pull or build time. |
+| `unrecorded_image_grace_days` | `7` | Longer, because origin is weaker. |
 | `keep_previous_images` | `1` | Retired images kept per lineage for rollback. |
 | `probe_interval_minutes` | `15` | `0` disables the probe, and with it every pressure behaviour. |
 | `*_free_percent`, `*_free_cap_gib` | above | The smaller of the two is the threshold, so a large disk is not held to a large percentage. |
 | `*_free_inodes_percent` | `10`, `5` | Inodes run out first on hosts with many small files. |
-| `job_reserve_gib` | `2` | Space kept per running or starting allocation, since each writes a workspace and, in DinD modes, a data root. |
+| `job_reserve_gib` | `2` | Each new allocation writes a workspace and, in DinD modes, a data root. |
 | `hard_pressure_action` | `log` | Open question Q3. |
 | `evict_current_caches` | `never` | Open question Q2. |
 
-Not configurable, on purpose: the identity proofs, non-force image removal, the volume shell staying, the burst
-guard, the per-round caps, and ADR-006's slot scrub, which runs whatever `mode` is because it is a correctness
-step, not housekeeping. Slot retention stays under `[dind_cache]`. `[cache].stale_cache_eviction_days` stays
-log-only.
+Not configurable, on purpose: the identity proofs, the tombstone, the move-then-delete wipe, non-force image
+removal, the volume shell staying, the burst guard, the time budget and per-round caps, and ADR-006's slot scrub,
+which runs whatever `mode` is because it is a correctness step, not housekeeping. Slot retention stays under
+`[dind_cache]`. `[cache].stale_cache_eviction_days` stays log-only.
 
 ### Observability
 
-One INFO line per round, `host GC round`, with aggregate fields only (names at DEBUG):
+One INFO line per `ListInstances` round, `host GC round`, with aggregate fields only (names at DEBUG):
 
-- `mode`, `duration_ms`, `guard` (`held`, `busy`, `not_needed`), `active_controllers`, `protection`
-  (`complete` or the reason it is not);
-- `pressure` (`none`, `soft`, `hard`, `unknown`), `probe` (`fresh`, `cached`, `failed:<reason>`), and per
-  filesystem `free_bytes`, `total_bytes`, `free_inodes`, `total_inodes`;
+- `mode`, `duration_ms`, `delete_ms`, `guard` (`held`, `busy`, `not_needed`), `active_controllers`,
+  `provider_entries`, `protection` (`ok`, `stale`, `incomplete`, `unpublished`), `reads` (`ok` or the failed read);
+- `pressure` (`none`, `soft`, `hard`, `unknown`), `probe` (`fresh`, `cached`, `failed:<reason>`), per filesystem
+  `fsid`, `free_bytes`, `total_bytes`, `free_inodes`, `total_inodes`, `used_by` (`volumes`, `layers`, `both`), and
+  `build_cache_bytes`;
 - volumes: `superseded`, `in_grace`, `wiped`, `wipe_skipped` with a reason count (`referenced`,
-  `revalidation_failed`, `claimed`, `cap`), `shells`, `cruft`;
-- images: `recorded`, `retired`, `kept`, `removed`, `remove_refused`, `unrecorded`;
+  `revalidation_failed`, `tombstoned`, `budget`, `cap`), `shells`, `cruft`, `inactive_controller`;
+- images: `recorded`, `evidenced`, `repository_only`, `retired`, `kept`, `removed`, `remove_refused`, `untouched`;
 - slots: the slot GC's `probed` and `wiped` when it ran in this round;
-- `ledger_entries`, `ledger_full`.
+- `records`, `tombstones`.
 
-The line is WARN under soft pressure and ERROR under hard pressure. When shells or unprovable volumes exist, the
-line carries the operator command for them, as ADR-003's log does. A probe failure is logged once per level
-change, not every round.
+The line is WARN under soft pressure and ERROR under hard pressure, and names the build cache when it holds more
+than a quarter of the used space. When shells, unprovable volumes, volumes of inactive controllers or record
+volumes exist, the line carries the operator command for them, as ADR-003's log does. A probe failure is logged
+once per level change, not every round.
 
 ### Security
 
-- The round deletes only what the identity proofs above tie to this controller and to a config value that no
-  active controller still selects. Cross-repository isolation is unaffected: wiping never mounts a volume into a
-  job, and a job never mounts a volume that is being wiped.
+- The round deletes only what the proofs above tie to this controller and to a config value that no live
+  provider entry still selects. Cross-repository isolation is unaffected: wiping never mounts a volume into a job,
+  and a job never mounts a volume while its tombstone exists.
 - No input from a pool or a workflow reaches the round. `[host_gc]` is operator config only; `extra_specs` has no
   key for it.
 - Helpers run with no network, a fixed command, and only the target volume mounted. They are `role=cache-helper`
   and reaped like the others.
-- Removal is never forced, so the daemon's own reference checks are the last line for images, and the volume is
-  never removed, so the name race of fact 1 does not arise.
-- The ledger is readable and writable by anyone with the host's Docker socket. Forging it can only shorten a
-  grace or invent an image history entry; every deletion still requires the live checks (ownership, supersession
-  against current configs, no references, non-force). Whoever holds the socket can delete anything anyway.
-- `hard_pressure_action = "refuse"` would make free space an input to admission. It fails open on unknown
-  readings, so a broken probe cannot stop CI.
+- Removal is never forced, so the daemon's own reference checks are the last line for images, and no cache volume
+  is ever removed, so the name race of facts 1 and 2 does not arise.
+- Records, protection containers and tombstones are readable and writable by anyone with the host's Docker
+  socket. Forging them can only shorten a grace or claim an origin; every deletion still requires the live checks
+  (ownership, supersession against fresh protection, no references, non-force). Whoever holds the socket can
+  delete anything anyway.
+- `hard_pressure_action = "refuse"` makes free space an input to admission. It fails open on unknown readings,
+  so a broken probe cannot stop CI.
 
 ## Consequences
 
 - Superseded cache volumes become empty shells of a few kilobytes each instead of full volumes. Shells
   accumulate with salt and image changes, and are listed in the round's log with the command to remove them.
-- Old runner and DinD images go away a day after an upgrade, except the kept ones per lineage. Images on the
-  host before the upgrade that adds this feature are not recorded, so they stay until an operator removes them;
-  the round counts them.
-- A host with a controller that runs an older provider gets image removal but no volume wipes until that
-  controller is upgraded.
-- One probe helper every 15 minutes per controller, and wipe helpers when something is due.
-- One more provider-owned resource per controller (the probe volume), and more labels on the cache-GC stamp.
+- Old runner and DinD images go away a day after an upgrade, except the kept ones per lineage. Images that were
+  on the host before this feature are reached through the evidence or repository rule after a week.
+- A removed provider entry, or a controller on an older provider version, keeps volume wipes off (log-only) until
+  its records age out or it is upgraded. Image removal is unaffected unless it sets `allow_unpinned_*`.
+- New provider-owned resources: per controller, one round stamp, one probe result container and one probe volume;
+  per provider entry, one protection container; per wipe, one tombstone for 45 minutes; and record volumes that
+  grow with config changes.
+- One probe helper every 15 minutes per controller, more under pressure, and wipe helpers when something is due.
+- A volume wipe can make a create that raced it fail once and be retried by GARM.
 - ADR-003's sentence "cache volumes are never deleted automatically" stays true: their contents are emptied.
-- The build cache is not managed by the provider. On hosts that build images, its limits are the daemon's
-  `builder.gc` settings.
+- The build cache stays the daemon's to delete. On hosts that build images, its limits are the daemon's
+  `builder.gc` settings, which the provider recommends and reports on.
 
 ## Rollout
 
-1. **Log only.** Ship the ledger, the protection sets, the probe and the round's log line with `mode = "log"` as
-   the default. Check on real hosts, over at least one runner image upgrade and one flavor change, that no current
-   identity is ever counted as superseded and that the probe reads the filesystems an operator expects.
+1. **Log only.** Ship the protection records, the record volumes, the probe, the build-cache reporting and the
+   round's log line with `mode = "log"` as the default. On real hosts, over at least one runner image upgrade and
+   one flavor change:
+   - check that no current identity is ever counted as superseded, and that the probe reads the filesystems an
+     operator expects;
+   - measure the round's duration and its delete budget's headroom, on a slow disk as well as a fast one;
+   - test ledger loss: drop every record volume and protection container mid-run and confirm that graces restart
+     and nothing would be deleted early;
+   - test two provider entries under one controller, with the same config file and with different files, and
+     confirm the merge, the staleness fallback and the 24-hour expiry of a removed entry.
 2. **Act behind the switch.** Add volume wipes and image removals for `mode = "act"`, with unit tests for every
-   proof and every race above, and live tests on a development daemon: a superseded externals volume is emptied
-   and re-seeded on next use; a flavor's externals volume is never touched; a retired image is removed after the
-   grace while the previous one stays; an image an operator tagged stays.
+   proof and race above, and live tests on a development daemon: a superseded externals volume is emptied and
+   seeded again by the next create; a create racing a wipe fails at revalidation and succeeds on retry; a wipe
+   killed by its timeout leaves only `.garm-trash`; a flavor's externals volume is never touched; a retired image
+   is removed after the grace while the previous one stays; an image an operator tagged stays; nothing is removed
+   while `allow_unpinned_*` is set.
 3. **Default on.** Flip the default to `act` in a minor release, with matching updates to ADR-003, ADR-004,
    ADR-005, ADR-006 and `docs/config-reference.md`.
-4. **Decide Q2 and Q3** with the pressure data the round has logged, and change their defaults if the decision
-   says so.
+4. **Decide Q2 and Q3** with the pressure data the round has logged, under the conditions below.
 
 Rollback is `mode = "log"` or `"off"`. Nothing the round does needs undoing: emptied volumes refill on use, and
 removed images are pulled again.
@@ -411,45 +512,58 @@ current cache that a repository stopped using keeps its space forever, and `stal
 it, by creation time, so it also flags caches in daily use.
 
 - (a) Never. Simplest; disk use is bounded by the number of repositories, not by time.
-- (b) Wipe current caches unused for N days. Needs a real last-use time. The round can record one in the ledger:
-  a cache volume mounted by any runner container, running or exited, is "seen" at that round, and exited runners
-  stay until teardown, so a job is seen unless it starts and is removed within one GC interval. Short, rare jobs
-  can still be missed, which costs a cold cache.
+- (b) Wipe current caches unused for N days. Needs a real last-use time. The round can record one: a cache volume
+  mounted by any runner container, running or exited, is "seen" at that round, and exited runners stay until
+  teardown, so a job is seen unless it starts and is removed within one round interval. Short, rare jobs can
+  still be missed, which costs a cold cache.
 - (c) Wipe the least recently seen current caches only under hard pressure, oldest first, until the level clears.
 
-Recommendation: (c), with the last-seen time also replacing creation time in the existing age log. A cold cache
-costs one slow job; a full disk costs every job. Time alone is a poor signal for a cache that is cheap to keep
-when there is room. Until decided, the default is `never`.
+The default stays `never` until the tombstone wipe protocol and the record volumes are implemented and proven in
+the rollout, because evicting a current cache races allocations that really use it, which superseded volumes do
+not. After that, the recommendation is (c), with the last-seen time also replacing creation time in the existing
+age log. A cold cache costs one slow job; a full disk costs every job. Time alone is a poor signal for a cache
+that is cheap to keep when there is room.
 
 **Q3: What does hard pressure do to new runners?** Reclamation runs either way.
 
 - `log`: an ERROR line each round; creates continue. Running jobs may fail when the disk fills.
-- `refuse`: `CreateInstance` fails with a clear error while the level is `hard` and the reading is known, after
-  the round has tried to reclaim. GARM retries, and jobs wait in the queue until space returns. Fails open on
-  unknown readings.
+- `refuse`: `CreateInstance` fails with a clear error while the last probe says `hard` with a known reading, after
+  a round has tried to reclaim. The error names the build cache when it is a large part of the cause. GARM
+  retries, and jobs wait in the queue until space returns. Fails open on unknown readings.
 
-Recommendation: `refuse` as the default once phase 3 ships, `log` before. It is what the kubelet (disk pressure
-blocks new pods) and Buildkite (the pre-job check fails the job) do, and a full disk breaks running jobs and can
-corrupt the daemon's state, which costs more than a queued job. The risk is a misread threshold stopping CI on a
-healthy host, which the log-only phase is there to rule out.
+The default stays `log` until the probe (filesystem choice, quota detection, the reserve) and the build-cache
+reporting are implemented and have shown, in the log-only phase, that their readings are right. After that, the
+recommendation is `refuse`. It is what the kubelet (disk pressure blocks new pods) and Buildkite (the pre-job
+check fails the job) do, and a full disk breaks running jobs and can corrupt the daemon's state, which costs more
+than a queued job. The risk is a misread threshold stopping CI on a healthy host, which those conditions are
+there to rule out.
 
 ## Alternatives considered
 
-- **A ledger volume with files**, read and written by a helper. It survives `container prune`, but costs a helper
-  start every round to read state that labels give in one inspect call. Rejected.
+- **The ledger as labels on the cache-GC stamp.** The stamp is replaced by remove-then-create, so there is a
+  moment without it; labels have no documented size limit to plan against; and a `docker container prune` loses
+  it. Replaced by record volumes, which are create-once and survive a container prune.
+- **A ledger volume with files**, read and written by a helper. It costs a helper start every round to read
+  state that a label-filtered volume list returns in one call. Rejected.
 - **Retirement records as one never-started container per volume or image.** Each would pin the image it was
   created from, and a record outliving its image would block that image's removal. Rejected.
+- **Acting from `CreateInstance` as well.** It would put helper starts and deletes on the path of a job. Rejected.
+- **Protection keyed on `controller-id` alone.** Two provider entries of one controller would overwrite each
+  other's sets. Rejected.
 - **`statfs` in the provider process on the daemon's `DockerRootDir`.** Wrong when the provider is in a
   container, on another machine or outside the daemon's VM, and blind to a separate containerd root. Rejected.
-- **`/system/df` for usage.** It sizes every volume (fact 8). Kept for one-off diagnostics only.
-- **Pruning the build cache under pressure.** Unscoped: the records carry no ownership. Rejected; see Decision.
-- **Removing empty volume shells.** Still a remove by name. Rejected; an operator prune does it in one command.
+- **Full `/system/df` for usage.** It sizes every volume (fact 8). Only `type=build-cache` is used.
+- **Pruning the build cache under pressure.** The provider cannot prove ownership of a build cache record.
+  Rejected; see "Who owns what".
+- **Removing empty volume shells or record volumes.** Still a remove by name, or option (f). Rejected; an
+  operator prune does it in one command.
 
 ## References
 
 - ADR-001 (DinD topology), ADR-002 (runner images, flavors), ADR-003 (cache identity, post-pin revalidation,
   log-only GC, stamps), ADR-004 (ownership labels, claim networks, in-flight deadline), ADR-005 (config tiers),
-  ADR-006 (slots, burst guard, slot GC).
+  ADR-006 (slots, burst guard, slot GC). [`live-gate.md`](../live-gate.md) (two provider entries under one
+  controller).
 - Docker: [Prune unused Docker objects](https://docs.docker.com/engine/manage-resources/pruning/),
   [`docker image prune`](https://docs.docker.com/reference/cli/docker/image/prune/),
   [`docker volume prune`](https://docs.docker.com/reference/cli/docker/volume/prune/),
@@ -457,10 +571,15 @@ healthy host, which the log-only phase is there to rule out.
   [dockerd](https://docs.docker.com/reference/cli/dockerd/),
   [containerd image store](https://docs.docker.com/engine/storage/containerd/),
   [Engine API](https://docs.docker.com/reference/api/engine/).
-- Moby: [`daemon/volume/service/service.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/volume/service/service.go),
+- Moby, tag `docker-v29.9.2`:
+  [`daemon/volume/service/store.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/volume/service/store.go),
+  [`daemon/volume/service/service.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/volume/service/service.go),
   [`daemon/images/image_delete.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/images/image_delete.go),
-  [`daemon/config/builder.go`](https://github.com/moby/moby/blob/master/daemon/config/builder.go),
-  [`daemon/internal/builder-next/worker/gc.go`](https://github.com/moby/moby/blob/master/daemon/internal/builder-next/worker/gc.go).
+  [`daemon/config/builder.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/config/builder.go),
+  [`daemon/internal/builder-next/worker/gc.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/internal/builder-next/worker/gc.go),
+  [`daemon/internal/builder-next/controller.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/internal/builder-next/controller.go),
+  [`daemon/server/router/system/system_routes.go`](https://github.com/moby/moby/blob/docker-v29.9.2/daemon/server/router/system/system_routes.go);
+  [`docker/go-units` `size.go`](https://github.com/docker/go-units/blob/master/size.go).
 - containerd: [garbage collection and leases](https://github.com/containerd/containerd/blob/main/docs/garbage-collection.md).
 - Linux: [`fs/overlayfs/super.c`, `ovl_statfs`](https://github.com/torvalds/linux/blob/v6.12/fs/overlayfs/super.c).
 - Buildkite Elastic CI Stack:
@@ -475,8 +594,9 @@ healthy host, which the log-only phase is there to rule out.
   [kubelet config defaults](https://github.com/kubernetes/kubernetes/blob/master/pkg/kubelet/apis/config/v1beta1/defaults.go),
   [eviction defaults](https://github.com/kubernetes/kubernetes/blob/master/pkg/kubelet/eviction/defaults_linux.go).
 
-Not verified: the cost of `/system/df` on a real host (fact 8 is from the source, not a measurement); whether the
-Engine API limits the size of container labels (none is documented, which is why the ledger is capped); the
-current default of the Buildkite stack's free-space parameter in its CloudFormation template (the script default
-is cited); and the Moby default-branch files cited for builder GC, which may differ in the Engine 29 release a
-host runs.
+Not verified: the cost of `/system/df?type=build-cache` on a busy builder; how `docker info` reports a default
+per-container `size` storage option for each driver, which the quota check relies on (to be confirmed in phase
+1); that a container create on a full disk fails with a no-space error rather than another error; the current
+default of the Buildkite stack's free-space parameter in its CloudFormation template (the script default is
+cited); and how long GARM waits for a `ListInstances` call before treating it as failed, which the delete budget
+assumes is longer than about 10 minutes, as the existing diagnostic prune already does.

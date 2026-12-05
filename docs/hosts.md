@@ -28,6 +28,47 @@ resource limits.
   [package store installs](package-store-installs.md).
 - **Limited storage:** cache volumes are never deleted automatically, so plan to
   reclaim them. See [How it works](how-it-works.md#caches).
+  [ADR-007](adr/ADR-007-host-cleanup.md) proposes automatic reclamation.
+
+## Disk space and the build cache
+
+The provider never runs builds on the host daemon: jobs have no host socket, and
+DinD builds live in the sidecar's own data root. Host build cache comes from
+builds an operator runs on the host, and the daemon deletes it with its own
+builder GC, which is on by default. When none of the limits below is set, the
+daemon infers them from the disk: the cache may grow to 80% of it, and is
+trimmed earlier only when less than 20% of the disk is free. On a CI host that
+leaves too little room for job workspaces, DinD data roots and caches.
+
+Set all three limits in `/etc/docker/daemon.json`, then restart the daemon.
+Setting any one of them turns the inferred values off for all three. The values
+are byte sizes with binary units (`20GB` means 20 GiB); percentages are not
+accepted. A starting point for a host with a 200 GB data disk:
+
+```json
+{
+  "builder": {
+    "gc": {
+      "enabled": true,
+      "defaultReservedSpace": "5GB",
+      "defaultMaxUsedSpace": "20GB",
+      "defaultMinFreeSpace": "30GB"
+    }
+  }
+}
+```
+
+- `defaultMaxUsedSpace`: about 10% of the disk, or the size of the builds you
+  want to stay warm, whichever is larger.
+- `defaultMinFreeSpace`: above the free space you want for jobs, so the daemon
+  trims its build cache before jobs run short. Keep it above any disk-pressure
+  threshold you alert on.
+- `defaultReservedSpace`: the cache the daemon keeps even when the other limits
+  are exceeded. A few GB is enough.
+
+Check the build cache's size with `docker system df` and trim it by hand with
+`docker builder prune`. See Docker's
+[build garbage collection](https://docs.docker.com/build/cache/garbage-collection/).
 
 ## Sysbox
 
