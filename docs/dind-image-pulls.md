@@ -117,9 +117,10 @@ operator's `[dind_cache]` ceiling and `{"dind_cache": true}` in a pool's `extra_
 `privileged-sidecar` pools of a repository-scoped entity. Such a pool's sidecar leases a persistent slot as its
 `/var/lib/docker`. Before each job a network-less helper scrubs the slot: it removes the previous job's
 containers, volumes, networks, plugins and swarm state, removes every tag, and keeps pulled images (and, with
-`retain = "all"`, the build cache). With the default `untrusted = "wipe"`, a slot whose last job did not attest
-a trusted ref (an event in `trusted_events` on the default branch, by an actor not in `untrusted_actors`) is
-wiped instead. A job that finds no usable slot falls back to a per-job `dind-state` volume.
+`retain = "all"`, the build cache). With the default `untrusted = "wipe"`, a slot is wiped instead unless a
+host-side record proves that its last job attested a trusted ref (an event in `trusted_events` on the default
+branch, by an actor not in `untrusted_actors`); a missing record, for example after `docker container prune`,
+means a wipe. A job that finds no usable slot falls back to a per-job `dind-state` volume.
 
 Because every tag is removed, a job finds a kept image only through a pull: `docker pull`, `docker compose
 pull` and `docker run --pull always` resolve the tag through the registry (or the mirror) with one manifest

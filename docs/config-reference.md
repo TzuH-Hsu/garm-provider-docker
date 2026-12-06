@@ -521,11 +521,19 @@ default branch, and protected branches keep a cache of their own.
   when its event is in `trusted_events`, neither its actor nor its triggering
   actor is in `untrusted_actors`, and its ref is the repository's default
   branch (the merge queue's base for `merge_group`).
-- At teardown the provider reads both files. The slot's mark is cleared only
-  when the request is gone and the attestation says trusted with a valid
-  signature. A request still present (the hook never ran), a missing,
-  malformed or forged attestation, or a runner already gone leaves the mark,
-  and the next lease wipes the slot.
+- At teardown the provider reads both files. Only when the request is gone
+  and the attestation says trusted with a valid signature does it replace the
+  slot's mark with a trusted record, a never-started `garm-dind-trusted-*`
+  container. A request still present (the hook never ran), a missing,
+  malformed or forged attestation, or a runner already gone leaves no record.
+- At the next lease, the slot keeps its state only when it has a trusted
+  record and no mark; the lease removes the record, so every job must earn it
+  again. Anything else (no record, a mark, a container the provider does not
+  own under either name, a mark that cannot be looked up) wipes the slot
+  first, and a record that cannot be looked up or removed makes the job use a
+  per-job data root instead of the slot. Removing the
+  mark or the record by hand, for example with `docker container prune`, only
+  causes a wipe. A fresh or emptied slot has nothing to wipe.
 
 The hook needs `openssl` or `python3` in the runner image, and `jq` or
 `python3` to read the event payload; the shipped images have them. An image
@@ -539,7 +547,11 @@ What you see:
 - Every DinD create logs one `CreateInstance: DinD data root` line with
   `dind_state=slot` or `dind_state=ephemeral`, the fallback reason, the slot,
   the scrub duration, image and build-cache usage before and after, the actions
-  taken and the free space.
+  taken and the free space. With the trust check on, the actions include
+  `trusted_record_consumed` (the last job attested) or `no_trusted_record`
+  (it did not, so a slot holding data shows `wipe:untrusted`). A record that
+  cannot be looked up or removed falls back with
+  `fallback_reason=trust_record_not_cleared`.
 - The sidecar carries the labels `garm.docker/dind-state` (`slot` or
   `ephemeral`) and, on a slot, `garm.docker/dind-slot` (the slot volume).
 - At teardown, one `teardown: DinD slot trust` line per slot with
@@ -554,7 +566,8 @@ What you see:
 install a release without this feature: an older release rejects the unknown
 `extra_specs` key, and every create of such a pool would fail. The slot volumes
 (`garm-dind-slot-*`) stay behind; remove them with `docker volume rm` once no
-sidecar uses them.
+sidecar uses them, and the trust check's `garm-dind-untrusted-*` and
+`garm-dind-trusted-*` containers with `docker rm`.
 
 ### `[logging]` (persistent log file)
 
