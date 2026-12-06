@@ -55,6 +55,10 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	if err := validatePlatform(bootstrap); err != nil {
 		return params.ProviderInstance{}, err
 	}
+	// A read-only version query, before anything that changes the daemon's state.
+	if err := p.checkHostArch(ctx, bootstrap); err != nil {
+		return params.ProviderInstance{}, err
+	}
 
 	// extra_specs comes from stdin, never GARM_POOL_EXTRASPECS (docs/garm-contract.md).
 	// Resolving it first means a payload beyond the operator's limits fails before any
@@ -396,8 +400,8 @@ func newCreateNonce() (string, error) {
 }
 
 // supportedOSArches are the architectures the project ships binaries and images for.
-// The provider has no architecture-specific logic: OSArch only labels the container,
-// and the daemon resolves a multi-arch image to the host's platform.
+// The provider passes no platform to a pull or a create, so the daemon resolves a
+// multi-arch image to the host's platform; checkHostArch makes OSArch match it.
 var supportedOSArches = []params.OSArch{params.Amd64, params.Arm64}
 
 // validatePlatform rejects a bootstrap payload outside the supported platforms.
@@ -409,6 +413,41 @@ func validatePlatform(b params.BootstrapInstance) error {
 		return fmt.Errorf("unsupported architecture %q for instance %q: only %v are supported", b.OSArch, b.Name, supportedOSArches)
 	}
 	return nil
+}
+
+// checkHostArch rejects a pool whose arch differs from the Docker host's. Created
+// anyway, it would run a host-arch runner labeled with the pool's arch, so jobs that
+// target one arch would silently run on the other. Cross-arch emulation is not
+// supported. An unknown host arch fails closed.
+func (p *Provider) checkHostArch(ctx context.Context, b params.BootstrapInstance) error {
+	hostArch, err := p.dockerHostArch(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot verify the architecture of instance %q: %w", b.Name, err)
+	}
+	if b.OSArch != hostArch {
+		return fmt.Errorf("instance %q: pool arch %q does not match the Docker host arch %q", b.Name, b.OSArch, hostArch)
+	}
+	return nil
+}
+
+// dockerHostArch returns the daemon's arch in GOARCH naming, queried once per Provider.
+// A failed query or an empty answer is an error and is not cached.
+func (p *Provider) dockerHostArch(ctx context.Context) (params.OSArch, error) {
+	p.hostArchMu.Lock()
+	defer p.hostArchMu.Unlock()
+
+	if p.hostArch != "" {
+		return p.hostArch, nil
+	}
+	v, err := p.cli.ServerVersion(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to query the Docker host version: %w", err)
+	}
+	if v.Arch == "" {
+		return "", errors.New("the Docker host did not report its architecture")
+	}
+	p.hostArch = params.OSArch(v.Arch)
+	return p.hostArch, nil
 }
 
 // buildRunnerEnv computes the runner's environment (ADR-002, Environment). An empty
