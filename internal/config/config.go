@@ -75,6 +75,7 @@ type Config struct {
 	StatusReport StatusReport     `toml:"status_report"`
 	Logging      Logging          `toml:"logging"`
 	HostGC       HostGC           `toml:"host_gc"`
+	DepCache     DepCache         `toml:"dep_cache"`
 }
 
 // Load reads the TOML config file at path, applies defaults and validates the
@@ -93,6 +94,7 @@ func Load(path string) (Config, error) {
 		Cache:     defaultCache(),
 		DindCache: defaultDindCache(),
 		HostGC:    defaultHostGC(),
+		DepCache:  defaultDepCache(),
 	}
 
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
@@ -154,6 +156,9 @@ func (c Config) Validate() error {
 	}
 	if err := c.HostGC.validate(); err != nil {
 		return fmt.Errorf("[host_gc]: %w", err)
+	}
+	if err := c.validateDepCache(); err != nil {
+		return fmt.Errorf("[dep_cache]: %w", err)
 	}
 
 	return nil

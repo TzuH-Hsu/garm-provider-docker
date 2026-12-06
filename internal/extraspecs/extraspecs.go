@@ -72,6 +72,11 @@ type ExtraSpecs struct {
 	// accepted only under the [dind_cache] ceiling and with an effective dind_mode of
 	// privileged-sidecar. Retention stays operator-only.
 	DindCache bool `json:"dind_cache,omitempty"`
+
+	// DepCache names the tools whose dependency cache this pool enables (ADR-008). It
+	// is accepted only under the [dep_cache] ceiling and for tools in its
+	// allowed_tools; everything else about the cache stays operator-only.
+	DepCache []string `json:"dep_cache,omitempty"`
 }
 
 // envNameRE is the env-name charset, mirrored from the schema. Without it the key
@@ -231,6 +236,12 @@ type Resolved struct {
 	// allocation gets a slot also depends on the ceiling, the mode and the entity
 	// scope, decided at create time (ADR-006); CheckDindCache validates the first two.
 	DindCache bool
+
+	// DepCacheTools are the tools the pool enables for its dependency cache, sorted.
+	// Whether an allocation gets a volume also depends on the ceiling, the entity
+	// scope, the runner image and host GC, decided at create time (ADR-008);
+	// CheckDepCache validates the ceiling and the tools.
+	DepCacheTools []string
 }
 
 // Resolve checks s against cfg and returns the values to provision with. A memory
@@ -300,6 +311,7 @@ func (s ExtraSpecs) Resolve(cfg config.Config) (Resolved, error) {
 		ExtraRunnerLabels: s.RunnerLabels,
 		ExtraEnv:          s.ExtraEnv,
 		DindCache:         s.DindCache,
+		DepCacheTools:     slices.Sorted(slices.Values(s.DepCache)),
 	}, nil
 }
 
@@ -318,6 +330,29 @@ func CheckDindCache(cfg config.Config, r Resolved) error {
 	}
 	if r.DindMode != config.DindModePrivilegedSidecar {
 		return fmt.Errorf("extra_specs.dind_cache requires the effective dind_mode %q, got %q", config.DindModePrivilegedSidecar, r.DindMode)
+	}
+	return nil
+}
+
+// depCacheTrustNote is the requirement every dep_cache rejection repeats (ADR-008,
+// Security).
+const depCacheTrustNote = "a pool with dep_cache must not run fork pull requests, pull_request_target, issue_comment or any other trigger a non-collaborator controls, because every job of the repository on the pool can write what later jobs use"
+
+// CheckDepCache rejects extra_specs.dep_cache unless the operator ceiling is on and
+// every tool is in [dep_cache].allowed_tools. ValidatePoolInfo runs it. CreateInstance
+// does not: an allocation of such a pool falls back to no volume with a log line, so
+// turning the ceiling off is a safe rollback that never fails a create.
+func CheckDepCache(cfg config.Config, r Resolved) error {
+	if len(r.DepCacheTools) == 0 {
+		return nil
+	}
+	if !cfg.DepCache.Enabled {
+		return fmt.Errorf("extra_specs.dep_cache is set but the operator ceiling [dep_cache].enabled is false; enable it in the provider config or remove the key from the pool (%s)", depCacheTrustNote)
+	}
+	for _, tool := range r.DepCacheTools {
+		if !cfg.DepCache.ToolAllowed(tool) {
+			return fmt.Errorf("extra_specs.dep_cache names %q, which is not in the operator's [dep_cache].allowed_tools %v (%s)", tool, cfg.DepCache.AllowedTools, depCacheTrustNote)
+		}
 	}
 	return nil
 }

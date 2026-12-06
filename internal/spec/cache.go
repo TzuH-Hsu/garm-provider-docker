@@ -148,6 +148,9 @@ var cacheIdentityLabelKeys = []string{
 	LabelStorageDriver,
 	LabelDindMode,
 	LabelSlot,
+	LabelDepGeneration,
+	LabelDepRotate,
+	LabelDepEpoch,
 }
 
 // ValidateAdoptedCacheVolume returns an error unless an existing volume (labels got)
@@ -187,6 +190,9 @@ func requiredCacheIdentityKeys(kind CacheKind) []string {
 		return []string{LabelImageDigest}
 	case CacheKindDindState:
 		return []string{LabelRepo, LabelRepoURLDigest, LabelPoolKey, LabelStorageDriver, LabelDindMode, LabelSlot}
+	case CacheKindDeps:
+		// A new kind, so no volume predates the OS key: it is required too.
+		return []string{LabelRepo, LabelRepoURLDigest, LabelOSRelease, LabelDepGeneration, LabelDepRotate, LabelDepEpoch}
 	default:
 		return nil
 	}
