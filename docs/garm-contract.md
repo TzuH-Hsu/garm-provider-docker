@@ -36,7 +36,12 @@ The provider reads `name`, `os_type`, `arch`, `repo_url`, `metadata-url`, `callb
 `github-runner-group`. With JIT, GARM bakes the labels and group into the runner configuration. `image` and
 `flavor` are ignored: the image comes from provider config and the flavor from `extra_specs.flavor`.
 
-- `os_type` must be `linux` and `arch` `amd64` or `arm64`. Anything else is rejected before any Docker call.
+- `os_type` must be `linux` and `arch` `amd64` or `arm64`. Anything else is rejected before any Docker call,
+  including the newer values garm-provider-common v0.1.10 and later define (`darwin`, `arm`, `i386`, `ppc64le`,
+  `s390x`, `riscv64`).
+- `arch` must also equal the Docker host's architecture, the `Arch` the daemon reports in its version. The daemon
+  runs every image for its own architecture and the provider does not emulate another, so a mismatch is rejected
+  before anything changes on the host, and so is a daemon whose architecture cannot be read.
 - `repo_url` is the repository, organization or enterprise URL. It keys the caches and, without JIT, builds the
   registration URL. Only GitHub URL shapes are understood.
 - `pool_id` is a pool UUID for pools and `<scale set name>-<entity id>` for scale sets. It labels the allocation.
