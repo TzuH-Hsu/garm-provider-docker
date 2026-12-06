@@ -344,7 +344,8 @@ func (p *Provider) revalidateReferencedCaches(ctx context.Context, plan cachePla
 func (p *Provider) bestEffortRemoveContainer(ctx context.Context, id string) {
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	// RemoveVolumes matches the teardown: anonymous volumes go, named caches stay.
+	if err := p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		slog.WarnContext(rmCtx, "cache-revalidation rollback: failed to remove runner container (continuing)",
 			"resource", "container", "container_id", id, "error", err)
 	}

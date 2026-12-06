@@ -98,7 +98,8 @@ func (p *Provider) createAndStartRunner(ctx context.Context, cfg *container.Conf
 		return id, err
 	}
 	if id != "" {
-		if rerr := p.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true}); rerr != nil && !cerrdefs.IsNotFound(rerr) {
+		// RemoveVolumes matches the teardown: anonymous volumes go, named caches stay.
+		if rerr := p.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); rerr != nil && !cerrdefs.IsNotFound(rerr) {
 			return id, errors.Join(err, fmt.Errorf("failed to remove runner container %s before retrying without the IPv6 sysctl: %w", id, rerr))
 		}
 	}
