@@ -178,7 +178,7 @@ The script:
    | User-defined networks | `docker network prune -f` | leftover topology |
    | Plugins | `docker plugin rm -f` on all | they live in the data root and return with the daemon |
    | Build cache | `retain = "pulled"`: `docker builder prune -af`. `"all"`: kept, trimmed by the cap | may hold build arguments and copied files |
-   | Images without a registry digest | `"pulled"`: removed. `"all"`: kept | built, committed or loaded images may hold secrets and can shadow registry names |
+   | Images without a registry digest | `"pulled"`: removed. `"all"`: not removed by this step, but one that loses its last tag in the next step is deleted by Docker; its layers stay in the build cache | built, committed or loaded images may hold secrets and can shadow registry names |
    | Every tag | untagged | undoes `docker tag attacker/evil postgres:16` and a same-repository `docker tag postgres:16 postgres:17`; Docker records no tag-to-digest link, so a retag cannot be told from a pull |
    | Pulled images | **kept**, under a hold tag `<repo>:garm-slot-hold-<image ID>` per repository in `RepoDigests` | the point of the cache; the next job's pull resolves its tag through the registry and finds the image present |
 
@@ -233,7 +233,7 @@ slots_per_pool = 1         # 1-8; set to the pool's max runners
 max_size_gib = 20          # images + build cache per slot, checked at lease
 min_free_gib = 10          # wipe a slot when its filesystem has less free space
 max_idle_days = 14         # wipe a slot not leased for this long
-retain = "pulled"          # "pulled" | "all" (also keep local images and build cache)
+retain = "pulled"          # "pulled" | "all" (also keep the build cache)
 scrub_timeout_seconds = 300
 ```
 
@@ -249,8 +249,10 @@ For an opted-in pool, a job can see what earlier jobs of the same repository and
 
 - **Removed before every job:** containers (with their environment and logs), volumes, networks, plugins and
   swarm state, and with the default `retain = "pulled"` also locally built images and the build cache.
-- **Kept:** images pulled from a registry. With `retain = "all"` also locally built images and build cache, which
-  can contain whatever earlier builds put in layers. `retain = "all"` is for pools whose workflows are all trusted.
+- **Kept:** images pulled from a registry. With `retain = "all"` also the build cache and untagged local images,
+  which can contain whatever earlier builds put in layers. A tagged local image is deleted when the scrub removes
+  its last tag; a later build of it finds every layer in the build cache. `retain = "all"` is for pools whose
+  workflows are all trusted.
 - **Tag shadowing:** the scrub removes every tag, so neither a retag across repositories nor one within a
   repository (`postgres:16` as `postgres:17`) reaches the next job. A job therefore finds no cached image by its
   usual tag: `docker pull`, `docker compose pull` and `docker run --pull always` resolve the tag through the
@@ -393,7 +395,7 @@ Decided during implementation. Each one is covered by unit tests.
    ([`dind-image-pulls.md`](../dind-image-pulls.md#measuring-what-a-job-writes-the-teardown-log-line)). The
    proposal gated the feature on pulls alone being more than half of the bytes a DinD job writes. That threshold
    is replaced by an operator decision based on the measured share of builds plus pulls: on the maintainer's
-   host, image builds were a large share of DinD writes, and builds are what `retain = "all"` keeps. The
+   host, image builds were a large share of DinD writes, and the build cache is what `retain = "all"` keeps. The
    comparison stays in bytes and not durations, because a degraded disk distorts timings.
 1. Implement behind both opt-ins, `privileged-sidecar` only, with unit tests and live tests on a development
    daemon and not a production host.

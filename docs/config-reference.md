@@ -499,9 +499,11 @@ Who may use it:
   ```
 
   The labels are examples; use the labels of your two pools.
-- **Keep `retain = "pulled"`** unless the jobs need their own build output in
-  the next job. With `all`, a built image stays until the size cap or the idle
-  wipe removes it.
+- **Keep `retain = "pulled"`** unless the jobs rebuild the same images, so the
+  next job's build finds its layers in the build cache. With `all`, the build
+  cache stays until the size cap or the idle wipe removes it. A built image does
+  not stay under its name: the scrub removes its tags, Docker then deletes it,
+  and the next build of it reuses the cached layers.
 
 **Trusted refs (`untrusted = "wipe"`).** This is defense in depth, not a
 security boundary: it narrows which jobs can leave state for later jobs of the
