@@ -8,8 +8,9 @@ const (
 	// committed or loaded images and the build cache are removed before every job.
 	DindCacheRetainPulled = "pulled"
 
-	// DindCacheRetainAll also keeps locally built images and the build cache. It is
-	// for pools whose workflows are all trusted.
+	// DindCacheRetainAll also keeps the build cache and untagged local images. A
+	// tagged local image is deleted when the scrub removes its last tag; its layers
+	// stay in the build cache. It is for pools whose workflows are all trusted.
 	DindCacheRetainAll = "all"
 )
 
