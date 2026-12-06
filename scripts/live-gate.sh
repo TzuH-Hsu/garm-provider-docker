@@ -11,15 +11,18 @@
 # items (exec-tar-into-tmpfs credential delivery, actions/runner
 # symlink-compat) along the way.
 #
-# v0.2.0 is the recorded failing baseline against GARM v0.2.x; an end-to-end
-# pass is claimed only for
-# a published release that passes this gate (v0.2.5 does, on the Ubuntu 26.04
-# runner image with both variants; v0.2.4 passed the revision before the
-# registry mirror check; v0.2.3 passed the revision before the
-# shared-network-namespace and published-port checks; v0.2.2 passed the
-# revision before --runner-image was added; v0.2.1 passed an earlier revision
-# but fails the IPv6 checks added for v0.2.2; for an unpublished release use
-# --from-source). The script keeps dind_mode=none as its own default (the
+# v0.2.0 is the recorded failing baseline against GARM v0.2.x. An end-to-end
+# pass is claimed for a published release only once its release asset passes
+# this gate in release mode. The default release is the newest, v0.2.13: its
+# code passed as a local build at c409929, but its release asset has no
+# recorded run yet (docs/live-gate-runs.md). The last release asset recorded
+# is v0.2.5, on the Ubuntu 26.04 runner image with both variants. Older
+# releases passed older revisions of the gate: v0.2.4 the revision before the
+# registry mirror check, v0.2.3 the revision before the
+# shared-network-namespace and published-port checks, v0.2.2 the revision
+# before --runner-image was added, and v0.2.1 an earlier revision (it fails
+# the IPv6 checks added for v0.2.2). For an unpublished release use
+# --from-source. The script keeps dind_mode=none as its own default (the
 # smallest, most portable slice). DinD is a deliberate operator opt-in:
 # privileged-sidecar is the optional --dind variant, and sysbox-runc is not
 # covered (see docs/live-gate.md).
@@ -136,7 +139,7 @@
 #   --version vX.Y.Z
 #                   Release to validate in the default "release" mode
 #                   (equivalent to PROVIDER_VERSION=vX.Y.Z). Ignored with
-#                   --from-source. Default: v0.2.5
+#                   --from-source. Default: v0.2.13
 #   --pool          Dispatch via a webhook-driven pool instead of a scale set
 #                   (equivalent to GARM_TARGET=pool)
 #   --dind          Run the DinD variant (privileged-sidecar) instead of
@@ -168,7 +171,7 @@
 #                          ghcr.io/tzuh-hsu/garm-runner-<RUNNER_IMAGE_NAME>
 #                          tag whose digest gets resolved). Ignored in
 #                          "source" mode.
-#                          Default: v0.2.5
+#                          Default: v0.2.13
 #   LOCAL_PROVIDER_BIN, LOCAL_PROVIDER_SHA256
 #                          Optional, and only together: the absolute path of a
 #                          pre-built provider binary (executable, for this
@@ -337,7 +340,7 @@ EXPL_PROVIDER_NAME="${PROVIDER_NAME:-}"
 EXPL_POOL_TAGS="${POOL_TAGS:-}"
 
 PROVIDER_SOURCE="${PROVIDER_SOURCE:-release}"
-PROVIDER_VERSION="${PROVIDER_VERSION:-v0.2.5}"
+PROVIDER_VERSION="${PROVIDER_VERSION:-v0.2.13}"
 
 # The checkout identity (git describe) that source-mode preflight built the
 # binary and/or runner image from. It is a recorded value, not a mode the
@@ -3298,7 +3301,7 @@ Flags:
                        instead of downloading/pinning a published release
                        (equivalent to PROVIDER_SOURCE=source)
   --version vX.Y.Z    Release to validate in the default "release" mode
-                       (equivalent to PROVIDER_VERSION=vX.Y.Z). Default: v0.2.5
+                       (equivalent to PROVIDER_VERSION=vX.Y.Z). Default: v0.2.13
   --pool              Dispatch via a webhook-driven pool instead of the default
                        scale set (equivalent to GARM_TARGET=pool). Needs GitHub
                        to be able to reach GARM's webhook endpoint.
@@ -3343,7 +3346,7 @@ while [[ $# -gt 0 ]]; do
     -y|--yes) ASSUME_YES=1; shift ;;
     --from-source) PROVIDER_SOURCE="source"; EXPL_PROVIDER_SOURCE="source"; shift ;;
     --version)
-      [[ $# -ge 2 ]] || die "--version requires an argument, e.g. --version v0.2.5"
+      [[ $# -ge 2 ]] || die "--version requires an argument, e.g. --version v0.2.13"
       PROVIDER_VERSION="$2"
       EXPL_PROVIDER_VERSION="$2"
       shift 2
