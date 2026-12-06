@@ -8,7 +8,29 @@ end to end. See the README's
 
 Never let the daemon listen on TCP (`dockerd -H tcp://...`, or `hosts` in
 `daemon.json`). A TCP-exposed socket bypasses every containment this project
-offers.
+offers. The provider has no TLS client settings, so point `docker_host` at the
+local Unix socket ([config reference](config-reference.md#provider-config-toml)).
+
+**Socket access is root access.** The user GARM runs as must be able to open
+the Docker socket, usually through the `docker` group. Anyone who can use the
+socket can start a privileged container that mounts the host's root
+filesystem, so membership in that group is equivalent to root on the host
+(see Docker's [post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/)
+and [Docker security](https://docs.docker.com/engine/security/)).
+Give it only to GARM's service user, and treat that user, and anyone who can
+act as it, as a host administrator.
+
+**Engine versions.** The [recorded live gate runs](live-gate-runs.md) used
+Docker Engine 29.x (29.9.0 to 29.10.1) on amd64 hosts. Earlier Engine releases
+have not been tested. The provider's Docker client negotiates the API version
+with the daemon when it connects, so a daemon whose API is older than the
+client's is spoken to at the daemon's version.
+
+**cgroups.** The `teardown: DinD sidecar IO` log line
+([dind-image-pulls.md](dind-image-pulls.md#measuring-what-a-job-writes-the-teardown-log-line))
+reads the sidecar's cgroup v2 `io.stat`. On a host without cgroup v2, or where
+that file cannot be read, it falls back to a sample from Docker's stats
+endpoint and logs `written_source=stats` with an `io_stat_error`.
 
 ## Network capacity
 
