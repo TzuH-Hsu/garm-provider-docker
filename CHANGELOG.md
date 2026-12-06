@@ -33,9 +33,13 @@ Earlier versions are described on the
   ref (`[dind_cache].untrusted = "wipe"`, the default). The runner image's
   job-started hook attests, with an HMAC keyed by a per-job secret, whether the
   job's event is in `trusted_events`, its actor is not in `untrusted_actors`
-  (dependency bots by default) and its ref is the default branch. Any other
-  job, a job whose hook did not run, and a runner image without the hook leave
-  the slot to be wiped before the next job. This is defense in depth, not a
+  (dependency bots by default) and its ref is the default branch. The check
+  fails closed: a slot keeps its state only while a host-side trusted record
+  (a never-started `garm-dind-trusted-*` container) proves its last job
+  attested, and every lease consumes the record. Any other job, a job whose
+  hook did not run, a runner image without the hook, and a marker or record
+  removed by `docker container prune` leave the slot to be wiped before the
+  next job. This is defense in depth, not a
   security boundary: keep routing untrusted jobs to a pool without the cache.
   `untrusted = "keep"` turns it off.
 - DinD sidecars on a slot get a 30-second stop timeout, so the daemon can shut

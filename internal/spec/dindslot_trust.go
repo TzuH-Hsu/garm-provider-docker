@@ -46,6 +46,7 @@ const (
 	slotTrustKeyBytes         = 32
 	slotTrustDeliverRoot      = "/var/tmp"
 	dindSlotUntrustedPrefix   = "garm-dind-untrusted-"
+	dindSlotTrustedPrefix     = "garm-dind-trusted-"
 )
 
 // SlotTrustDeliverCmd extracts the request archive into the runner's writable layer,
@@ -66,6 +67,16 @@ var slotTrustReasonPattern = regexp.MustCompile(`^[a-z_]{1,32}$`)
 func DindSlotUntrustedName(slotVolume string) string {
 	sum := sha256.Sum256([]byte(slotVolume))
 	return dindSlotUntrustedPrefix + hex.EncodeToString(sum[:])[:dindLeaseHashLen]
+}
+
+// DindSlotTrustedName is the never-started container that records that the last job
+// on a slot attested a trusted ref. With the trust check on, a slot's state carries
+// forward only while this record is present and ours; the next lease consumes it. Like
+// the untrusted marker, it lives on the host, out of every job's reach. Removing it
+// only costs one wipe.
+func DindSlotTrustedName(slotVolume string) string {
+	sum := sha256.Sum256([]byte(slotVolume))
+	return dindSlotTrustedPrefix + hex.EncodeToString(sum[:])[:dindLeaseHashLen]
 }
 
 // NewSlotTrustKey returns a fresh random HMAC key, hex encoded.

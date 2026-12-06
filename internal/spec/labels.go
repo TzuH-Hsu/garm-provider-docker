@@ -110,6 +110,13 @@ const (
 	// teardown or sweep matches it, and the next lease of the slot wipes the slot and
 	// removes it.
 	RoleDindSlotUntrusted = "dind-slot-untrusted"
+
+	// RoleDindSlotTrusted records that the last job on a slot attested a trusted ref
+	// (DindSlotTrustedName). It is never started and carries no instance-name, so no
+	// teardown or sweep matches it. With the trust check on, a lease keeps the slot's
+	// state only when it finds this record, and removes it so the next job must earn
+	// it again; a missing record means a wipe.
+	RoleDindSlotTrusted = "dind-slot-trusted"
 )
 
 // Resource kind values for LabelResource. Networks and volumes only.

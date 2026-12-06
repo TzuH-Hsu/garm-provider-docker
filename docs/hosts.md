@@ -57,7 +57,10 @@ keys.
 - **Removal is manual:** the provider never removes a slot volume. List them
   with `docker volume ls --filter label=garm.docker/cache-kind=dind-state` and
   remove unused ones with `docker volume rm`; a slot leased by a running job is
-  in use and cannot be removed.
+  in use and cannot be removed. The trust check's never-started
+  `garm-dind-untrusted-*` and `garm-dind-trusted-*` containers are not
+  removed with a slot; removing them at any time only makes the next lease of
+  their slot wipe it.
 
 ## Sysbox
 

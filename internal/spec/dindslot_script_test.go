@@ -515,6 +515,44 @@ func TestDindSlotScriptUntrustedSlotIsWipedUnderTheGuard(t *testing.T) {
 	}
 }
 
+// TestDindSlotScriptUntrustedEmptySlotNeedsNoWipe: a fresh or GC-wiped slot has no
+// trusted record, but nothing to carry forward either, so it needs no burst guard.
+// Any entry, even only the slot's own bookkeeping, still needs the wipe.
+func TestDindSlotScriptUntrustedEmptySlotNeedsNoWipe(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		files    []string
+		wantCode int
+		wantAct  string
+	}{
+		{name: "empty data root", wantCode: DindSlotExitOK},
+		{name: "bookkeeping only", files: []string{dindSlotMarkerFile}, wantCode: DindSlotExitDeleteDeferred, wantAct: "wipe_deferred:untrusted"},
+		{name: "hidden entry", files: []string{".x"}, wantCode: DindSlotExitDeleteDeferred, wantAct: "wipe_deferred:untrusted"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root, run, bin, state := scriptEnv(t)
+			for _, f := range tt.files {
+				writeFile(t, filepath.Join(root, f), "engine=27.3 driver=overlay2\n", 0o644)
+			}
+			s := scrubSpec("pulled", false)
+			s.Untrusted = true
+			r := runScript(t, s, root, run, bin, state)
+			if r.code != tt.wantCode {
+				t.Fatalf("exit = %d, want %d; actions %q\n%s", r.code, tt.wantCode, r.summary.Actions, r.out)
+			}
+			if tt.wantAct != "" && !strings.Contains(r.summary.Actions, tt.wantAct) {
+				t.Errorf("actions = %q, want %s", r.summary.Actions, tt.wantAct)
+			}
+			if tt.wantAct == "" && strings.Contains(r.summary.Actions, "wipe") {
+				t.Errorf("actions = %q, want no wipe of an empty data root", r.summary.Actions)
+			}
+		})
+	}
+}
+
 func TestDindSlotScriptTrustedSlotIsKept(t *testing.T) {
 	t.Parallel()
 	root, run, bin, state := scriptEnv(t)

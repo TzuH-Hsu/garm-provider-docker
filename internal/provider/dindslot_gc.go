@@ -205,8 +205,8 @@ func (p *Provider) gcWipeSlot(ctx context.Context, s topology.DindSlotRef, claim
 	}
 	ok := err == nil && res.code == spec.DindSlotExitOK
 	if ok {
-		// Still under the claim: an empty slot has nothing left to distrust.
-		p.clearSlotMarker(ctx, s.Name)
+		// Still under the claim: an empty slot has nothing left to distrust or trust.
+		p.clearSlotTrust(ctx, s.Name)
 	}
 	p.releaseLease(ctx, claimID, s.Name)
 	if !ok {

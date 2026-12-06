@@ -87,7 +87,11 @@ the diagnostic-log volume to `diagnostic_log_retention_days`, at most once every
 6 hours per controller. That interval is recorded in a never-started
 `garm-diagprune-stamp-*` container, and `ListInstances` throttles its orphan sweep
 (3 minutes) and cache collection (5 minutes) with `garm-sweep-stamp-*` and
-`garm-cachegc-stamp-*` containers. These are safe to remove. See
+`garm-cachegc-stamp-*` containers. These are safe to remove. The DinD image
+cache's trust check keeps two more never-started containers per slot,
+`garm-dind-untrusted-*` and `garm-dind-trusted-*`; removing them, for example
+with `docker container prune`, is safe too and only makes the next lease of
+their slot wipe it. See
 [ADR-003](adr/ADR-003-cache-keying-and-lifecycle.md) and
 [package store installs](package-store-installs.md).
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 
 	cerrdefs "github.com/containerd/errdefs"
 
@@ -17,21 +18,44 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
-// Trusted refs for the DinD image cache (ADR-006, Amendments). Every job on a slot
-// starts with a host-side "untrusted" marker for the slot, created before the job
-// can run. Only a valid trusted attestation, read from the runner at DeleteInstance,
-// removes it; anything else (no hook, a custom image, an unreadable file, a sweep or
-// a rollback that never reads it) leaves it, and the next lease wipes the slot. The
-// marker is outside every job's reach, unlike a flag inside the slot, which a
-// privileged sidecar's job can write.
+// Trusted refs for the DinD image cache (ADR-006, Amendments). With the trust check
+// on, a slot's state carries forward only when a host-side trusted record proves that
+// the last job on the slot attested a trusted ref; anything missing, unreadable,
+// foreign or failed means a wipe. Two never-started containers, both outside every
+// job's reach (unlike a flag inside the slot, which a privileged sidecar's job can
+// write), carry this:
+//
+//   - The untrusted marker is created at every lease, before the job can run, and
+//     holds the job's HMAC key. A marker found at lease wipes the slot.
+//   - The trusted record is created at DeleteInstance, after the marker was removed,
+//     and only for a valid trusted attestation checked with the marker's key. Every
+//     lease removes it, so each job must earn it again; a lease that finds none wipes
+//     the slot.
+//
+// Removing either container out of band (docker container prune, docker system
+// prune) only costs a wipe: a pruned marker leaves no key to check the attestation
+// with, so no record is created, and a pruned record is simply absent.
 //
 // The attestation is signed with a per-job HMAC key the marker holds, over the
 // instance, its create nonce and the verdict, and a request the hook did not delete
 // voids it. Job code that runs before the hook, on an image without it, or with the
 // sidecar's privileges can still read the key and sign; this is defense in depth.
 
-// slotReasonTrustMarker is the fallback reason when the marker cannot be created.
-const slotReasonTrustMarker = "trust_marker_failed"
+// Fallback reasons of the trust check.
+const (
+	// slotReasonTrustMarker: the untrusted marker could not be created.
+	slotReasonTrustMarker = "trust_marker_failed"
+	// slotReasonTrustRecord: the trusted record could not be looked up or removed.
+	// The slot is not used, so a record that may remain still describes its state.
+	slotReasonTrustRecord = "trust_record_not_cleared"
+)
+
+// Provider-side lease actions of the trust check, logged with the scrub's own.
+const (
+	trustActionMarkerCleared  = "untrusted_marker_cleared"
+	trustActionRecordConsumed = "trusted_record_consumed"
+	trustActionNoRecord       = "no_trusted_record"
+)
 
 // Untrusted reasons the provider adds to the hook's own (spec.ParseSlotTrustAttestation).
 const (
@@ -43,6 +67,7 @@ const (
 	trustReasonMalformed         = "attestation_malformed"
 	trustReasonBadSignature      = "signature_mismatch"
 	trustReasonMarkerNotOwned    = "marker_not_owned"
+	trustReasonNoMarker          = "no_marker"
 )
 
 // slotTrust is the request CreateInstance delivers to the runner.
@@ -50,26 +75,52 @@ type slotTrust struct {
 	key string
 }
 
-// slotMarker is the untrusted marker found for a slot.
+// slotMarker is a slot's untrusted marker or trusted record, as found on the host.
 type slotMarker struct {
-	// present is true when any container holds the marker name.
+	// present is true when any container holds the name.
 	present bool
-	// id is set only when the marker is ours to remove.
+	// id is set only when the container is ours to remove.
 	id string
-	// key is the HMAC key an owned marker's job signs with.
+	// key is the HMAC key an owned untrusted marker's job signs with.
 	key string
 }
+
+// owned reports whether the container found is ours.
+func (m slotMarker) owned() bool { return m.id != "" }
 
 // findSlotMarker looks up the untrusted marker of volume. A container squatting the
 // name that is not our marker still counts as present, so the slot is wiped, but it is
 // never removed.
 func (p *Provider) findSlotMarker(ctx context.Context, volume string) (slotMarker, error) {
-	c, err := p.cli.ContainerInspect(ctx, spec.DindSlotUntrustedName(volume))
-	if cerrdefs.IsNotFound(err) {
-		return slotMarker{}, nil
-	}
+	m, labels, err := p.findSlotStamp(ctx, spec.DindSlotUntrustedName(volume), spec.RoleDindSlotUntrusted, volume)
 	if err != nil {
 		return slotMarker{}, fmt.Errorf("failed to inspect the untrusted marker of %s: %w", volume, err)
+	}
+	if m.owned() {
+		m.key = labels[spec.LabelSlotTrustKey]
+	}
+	return m, nil
+}
+
+// findTrustedRecord looks up the trusted record of volume. A container squatting the
+// name is present but not owned: it never counts as trusted and is never removed.
+func (p *Provider) findTrustedRecord(ctx context.Context, volume string) (slotMarker, error) {
+	m, _, err := p.findSlotStamp(ctx, spec.DindSlotTrustedName(volume), spec.RoleDindSlotTrusted, volume)
+	if err != nil {
+		return slotMarker{}, fmt.Errorf("failed to inspect the trusted record of %s: %w", volume, err)
+	}
+	return m, nil
+}
+
+// findSlotStamp inspects name and reports it owned only when its labels are exactly
+// ours: managed, this controller, role and the slot volume. It returns the labels.
+func (p *Provider) findSlotStamp(ctx context.Context, name, role, volume string) (slotMarker, map[string]string, error) {
+	c, err := p.cli.ContainerInspect(ctx, name)
+	if cerrdefs.IsNotFound(err) {
+		return slotMarker{}, nil, nil
+	}
+	if err != nil {
+		return slotMarker{}, nil, err
 	}
 	m := slotMarker{present: true}
 	var labels map[string]string
@@ -77,49 +128,68 @@ func (p *Provider) findSlotMarker(ctx context.Context, volume string) (slotMarke
 		labels = c.Config.Labels
 	}
 	if labels[spec.LabelManaged] == "true" && labels[spec.LabelControllerID] == p.controllerID &&
-		labels[spec.LabelRole] == spec.RoleDindSlotUntrusted && labels[spec.LabelDindSlot] == volume {
+		labels[spec.LabelRole] == role && labels[spec.LabelDindSlot] == volume {
 		m.id = c.ID
-		m.key = labels[spec.LabelSlotTrustKey]
 	}
-	return m, nil
+	return m, labels, nil
 }
 
-// removeSlotMarker removes an owned marker by ID, with the anonymous volume Docker gave
-// it for the dind image's VOLUME /var/lib/docker; a marker is created for every cached
-// job, so a kept volume would pile up on the host.
+// removeSlotMarker removes an owned marker or record by ID, never by name, with the
+// anonymous volume Docker gave it for the dind image's VOLUME /var/lib/docker; one is
+// created for every cached job, so a kept volume would pile up on the host.
 func (p *Provider) removeSlotMarker(ctx context.Context, m slotMarker) error {
-	if m.id == "" {
+	if !m.owned() {
 		return nil
 	}
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	if err := p.cli.ContainerRemove(rmCtx, m.id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
-		return fmt.Errorf("failed to remove the untrusted marker %s: %w", m.id, err)
+		return fmt.Errorf("failed to remove %s: %w", m.id, err)
+	}
+	return nil
+}
+
+// createSlotStamp creates the never-started container name for volume, labelled as
+// ours with role, the slot and extra. Its labels carry no instance-name, so no
+// teardown or sweep matches it.
+func (p *Provider) createSlotStamp(ctx context.Context, name, role, volume string, extra map[string]string) error {
+	labels := p.ownedHelperLabels(role)
+	maps.Copy(labels, extra)
+	labels[spec.LabelDindSlot] = volume
+	cfg, host := spec.BuildStampContainer(p.cfg.DindImage, labels)
+	if _, err := p.cli.ContainerCreate(ctx, cfg, host, nil, nil, name); err != nil {
+		return fmt.Errorf("failed to create %s: %w", name, err)
 	}
 	return nil
 }
 
 // markSlotUntrusted creates the slot's marker with a fresh HMAC key and returns the
-// key for the runner. Its labels carry no instance-name, so no teardown matches it.
+// key for the runner.
 func (p *Provider) markSlotUntrusted(ctx context.Context, volume string) (*slotTrust, error) {
 	key, err := spec.NewSlotTrustKey()
 	if err != nil {
 		return nil, err
 	}
-	labels := p.ownedHelperLabels(spec.RoleDindSlotUntrusted)
-	labels[spec.LabelDindSlot] = volume
-	labels[spec.LabelSlotTrustKey] = key
-	cfg, host := spec.BuildStampContainer(p.cfg.DindImage, labels)
-	name := spec.DindSlotUntrustedName(volume)
-	if _, err := p.cli.ContainerCreate(ctx, cfg, host, nil, nil, name); err != nil {
-		return nil, fmt.Errorf("failed to create the untrusted marker %s: %w", name, err)
+	err = p.createSlotStamp(ctx, spec.DindSlotUntrustedName(volume), spec.RoleDindSlotUntrusted, volume,
+		map[string]string{spec.LabelSlotTrustKey: key})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the untrusted marker: %w", err)
 	}
 	return &slotTrust{key: key}, nil
 }
 
-// clearSlotMarker removes the slot's marker after its data root was wiped, so the next
-// lease does not wipe it again. A failure costs one more wipe.
-func (p *Provider) clearSlotMarker(ctx context.Context, volume string) {
+// markSlotTrusted creates the slot's trusted record.
+func (p *Provider) markSlotTrusted(ctx context.Context, volume string) error {
+	if err := p.createSlotStamp(ctx, spec.DindSlotTrustedName(volume), spec.RoleDindSlotTrusted, volume, nil); err != nil {
+		return fmt.Errorf("failed to create the trusted record: %w", err)
+	}
+	return nil
+}
+
+// clearSlotTrust removes the slot's marker and trusted record after its data root was
+// wiped: an empty slot has nothing left to distrust or to trust. A failure costs at
+// most one more wipe.
+func (p *Provider) clearSlotTrust(ctx context.Context, volume string) {
 	m, err := p.findSlotMarker(ctx, volume)
 	if err == nil {
 		err = p.removeSlotMarker(ctx, m)
@@ -128,6 +198,36 @@ func (p *Provider) clearSlotMarker(ctx context.Context, volume string) {
 		slog.WarnContext(ctx, "DinD slot: could not clear the untrusted marker of a wiped slot; its next lease wipes it again",
 			"dind_slot", volume, "error", err)
 	}
+	r, err := p.findTrustedRecord(ctx, volume)
+	if err == nil {
+		err = p.removeSlotMarker(ctx, r)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "DinD slot: could not clear the trusted record of a wiped slot", "dind_slot", volume, "error", err)
+	}
+}
+
+// consumeTrustedRecord removes, at lease, the slot's trusted record whatever the trust
+// setting, so a record never outlives the job that earned it (turning the check off
+// and on again must not revive one). It reports whether an owned record was found and
+// removed. A non-empty reason means the record could not be looked up or removed: the
+// caller must not use the slot, so whatever record remains still describes the slot.
+func (p *Provider) consumeTrustedRecord(ctx context.Context, req slotRequest, volume string) (trusted bool, reason string) {
+	r, err := p.findTrustedRecord(ctx, volume)
+	if err == nil && r.present && !r.owned() {
+		slog.WarnContext(ctx, "CreateInstance: a container the provider does not own holds the DinD slot's trusted record name; ignoring it, so the slot counts as untrusted",
+			"instance", req.identity.InstanceName, "dind_slot", volume, "container_name", spec.DindSlotTrustedName(volume))
+		return false, ""
+	}
+	if err == nil {
+		err = p.removeSlotMarker(ctx, r)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "CreateInstance: could not consume the DinD slot's trusted record; releasing the slot and using a per-job data root",
+			"instance", req.identity.InstanceName, "dind_slot", volume, "error", err)
+		return false, slotReasonTrustRecord
+	}
+	return r.owned(), ""
 }
 
 // applySlotTrust runs after a slot was leased and scrubbed. A marker found at lease
@@ -138,12 +238,18 @@ func (p *Provider) applySlotTrust(ctx context.Context, req slotRequest, lease *s
 		if err := p.removeSlotMarker(ctx, lease.marker); err != nil {
 			slog.WarnContext(ctx, "CreateInstance: could not clear the untrusted marker of a wiped DinD slot",
 				"instance", req.identity.InstanceName, "dind_slot", lease.volume, "error", err)
-		} else if lease.marker.id != "" {
-			root.actions = append(root.actions, "untrusted_marker_cleared")
+		} else if lease.marker.owned() {
+			root.actions = append(root.actions, trustActionMarkerCleared)
 		}
+	}
+	if lease.trusted {
+		root.actions = append(root.actions, trustActionRecordConsumed)
 	}
 	if !p.cfg.DindCache.TrustEnforced() {
 		return root
+	}
+	if !lease.trusted {
+		root.actions = append(root.actions, trustActionNoRecord)
 	}
 	trust, err := p.markSlotUntrusted(ctx, lease.volume)
 	if err != nil {
@@ -183,9 +289,9 @@ func (p *Provider) deliverSlotTrustRequest(ctx context.Context, runnerID string,
 }
 
 // settleSlotTrust reads, before DeleteInstance tears instanceName down, the trust
-// attestation of each of its slot sidecars' runners, and removes the slot's marker
-// when the attestation is valid. It is best-effort and never fails the delete: any
-// failure leaves the marker, and the slot is wiped at its next lease.
+// attestation of each of its slot sidecars' runners, and for a valid one replaces the
+// slot's marker with a trusted record. It is best-effort and never fails the delete:
+// any failure leaves no record, and the slot is wiped at its next lease.
 func (p *Provider) settleSlotTrust(ctx context.Context, instanceName string) {
 	f := filters.NewArgs(
 		filters.Arg("label", spec.LabelManaged+"=true"),
@@ -218,17 +324,27 @@ type attestedRunner struct {
 	instance, nonce, id string
 }
 
-// settleOneSlot checks one runner's attestation against its slot's marker.
+// settleOneSlot checks one runner's attestation against its slot's marker. Only a
+// valid trusted attestation, checked with an owned marker's key, leads to a trusted
+// record, created once the marker is gone.
 func (p *Provider) settleOneSlot(ctx context.Context, r attestedRunner, volume string) {
 	m, err := p.findSlotMarker(ctx, volume)
-	if err != nil || !m.present {
-		if err != nil {
-			slog.WarnContext(ctx, "teardown: DinD slot trust check failed", "instance", r.instance, "dind_slot", volume, "error", err)
+	if err != nil {
+		slog.WarnContext(ctx, "teardown: DinD slot trust check failed; the slot is wiped before its next job",
+			"instance", r.instance, "dind_slot", volume, "error", err)
+		return
+	}
+	if !m.present {
+		// The trust check was off for this job, or the marker was removed out of
+		// band: no key is left to check an attestation with, so no record.
+		if p.cfg.DindCache.TrustEnforced() {
+			slog.InfoContext(ctx, "teardown: DinD slot trust: no untrusted marker to check the attestation with; the slot is wiped before its next job",
+				"instance", r.instance, "dind_slot", volume, "slot_trust", "untrusted", "slot_trust_reason", trustReasonNoMarker)
 		}
-		return // no marker: the trust check was off for this job
+		return
 	}
 	verdict, reason := "untrusted", trustReasonMarkerNotOwned
-	if m.id != "" {
+	if m.owned() {
 		verdict, reason = p.attestationVerdict(ctx, r, m.key)
 	}
 	attrs := []any{"instance", r.instance, "dind_slot", volume, "slot_trust", verdict, "slot_trust_reason", reason}
@@ -238,6 +354,11 @@ func (p *Provider) settleOneSlot(ctx context.Context, r attestedRunner, volume s
 	}
 	if err := p.removeSlotMarker(ctx, m); err != nil {
 		slog.WarnContext(ctx, "teardown: DinD slot trust: attested as trusted, but the marker could not be removed; the slot is wiped before its next job",
+			append(attrs, "error", err)...)
+		return
+	}
+	if err := p.markSlotTrusted(ctx, volume); err != nil {
+		slog.WarnContext(ctx, "teardown: DinD slot trust: attested as trusted, but the trusted record could not be created; the slot is wiped before its next job",
 			append(attrs, "error", err)...)
 		return
 	}

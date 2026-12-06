@@ -53,9 +53,13 @@ These are documented and are not vulnerabilities by themselves:
   is defense in depth, not a boundary: job code that runs before the hook can
   read the key and sign anything, and a trusted job can still leave poisoned
   images or build cache for later trusted jobs of the same repository and
-  pool. The mark is a never-started `garm-dind-untrusted-*` container on the
-  host, so removing it by hand (for example with `docker container prune`)
-  lets the next job keep the slot's state. Enable the cache only on pools
+  pool. The outcome is recorded in never-started containers on the host, out
+  of every job's reach: an untrusted marker (`garm-dind-untrusted-*`) for the
+  running job, and a trusted record (`garm-dind-trusted-*`) only for a slot
+  whose last job attested. A slot keeps its state only while its trusted
+  record is present, and each lease consumes it, so removing either container
+  by hand (for example with `docker container prune`) only causes a wipe.
+  Enable the cache only on pools
   whose jobs are all trusted; see the
   [config reference](docs/config-reference.md#dind_cache-dind-image-cache).
 
