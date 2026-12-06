@@ -282,7 +282,8 @@ usage() {
 # digests, by a hold tag in each repository it was pulled from, named after its own
 # ID: Docker drops a repository's digests with its last tag and deletes an image left
 # with no reference. An image with no digest was built, committed or loaded: removed
-# under "pulled", untagged under "all". Every query fails the pass when it fails, so
+# under "pulled", untagged under "all", where Docker then deletes one that had a tag;
+# its layers stay in the build cache. Every query fails the pass when it fails, so
 # an unreadable image list never counts as clean.
 image_pass() {
   apply=$1
