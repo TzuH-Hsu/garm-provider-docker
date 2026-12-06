@@ -39,6 +39,25 @@ These are documented and are not vulnerabilities by themselves:
 - Jobs have passwordless `sudo` inside their own container.
 - Jobs have outbound network access by default.
 - Jobs for the same repository share caches, so one job can affect a later one.
+- With the opt-in DinD image cache (`[dind_cache]` and a pool's
+  `"dind_cache": true`, off by default), a `privileged-sidecar` pool's jobs
+  share a persistent Docker data root per slot. The scrub before each job
+  removes the previous job's containers, volumes, networks, plugins, swarm
+  state and tags; pulled images stay, and with `retain = "all"` so does the
+  build cache. Under the default `untrusted = "wipe"`, state carries forward
+  only from a job whose runner image's job-started hook attests a trusted ref
+  (an event in `trusted_events`, an actor and triggering actor not in
+  `untrusted_actors`, and the default branch) with an HMAC keyed by a per-job
+  secret; any other job, a job whose hook did not run, or a missing or
+  invalid attestation leaves the slot to be wiped before the next job. This
+  is defense in depth, not a boundary: job code that runs before the hook can
+  read the key and sign anything, and a trusted job can still leave poisoned
+  images or build cache for later trusted jobs of the same repository and
+  pool. The mark is a never-started `garm-dind-untrusted-*` container on the
+  host, so removing it by hand (for example with `docker container prune`)
+  lets the next job keep the slot's state. Enable the cache only on pools
+  whose jobs are all trusted; see the
+  [config reference](docs/config-reference.md#dind_cache-dind-image-cache).
 
 The README's [security section](README.md#security-and-trust-boundary) and
 [ADR-001](docs/adr/ADR-001-dind-strategy.md) explain the trust model. This

@@ -9,7 +9,10 @@ stdin, and reads JSON from stdout. See [the GARM provider contract](garm-contrac
 
 Each allocation gets its own bridge network, runner container and workspace
 volume, plus a DinD sidecar, socket volume and `dind-state` volume in the DinD
-modes. They are created and removed together. Every job-scoped resource carries
+modes. They are created and removed together. The one exception is opt-in: a
+`privileged-sidecar` pool with the [DinD image cache](#image-pulls) mounts a
+leased, persistent slot as the sidecar's data root in place of the
+`dind-state` volume, and the slot outlives the job. Every job-scoped resource carries
 `garm.docker/managed=true` and controller, pool and instance labels, and cleanup
 always filters on labels. See
 [ADR-004](adr/ADR-004-teardown-and-orphan-cleanup.md).
@@ -43,9 +46,20 @@ container job, although plain `run:` steps still work.
 
 ### Image pulls
 
-Each DinD job starts with an empty image store. A shared pull-through cache,
-set with `registry_mirrors`, reduces downloads and Docker Hub rate limiting. See
-[Image pulls in DinD jobs](dind-image-pulls.md).
+By default each DinD job starts with an empty image store. A shared
+pull-through cache, set with `registry_mirrors`, reduces downloads and Docker
+Hub rate limiting. See [Image pulls in DinD jobs](dind-image-pulls.md).
+
+The DinD image cache, off by default, keeps images between jobs. With the
+`[dind_cache]` ceiling on and `{"dind_cache": true}` in the `extra_specs` of a
+repository-scoped `privileged-sidecar` pool, each job leases one of the pool's
+slots: a persistent `/var/lib/docker` that a network-less helper scrubs before
+the job. The previous job's containers, volumes, networks and tags are
+removed, pulled images stay, and with the default `untrusted = "wipe"` a slot
+whose last job did not attest a trusted ref is wiped. A job that finds no
+usable slot gets a per-job `dind-state` volume. See the
+[config reference](config-reference.md#dind_cache-dind-image-cache) and
+[ADR-006](adr/ADR-006-dind-image-cache.md).
 
 ## Caches
 
@@ -64,7 +78,11 @@ docker volume prune -a \
   --filter label=garm.docker/controller-id=<your-controller-id>
 ```
 
-`docker volume prune` skips volumes in use. The provider does prune files inside
+`docker volume prune` skips volumes in use. The filter also matches DinD image
+cache slots (`garm.docker/cache-kind=dind-state`): a slot leased by a running
+job is in use and skipped, and removing an idle one costs its pool one cold
+start. The provider itself never removes a slot volume, but it empties slots
+idle for `max_idle_days` and wipes slots when free space is low. The provider does prune files inside
 the diagnostic-log volume to `diagnostic_log_retention_days`, at most once every
 6 hours per controller. That interval is recorded in a never-started
 `garm-diagprune-stamp-*` container, and `ListInstances` throttles its orphan sweep

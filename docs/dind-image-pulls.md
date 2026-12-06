@@ -1,16 +1,18 @@
 # Image pulls in DinD jobs
 
-In `privileged-sidecar` and `sysbox-runc` modes every job pulls the images it needs, every time. This page
-explains why, and how a registry mirror makes pulls faster and more reliable. It does not apply to
+In `privileged-sidecar` and `sysbox-runc` modes every job pulls the images it needs, every time, unless its
+pool uses the opt-in [DinD image cache](#keeping-images-between-jobs-the-dind-image-cache). This page explains
+why, how a registry mirror makes pulls faster and more reliable, and what the cache keeps. It does not apply to
 `dind_mode = "none"`, where there is no daemon in the job.
 
-## Why every DinD job starts with an empty image store
+## Why a DinD job starts with an empty image store
 
-Each allocation gets its own sidecar and its own `dind-state` volume at `/var/lib/docker`. The volume is
-removed with the sidecar at teardown ([ADR-001](adr/ADR-001-dind-strategy.md),
+By default each allocation gets its own sidecar and its own `dind-state` volume at `/var/lib/docker`. The
+volume is removed with the sidecar at teardown ([ADR-001](adr/ADR-001-dind-strategy.md),
 [ADR-004](adr/ADR-004-teardown-and-orphan-cleanup.md)), so one job's images, containers and build cache are
 never visible to the next. The host daemon caches only the sidecar image itself. Two jobs that start the same
-database image each download it in full.
+database image each download it in full. A pool with the
+[DinD image cache](#keeping-images-between-jobs-the-dind-image-cache) mounts a persistent slot instead.
 
 That makes jobs sensitive to upstream latency, timeouts and Docker Hub's pull rate limits. Anonymous pulls are
 counted per IP address, and every runner on one host shares one. See
@@ -105,7 +107,27 @@ every DinD job would fail waiting for the daemon.
 - **What a mirror does not fix.** It lowers exposure to Docker Hub's limits but does not remove them: a cold
   entry, or several jobs requesting the same uncached image at once, still reaches Hub. It also leaves the local
   work of unpacking each image into the job's fresh `dind-state` volume, so large images stay slow to start even
-  from a warm mirror. A cache that outlives a job is a proposal in [ADR-006](adr/ADR-006-dind-image-cache.md).
+  from a warm mirror. The [DinD image cache](#keeping-images-between-jobs-the-dind-image-cache) removes that
+  work for images a pool already pulled.
+
+## Keeping images between jobs: the DinD image cache
+
+The DinD image cache ([ADR-006](adr/ADR-006-dind-image-cache.md)) is off by default and takes two opt-ins: the
+operator's `[dind_cache]` ceiling and `{"dind_cache": true}` in a pool's `extra_specs`. It covers only
+`privileged-sidecar` pools of a repository-scoped entity. Such a pool's sidecar leases a persistent slot as its
+`/var/lib/docker`. Before each job a network-less helper scrubs the slot: it removes the previous job's
+containers, volumes, networks, plugins and swarm state, removes every tag, and keeps pulled images (and, with
+`retain = "all"`, the build cache). With the default `untrusted = "wipe"`, a slot whose last job did not attest
+a trusted ref (an event in `trusted_events` on the default branch, by an actor not in `untrusted_actors`) is
+wiped instead. A job that finds no usable slot falls back to a per-job `dind-state` volume.
+
+Because every tag is removed, a job finds a kept image only through a pull: `docker pull`, `docker compose
+pull` and `docker run --pull always` resolve the tag through the registry (or the mirror) with one manifest
+request and reuse the kept image without downloading or extracting a layer. A plain `docker run postgres:17`
+pulls too, because the tag is missing locally. The keys, the trust check, sizing and the log fields are in the
+[config reference](config-reference.md#dind_cache-dind-image-cache); disk planning is in
+[Host requirements](hosts.md#dind-image-cache-slots). The mirror and the cache combine: the mirror serves the
+first pull of an image on each slot.
 
 ## Measuring what a job writes: the teardown log line
 
@@ -141,7 +163,10 @@ grep 'teardown: DinD sidecar IO"' /var/log/garm-provider-docker/provider.log | a
 The result is an estimate with a direction. `image_bytes` counts a shared layer once per image and counts images
 the job built, which overstates the pull share. Images removed before teardown, build cache and the compressed
 download on the classic store are missing from it, which understates the share. `written_bytes` counts only
-bytes that reached the block device, so dirty pages are missed, which can push the ratio above 1.
+bytes that reached the block device, so dirty pages are missed, which can push the ratio above 1. On a DinD
+image cache slot, `images` and `image_bytes` also count images kept from earlier jobs, which this job did not
+write; leave those allocations out of the estimate (their `CreateInstance: DinD data root` line, matched by
+`instance`, has `dind_state=slot`).
 
 ## Job-side advice
 
