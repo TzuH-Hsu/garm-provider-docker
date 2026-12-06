@@ -48,6 +48,7 @@ readonly CHECK_TIMEOUT_SECONDS=30
 readonly KILL_AFTER_SECONDS=5
 readonly MAX_MESSAGE_BYTES=4096
 readonly TRUST_TIMEOUT_SECONDS=10
+readonly DEP_CACHE_TIMEOUT_SECONDS=10
 
 hooks_dir="${BASH_SOURCE[0]%/*}"
 [ "$hooks_dir" = "${BASH_SOURCE[0]}" ] && hooks_dir=.
@@ -116,6 +117,54 @@ if [ -f "$hooks_dir/slot-trust.sh" ]; then
   esac
 fi
 
+# The dependency cache pre-check (dep-cache.sh, ADR-008) also runs whatever
+# GARM_JOB_HOOKS says: it creates the cache directories as the runner user, and a
+# job must not run on a damaged directory because the checks are off. It is the
+# one hook that keeps GITHUB_ENV, to point a damaged tool at a job-local
+# directory. Its output is parsed, never printed: only "Dependency cache:
+# redirected " followed by known tool names yields an annotation, and that
+# annotation is rebuilt from the validated names. Anything else is dropped. A
+# timeout, or the kill after it, prints one fixed line; any other status is
+# ignored.
+if [ -f "$hooks_dir/dep-cache.sh" ]; then
+  dep_rc=0
+  dep_out=$(
+    if [ "$have_timeout" -eq 1 ]; then
+      timeout --kill-after="$KILL_AFTER_SECONDS" "$DEP_CACHE_TIMEOUT_SECONDS" bash --noprofile --norc "$hooks_dir/dep-cache.sh" </dev/null 2>/dev/null
+    else
+      bash --noprofile --norc "$hooks_dir/dep-cache.sh" </dev/null 2>/dev/null
+    fi | { head -c "$MAX_MESSAGE_BYTES"; cat >/dev/null; }
+    exit "${PIPESTATUS[0]}"
+  ) || dep_rc=$?
+  case "$dep_rc" in
+    124 | 137)
+      printf '%s\n' "Dependency cache: pre-check timed out; tools run on the volume unchecked"
+      ;;
+    *)
+      dep_line=${dep_out%%$'\n'*}
+      dep_tools=
+      case "$dep_line" in
+        "Dependency cache: redirected "*)
+          dep_words=()
+          read -r -a dep_words <<<"${dep_line#Dependency cache: redirected }" || true
+          for dep_word in ${dep_words[@]+"${dep_words[@]}"}; do
+            case "$dep_word" in
+              go | pip | uv | npm) dep_tools="${dep_tools:+$dep_tools }$dep_word" ;;
+              *)
+                dep_tools=
+                break
+                ;;
+            esac
+          done
+          ;;
+      esac
+      if [ -n "$dep_tools" ]; then
+        annotate warning "Dependency cache" "The persistent $dep_tools cache of this repository is damaged; this job uses a job-local cache. It is replaced at the repository's next rotation, or at once for every repository when the operator raises [dep_cache].generation."
+      fi
+      ;;
+  esac
+fi
+
 mode=$(printf '%s' "${GARM_JOB_HOOKS:-fail}" | tr '[:upper:]' '[:lower:]')
 case "$mode" in
   fail | warn) ;;
@@ -129,13 +178,15 @@ esac
 # Run one check. Its exit status is left in rc and its combined output, capped
 # at MAX_MESSAGE_BYTES, in output. The reader drains the pipe after the cap, so
 # a chatty check is never killed by SIGPIPE and cannot flood the log or memory.
+# A check runs without GITHUB_ENV and GITHUB_PATH, so it is not handed the files
+# that change later steps' environment; only dep-cache.sh keeps them (ADR-008).
 run_check() {
   rc=0
   output=$(
     if [ "$have_timeout" -eq 1 ]; then
-      timeout --kill-after="$KILL_AFTER_SECONDS" "$CHECK_TIMEOUT_SECONDS" bash --noprofile --norc "$1" 2>&1 </dev/null
+      timeout --kill-after="$KILL_AFTER_SECONDS" "$CHECK_TIMEOUT_SECONDS" env -u GITHUB_ENV -u GITHUB_PATH bash --noprofile --norc "$1" 2>&1 </dev/null
     else
-      bash --noprofile --norc "$1" 2>&1 </dev/null
+      env -u GITHUB_ENV -u GITHUB_PATH bash --noprofile --norc "$1" 2>&1 </dev/null
     fi | { head -c $((MAX_MESSAGE_BYTES + 1)); cat >/dev/null; }
     exit "${PIPESTATUS[0]}"
   ) || rc=$?
