@@ -175,7 +175,7 @@ insecure_registries = ["registry.lan.example:5001"]
 #   file = "/var/log/garm-provider-docker/provider.log"
 #   # Log level for stderr and the file: "debug", "info", "warn" (or
 #   # "warning") or "error", as in GARM's own [logging] log_level. Default:
-#   # "info". GARM_PROVIDER_DOCKER_LOG_LEVEL, when set, overrides it, but GARM
+#   # "info". GARM_PROVIDER_DOCKER_LOG_LEVEL, when valid, overrides it, but GARM
 #   # never passes GARM* variables to a provider, so set the level here.
 #   level = "info"
 

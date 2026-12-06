@@ -465,9 +465,10 @@ both can be read the same way:
 level = "debug"
 ```
 
-The environment variable `GARM_PROVIDER_DOCKER_LOG_LEVEL`, when set and not
-blank, overrides `level` (the environment overrides the file). It is read
-leniently: any case, and an unknown value means `info`. It is also the only
+The environment variable `GARM_PROVIDER_DOCKER_LOG_LEVEL`, when set to one of
+these levels in any case, overrides `level` (the environment overrides the
+file). An empty, blank or unknown value counts as unset, so a typo there never
+replaces the configured level. It is also the only
 setting for the few lines logged before the config loads, which otherwise use
 `info`. GARM never passes a variable whose name starts with `GARM` to an external
 provider, even when it is listed in `[provider.external] environment_variables`,

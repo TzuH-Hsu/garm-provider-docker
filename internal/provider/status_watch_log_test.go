@@ -94,6 +94,7 @@ func TestCreateInstanceCarriesTheEffectiveLogLevelToTheWatcher(t *testing.T) {
 		{name: "config level, env unset", envUnset: true, configured: "warn", want: "WARN"},
 		{name: "config level, env empty", env: "", configured: "debug", want: "DEBUG"},
 		{name: "env overrides config", env: "error", configured: "debug", want: "ERROR"},
+		{name: "unknown env falls back to config", env: "verbose", configured: "warn", want: "WARN"},
 		{name: "neither set means info", envUnset: true, configured: "", want: "INFO"},
 	}
 	for _, tt := range tests {

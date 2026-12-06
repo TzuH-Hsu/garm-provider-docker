@@ -19,13 +19,14 @@ import (
 // calls only through a wrapper script.
 const LevelEnvVar = "GARM_PROVIDER_DOCKER_LOG_LEVEL"
 
-// ResolveLevel returns the effective level once the config has loaded:
-// LevelFromEnv when LevelEnvVar is set and not blank, else ParseLevel of
-// configured, the validated [logging] level (empty means info). An unknown
-// LevelEnvVar value still means info, as it always has.
+// ResolveLevel returns the effective level once the config has loaded: the
+// LevelEnvVar level when ParseLevel recognises its value, else ParseLevel of
+// configured, the validated [logging] level (empty means info). An empty, blank
+// or unrecognised LevelEnvVar counts as unset: a typo in the override must not
+// replace a deliberate config level.
 func ResolveLevel(configured string) slog.Level {
-	if strings.TrimSpace(os.Getenv(LevelEnvVar)) != "" {
-		return LevelFromEnv()
+	if level, ok := parseKnownLevel(os.Getenv(LevelEnvVar)); ok {
+		return level
 	}
 	return ParseLevel(configured)
 }
@@ -52,15 +53,24 @@ func LevelFromEnv() slog.Level {
 // slog.Level. Anything else means LevelInfo: a typo should neither silence output
 // nor crash the provider.
 func ParseLevel(name string) slog.Level {
+	level, _ := parseKnownLevel(name)
+	return level
+}
+
+// parseKnownLevel is ParseLevel that also reports whether name was one of the
+// recognised names. An unrecognised name returns LevelInfo and false.
+func parseKnownLevel(name string) (slog.Level, bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "debug":
-		return slog.LevelDebug
+		return slog.LevelDebug, true
+	case "info":
+		return slog.LevelInfo, true
 	case "warn", "warning":
-		return slog.LevelWarn
+		return slog.LevelWarn, true
 	case "error":
-		return slog.LevelError
+		return slog.LevelError, true
 	default:
-		return slog.LevelInfo
+		return slog.LevelInfo, false
 	}
 }
 

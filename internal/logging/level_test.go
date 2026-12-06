@@ -21,9 +21,10 @@ func setLevelEnv(t *testing.T, value string, unset bool) {
 	}
 }
 
-// TestResolveLevelPrecedence pins the precedence: a set, non-blank
-// LevelEnvVar wins and keeps its lenient parsing; otherwise the [logging]
-// level from the config applies; otherwise info.
+// TestResolveLevelPrecedence pins the precedence: a LevelEnvVar value that
+// ParseLevel recognises (in any case) wins; an empty, blank or unrecognised one
+// counts as unset, and the [logging] level from the config applies; otherwise
+// info.
 func TestResolveLevelPrecedence(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -45,7 +46,15 @@ func TestResolveLevelPrecedence(t *testing.T) {
 		{name: "env debug, config error", env: "debug", configured: "error", want: slog.LevelDebug},
 		{name: "env ERROR in any case, config debug", env: "ERROR", configured: "debug", want: slog.LevelError},
 		{name: "env info, config debug", env: "info", configured: "debug", want: slog.LevelInfo},
-		{name: "env unknown means info, config debug", env: "verbose", configured: "debug", want: slog.LevelInfo},
+		// An env value ParseLevel does not recognise is a typo and counts as
+		// unset, so the config level still applies.
+		{name: "env unknown, config unset", env: "verbose", configured: "", want: slog.LevelInfo},
+		{name: "env unknown, config debug", env: "verbose", configured: "debug", want: slog.LevelDebug},
+		{name: "env unknown, config info", env: "verbose", configured: "info", want: slog.LevelInfo},
+		{name: "env unknown, config warn", env: "verbose", configured: "warn", want: slog.LevelWarn},
+		{name: "env unknown, config warning alias", env: "verbose", configured: "warning", want: slog.LevelWarn},
+		{name: "env unknown, config error", env: "verbose", configured: "error", want: slog.LevelError},
+		{name: "env DEBUG+2 is unknown, config error", env: "DEBUG+2", configured: "error", want: slog.LevelError},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

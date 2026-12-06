@@ -205,7 +205,7 @@
         "level": {
           "type": "string",
           "enum": ["", "debug", "info", "warn", "warning", "error"],
-          "description": "Log level for stderr and the log file: GARM's own [logging] log_level values (\"debug\", \"info\", \"warn\", \"error\"), plus \"warning\" as an alias of \"warn\". Unset or empty means \"info\". The GARM_PROVIDER_DOCKER_LOG_LEVEL environment variable, when set and not blank, overrides it, and only that variable affects lines logged before the config is loaded. GARM never passes a variable whose name starts with GARM to a provider, so this key is the supported way to set the level of GARM's calls. The detached status watcher logs at the level of the call that started it."
+          "description": "Log level for stderr and the log file: GARM's own [logging] log_level values (\"debug\", \"info\", \"warn\", \"error\"), plus \"warning\" as an alias of \"warn\". Unset or empty means \"info\". The GARM_PROVIDER_DOCKER_LOG_LEVEL environment variable, when set to one of these levels in any case, overrides it (an empty or unknown value is ignored), and only that variable affects lines logged before the config is loaded. GARM never passes a variable whose name starts with GARM to a provider, so this key is the supported way to set the level of GARM's calls. The detached status watcher logs at the level of the call that started it."
         }
       }
     }

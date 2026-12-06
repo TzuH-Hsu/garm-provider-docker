@@ -17,8 +17,9 @@ Earlier versions are described on the
   `[logging] log_level`. Unset means `info`, as before. GARM never passes a
   variable whose name starts with `GARM` to an external provider, so
   `GARM_PROVIDER_DOCKER_LOG_LEVEL` could reach GARM's calls only through a
-  wrapper script. The variable still works and, when set, overrides the
-  config. An invalid `level` fails the config load. The status watcher logs
+  wrapper script. The variable still works and, when set to a known level,
+  overrides the config; an unknown value is ignored rather than replacing the
+  configured level with `info`. An invalid `level` fails the config load. The status watcher logs
   at the level of the call that started it.
 
 ## [0.2.13] - 2026-12-03
