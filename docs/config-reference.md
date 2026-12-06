@@ -66,6 +66,7 @@ and the `privileged` flag out of this channel: they have no field at all.
 | `runner_labels` | array of strings | Appended to the runner's labels. **Non-JIT mode only.** With JIT, GARM bakes the label set server-side, so these are inert. |
 | `extra_env` | object of string→string | Extra runner-container env. Governed by an **operator allowlist** and a **hard-reserved** set (see below). |
 | `dind_cache` | boolean | Opts the pool into the DinD image cache. Needs the `[dind_cache]` ceiling and an effective `dind_mode` of `privileged-sidecar`; otherwise `ValidatePoolInfo` rejects it. See [`[dind_cache]`](#dind_cache-dind-image-cache). |
+| `dep_cache` | array of tool names (`go`, `pip`, `uv`, `npm`) | **Experimental.** Opts the pool into the per-repository dependency cache for these tools. Needs the `[dep_cache]` ceiling and every tool in `allowed_tools`; otherwise `ValidatePoolInfo` rejects it. Only `go` is available in this release. **A `dep_cache` pool must not run fork pull requests, `pull_request_target`, `issue_comment` or any other trigger a non-collaborator controls.** See [`[dep_cache]`](#dep_cache-dependency-cache-experimental). |
 
 ### GARM-reserved keys (accepted and ignored)
 
@@ -136,6 +137,7 @@ This is the exact schema the binary validates against (`internal/extraspecs/sche
     "job_hooks": { "type": "string", "enum": ["fail", "warn", "off"] },
     "runner_labels": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "dind_cache": { "type": "boolean" },
+    "dep_cache": { "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": ["go", "pip", "uv", "npm"] } },
     "extra_env": {
       "type": "object",
       "additionalProperties": { "type": "string" },
@@ -212,6 +214,7 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `[status_report]` `timeout_seconds` | `90` | `0` to `600`. |
 | `[dind_cache]` | off | The DinD image cache. See below. |
 | `[host_gc]` | `mode = "log"` | Host space management. See below. |
+| `[dep_cache]` | off | The per-repository dependency cache (experimental, Go only). See below. |
 | `[logging]` `file` | unset | See below. |
 | `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`. Unset fields use the top-level value. |
 
@@ -791,6 +794,125 @@ and delete nothing else. Nothing `act` did needs undoing: emptied volumes refill
 on use, and removed images are pulled again. Set `mode = "off"` to stop rounds
 entirely; tombstones then expire on their own (above). Calls run the housekeeping inline
 again; the round's containers and volumes stay until removed by hand.
+
+### `[dep_cache]` (dependency cache, experimental)
+
+**Experimental, off by default.** A pool whose jobs download and build the same
+Go modules in every job can keep Go's module cache and build cache in a
+persistent, per-repository volume instead. The provider mounts the volume at
+`path` and sets `GOMODCACHE` and `GOCACHE` under it before the runner starts,
+so `go` uses it with no workflow change beyond the inputs listed below. The
+design is ADR-008 (per-repository language dependency caches). Only `go` is
+implemented in this release; `pip`, `uv` and `npm` are specified but rejected
+by the loader. It takes two switches: the operator ceiling below, and
+`{"dep_cache": ["go"]}` in a pool's `extra_specs`.
+
+```toml
+[dep_cache]
+enabled = true          # operator ceiling; default false
+allowed_tools = ["go"]  # tools a pool may enable; only "go" in this release
+path = "/opt/dep-cache" # in-runner mount point
+generation = "1"        # salt in the volume names; raise to replace every volume
+rotate_days = 30        # 7-365; 0 turns rotation off
+```
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | bool | `false` | The ceiling. With it off, `ValidatePoolInfo` rejects `dep_cache`, and a pool that still has it gets no dependency cache. Needs `[cache].enabled = true`. |
+| `allowed_tools` | array of strings | `["go"]` | Each of `go`, `pip`, `uv`, `npm`, at most once. Any tool other than `go` is rejected as not available in this release. |
+| `path` | string | `"/opt/dep-cache"` | The same rules as `toolcache_path`, and never at, inside or around `toolcache_path`, `pnpm_store_path` or the runner's home directory (`/home/runner`). |
+| `generation` | string | `"1"` | At most 32 characters, starting with a letter or digit, then letters, digits, `.`, `_` or `-`. It is part of every volume name: changing it starts every repository on a new, empty volume and supersedes the old ones. |
+| `rotate_days` | integer | `30` | `7`–`365`, or `0` for no rotation. Rotation on needs `[host_gc] mode = "act"`, so a rotated-out volume is always emptied. |
+
+The table is validated only when `enabled = true`, and none of its keys can be
+set from `extra_specs`.
+
+**Who may use it.**
+
+- **Only pools whose jobs are all trusted.** Every job of the repository on
+  this provider entry reads and writes the same module and build cache. A job
+  that writes a poisoned build result affects every later job of the
+  repository until the volume is replaced. **A `dep_cache` pool must not run
+  fork pull requests, `pull_request_target`, `issue_comment` or any other
+  trigger a non-collaborator controls.** Route those jobs to a second pool
+  without `dep_cache`, as for `dind_cache` (above).
+- **Only repository-scoped entities**, unless `[cache].allow_org_shared = true`,
+  the same scope rule as the other repository caches.
+- **Only runner images that declare the capability.** The image must carry the
+  label `garm.docker/dep-cache=1` and an `/etc/os-release`; the images in
+  [`runner-images/`](../runner-images/README.md) do.
+
+**When a pool gets no cache.** A create never fails because the cache cannot
+be used. It goes on without the mount and logs `dep_cache=ineligible` with one
+`reason`:
+
+| `reason` | Meaning |
+|---|---|
+| `ceiling` | `[cache]` or `[dep_cache]` is off, or a requested tool is no longer in `allowed_tools`. |
+| `scope` | The entity is an organization or enterprise and `[cache].allow_org_shared` is off. |
+| `image_label` | The runner image lacks `garm.docker/dep-cache=1`. |
+| `host_gc_unavailable` | Rotation is on, but host GC rounds cannot run from this process: `mode` is not `act`, the provider has no config path to start a round with, or its PID 1 does not reap the round's detached process. Without rounds, each rotation would strand a full volume. |
+
+A mounted create logs one INFO line, `CreateInstance: dependency cache
+resolved`, with `dep_cache=mounted`, `tools`, `rotate_days`, `epoch`, `hit`
+(the volume already existed) and a `workflow_requirements` pointer to the
+section below. The volume name is logged at DEBUG.
+
+**Volumes, rotation and generation.** A volume is keyed on the repository, the
+runner image's OS release, `generation`, `rotate_days` and the rotation epoch:
+`garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate_days>-e<epoch>`. The
+epoch is `floor((day + offset) / rotate_days)`, where `day` comes from the
+Docker daemon's clock and `offset` is derived from the repository URL, so
+repositories roll over on different days. With rotation on, a repository moves
+to a new, empty volume every `rotate_days`, which bounds how long a damaged or
+poisoned cache lives and how far it grows. The host GC round (`act`) empties a
+superseded volume: one from an older epoch, another `generation`, another
+`rotate_days`, an OS release no runner image uses, or any `deps` volume once
+`[dep_cache]` is off. The current epoch and the next one are protected. As
+with every cache volume, the provider empties volumes and never removes them
+by name.
+
+To list them:
+
+```bash
+docker volume ls --filter label=garm.docker/cache-kind=deps
+```
+
+When superseded volumes are not being emptied, each round logs one WARN,
+`host GC round: superseded dependency cache volumes are not being emptied`,
+with `protection` and `mode`. With rotation on, it counts repositories that
+hold more than one superseded volume past the grace, or one at least two
+periods old (`affected_keys`, `superseded_unemptied`, `worst_volume`,
+`oldest_epoch`); this happens when the protection records cannot be trusted
+or wipes keep failing. Volumes with `rotate_days = 0` that a round would empty
+but does not, because `mode` is not `act`, are counted in
+`superseded_unemptied_no_rotation`. The round skips the line when it could not
+read the volumes or the records.
+
+**Damaged caches.** Before the first step, the runner image's `dep-cache.sh`
+pre-check checks the cache directories. When one is a symlink, not a
+directory, or not owned by the runner user, that job uses a job-local cache
+under `$RUNNER_TEMP` and the job log shows a warning annotation. The volume is
+replaced at the repository's next rotation, or at once for every repository
+when you raise `generation`.
+
+**Workflow requirements.** The provider cannot change a workflow, and a
+`setup-*` action cannot tell that its cache directory is already persistent.
+Every workflow that runs on a `dep_cache` pool needs:
+
+| Action | Required | If missed |
+|---|---|---|
+| `actions/setup-go` | `cache: false` | It restores its archive over the read-only module directories, which fails as a miss, and its post step uploads the whole persistent cache. |
+| `actions/cache` | no step whose `path` is inside `path` or names `GOMODCACHE` or `GOCACHE` | Same as a setup action's cache. |
+| any step | no `go clean -modcache` or `go clean -cache` | Empties the cache under the repository's concurrent jobs; Go builds running at that moment can fail. |
+
+[How it works](how-it-works.md#dependency-cache-experimental) has the check
+that finds a workflow that missed one.
+
+**Downgrades.** Older binaries reject unknown `extra_specs` keys. Before
+downgrading below the release that adds this feature, remove `dep_cache` from
+every pool, then downgrade. The `deps` volumes stay until removed by hand:
+`docker volume prune -a --filter label=garm.docker/cache-kind=deps`.
 
 ### `[logging]` (persistent log file)
 

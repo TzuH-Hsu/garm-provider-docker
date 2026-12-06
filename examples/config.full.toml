@@ -234,6 +234,21 @@ insecure_registries = ["registry.lan.example:5001"]
   hard_pressure_action = "log"    # "log" or "refuse" (needs mode = "act" and the probe)
   evict_current_caches = "never"  # only "never" in this release
 
+[dep_cache]
+  # Experimental: per-repository language dependency cache (ADR-008). The
+  # operator ceiling: a pool also needs {"dep_cache": ["go"]} in its
+  # extra_specs. Needs [cache].enabled = true, and with rotation on (rotate_days
+  # not 0) [host_gc].mode = "act". A dep_cache pool must not run fork pull
+  # requests, pull_request_target, issue_comment or any other trigger a
+  # non-collaborator controls. Only "go" is available in this release. The
+  # other keys are validated only when enabled = true. Values shown are the
+  # defaults. See docs/config-reference.md before enabling.
+  enabled = false
+  allowed_tools = ["go"]
+  path = "/opt/dep-cache"
+  generation = "1"                # up to 32 characters; raise to replace every volume
+  rotate_days = 30                # 7-365; 0 turns rotation off
+
 # Named [flavors.<name>] entries: per-pool overrides for
 # runner_memory/dind_memory/runner_image, selected via extra_specs.flavor.
 # Flavors are optional. A flavor is the only way to vary the runner image per

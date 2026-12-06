@@ -50,6 +50,7 @@ and organization-keyed caches when `allow_org_shared` is set.
 | externals | `garm-cache-externals-<image content ID>` | `/actions-runner/externals`, read-only |
 | diagnostic logs | `garm-cache-diag-logs-<repokey>` | `/actions-runner/_diag` |
 | DinD slot | `garm-dind-slot-<repokey>-<poolkey>-<n>` | the sidecar's `/var/lib/docker`, never the runner ([ADR-006](ADR-006-dind-image-cache.md)) |
+| dependency cache (experimental) | `garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate_days>-e<epoch>` | `/opt/dep-cache` (`GOMODCACHE`, `GOCACHE`); see [Amendments](#amendments) |
 
 The paths of the first two are `[cache].toolcache_path` and `pnpm_store_path`. `generation` and `pnpm_major`
 are operator salts: changing one points new jobs at a new, empty volume. The cache volume names omit the
@@ -207,3 +208,14 @@ There is no daemon, so housekeeping runs on `CreateInstance` and `ListInstances`
 - Whether the toolcache generation should also follow runner minor-version bumps.
 - Whether a diagnostic-log shipping path (syslog, Loki) is worth adding.
 - The entity-scope heuristic is tested against GitHub URLs only. Other forges need their own check.
+
+## Amendments
+
+- **Dependency cache kind (ADR-008 phase 1, experimental, off by default).** A new cache kind, `deps`, holds Go's
+  module and build caches: `garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate_days>-e<epoch>`, mounted at
+  `[dep_cache].path` (default `/opt/dep-cache`). It follows the toolcache's scope rule, labels and post-pin
+  revalidation, always carries the OS key, and adds `garm.docker/dep-generation`, `garm.docker/dep-rotate` and
+  `garm.docker/dep-epoch`. The epoch is `floor((day + offset) / rotate_days)`, with `day` from the Docker daemon's
+  creation time of the allocation's claim network and `offset` from the repository URL digest, so the provider
+  host's clock does not count; `rotate_days = 0` is epoch 0. An ineligible allocation gets no mount and is never
+  failed for it. A superseded `deps` volume is emptied by the host GC round in `act` mode, never removed by name.
