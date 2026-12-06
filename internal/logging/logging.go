@@ -12,9 +12,23 @@ import (
 	"strings"
 )
 
-// LevelEnvVar selects the log level. It is an environment variable so an operator
-// can debug one invocation without editing the shared config file.
+// LevelEnvVar overrides the [logging] level from the config file, so an operator
+// can debug one invocation without editing the shared config file. It is also
+// the only setting that applies before the config has loaded. GARM never passes
+// a variable whose name starts with GARM to a provider, so it reaches GARM's
+// calls only through a wrapper script.
 const LevelEnvVar = "GARM_PROVIDER_DOCKER_LOG_LEVEL"
+
+// ResolveLevel returns the effective level once the config has loaded:
+// LevelFromEnv when LevelEnvVar is set and not blank, else ParseLevel of
+// configured, the validated [logging] level (empty means info). An unknown
+// LevelEnvVar value still means info, as it always has.
+func ResolveLevel(configured string) slog.Level {
+	if strings.TrimSpace(os.Getenv(LevelEnvVar)) != "" {
+		return LevelFromEnv()
+	}
+	return ParseLevel(configured)
+}
 
 // New returns a text logger that writes to stderr at the LevelFromEnv level.
 func New() *slog.Logger {

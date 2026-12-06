@@ -47,13 +47,11 @@ func run() int {
 		return 1
 	}
 
-	// The log file path lives in the config, so everything logged above went to
-	// stderr only.
-	if cfg.Logging.File != "" {
-		logger, closer := logging.NewWithFile(cfg.Logging.File)
-		defer closer.Close()
-		slog.SetDefault(logger)
-	}
+	// The log file path and the configured level live in the config, so
+	// everything logged above went to stderr only, at the environment's level.
+	logger, closer := logging.NewConfigured(cfg.Logging.File, logging.ResolveLevel(cfg.Logging.Level))
+	defer closer.Close()
+	slog.SetDefault(logger)
 
 	cli, err := docker.NewMobyClient(cfg.DockerHost)
 	if err != nil {

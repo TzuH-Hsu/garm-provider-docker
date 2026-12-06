@@ -145,6 +145,9 @@ func (c Config) Validate() error {
 	if err := c.StatusReport.validate(); err != nil {
 		return fmt.Errorf("[status_report]: %w", err)
 	}
+	if err := c.Logging.validate(); err != nil {
+		return fmt.Errorf("[logging]: %w", err)
+	}
 
 	return nil
 }
