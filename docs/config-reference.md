@@ -839,8 +839,10 @@ set from `extra_specs`.
 - **Only repository-scoped entities**, unless `[cache].allow_org_shared = true`,
   the same scope rule as the other repository caches.
 - **Only runner images that declare the capability.** The image must carry the
-  label `garm.docker/dep-cache=1` and an `/etc/os-release`; the images in
-  [`runner-images/`](../runner-images/README.md) do.
+  label `garm.docker/dep-cache=1`; the images in
+  [`runner-images/`](../runner-images/README.md) do. The volume's OS key
+  follows the toolcache's rule: the `garm.docker/os-release` label, else the
+  image's content ID.
 
 **When a pool gets no cache.** A create never fails because the cache cannot
 be used. It goes on without the mount and logs `dep_cache=ineligible` with one
