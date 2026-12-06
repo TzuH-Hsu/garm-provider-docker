@@ -52,7 +52,8 @@ func (r *hostGCRound) observe(ctx context.Context) {
 	} else if block := imageRemovalBlock(set); block != "" {
 		r.plan.noteSkipped("skipped:" + block)
 	}
-	r.decideVolumes(ctx, l, set)
+	noRotation := r.decideVolumes(ctx, l, set)
+	r.warnDepBacklog(ctx, l, set, noRotation)
 	r.decideImages(ctx, l, set)
 	r.sum.Set("records", len(l.records))
 	if len(l.records) > 0 {
@@ -194,7 +195,8 @@ func (r *hostGCRound) mergeProtection(ctx context.Context, l hostGCListings) hos
 	return set
 }
 
-// ownCacheVolumes returns this controller's toolcache, pnpm and externals volumes.
+// ownCacheVolumes returns this controller's toolcache, pnpm, externals and deps
+// volumes.
 func (r *hostGCRound) ownCacheVolumes(l hostGCListings) []hostgc.CacheVolume {
 	var out []hostgc.CacheVolume
 	for _, v := range l.cacheVols {
@@ -208,22 +210,25 @@ func (r *hostGCRound) ownCacheVolumes(l hostGCListings) []hostgc.CacheVolume {
 // decideVolumes computes the volume decisions and writes their transition records,
 // only when every read succeeded and the protection set is safe. Log mode wipes
 // nothing and only counts the eligible volumes; act mode queues them for the guarded
-// step (ADR-007, Volume wipes).
-func (r *hostGCRound) decideVolumes(ctx context.Context, l hostGCListings, set hostgc.ProtectionSet) {
+// step (ADR-007, Volume wipes). It returns how many eligible deps volumes without
+// rotation stay unemptied this round, for warnDepBacklog.
+func (r *hostGCRound) decideVolumes(ctx context.Context, l hostGCListings, set hostgc.ProtectionSet) int {
 	if len(l.failed) > 0 || set.Status != hostgc.ProtectionOK {
 		r.sum.Set("volumes", "log_only")
 		slog.InfoContext(ctx, "host GC round: volumes are log-only this round; no volume record is written",
 			"protection", set.Status, "failed_reads", strings.Join(l.failed, ","))
-		return
+		return 0
 	}
 	events := hostgc.LatestVolumeEvents(l.records)
 	ds := hostgc.EvaluateVolumes(r.ownCacheVolumes(l), set, events, r.o.now, r.p.cfg.HostGC.VolumeGrace())
 	counts := map[hostgc.VolumeState]int{}
-	written := 0
+	written, noRotation := 0, 0
 	for _, d := range ds {
 		counts[d.State]++
 		if d.State == hostgc.VolumeEligible && r.acting() {
 			r.plan.vols = append(r.plan.vols, d)
+		} else if d.State == hostgc.VolumeEligible && isDepsWithoutRotation(d.Volume.Labels) {
+			noRotation++
 		}
 		if d.State != hostgc.VolumeProtected {
 			slog.DebugContext(ctx, "host GC round: volume", "volume", d.Volume.Name, "state", d.State, "since", d.Since, "write", d.Write)
@@ -244,6 +249,7 @@ func (r *hostGCRound) decideVolumes(ctx context.Context, l hostGCListings, set h
 	r.sum.Set("eligible", counts[hostgc.VolumeEligible])
 	r.sum.Set("shells", counts[hostgc.VolumeShell])
 	r.sum.Set("volume_records_written", written)
+	return noRotation
 }
 
 // decideImages computes the image decisions (ADR-007, Image removal). Log mode removes

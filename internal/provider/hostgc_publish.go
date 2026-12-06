@@ -28,6 +28,14 @@ func (p *Provider) currentProtection(ctx context.Context) (hostgc.Protection, ma
 		AllowUnpinnedRunner: p.cfg.AllowUnpinnedRunnerImage,
 		AllowUnpinnedDind:   p.cfg.AllowUnpinnedDindImage,
 	}
+	// The pair is per provider entry, not per pool: the entry's current deps volumes
+	// stay protected while its ceiling is on, whichever pools still opt in (ADR-008).
+	if p.cfg.DepCache.Enabled {
+		prot.DepCache = &hostgc.DepCachePair{
+			Generation: p.cfg.DepCache.Generation,
+			RotateDays: p.cfg.DepCache.RotateDays,
+		}
+	}
 	byLineage := map[string]hostgc.ProtectedImage{}
 	add := func(lineage, ref string, runner bool) {
 		img, complete := p.inspectProtectedImage(ctx, lineage, ref, runner)
