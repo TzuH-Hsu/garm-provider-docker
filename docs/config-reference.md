@@ -209,6 +209,7 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `[extra_specs]` `allowed_env` | empty | See above. |
 | `[status_report]` `timeout_seconds` | `90` | `0` to `600`. |
 | `[logging]` `file` | unset | See below. |
+| `[logging]` `level` | `info` | `debug`, `info`, `warn` (or `warning`), `error`. `GARM_PROVIDER_DOCKER_LOG_LEVEL` overrides it. See below. |
 | `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`. Unset fields use the top-level value. |
 
 ### Registry mirrors for the sidecar
@@ -454,12 +455,29 @@ file = "/var/log/garm-provider-docker/provider.log"
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `file` | string | unset | Absolute path; the directory must already exist and be writable by the user GARM runs the provider as |
+| `level` | string | `info` | `debug`, `info`, `warn` (or its alias `warning`) or `error`, in lower case. Applies to stderr and `file` alike. Any other value fails every call when the config loads |
+
+**Log level.** `level` takes the values of GARM's own `[logging] log_level`, so
+both can be read the same way:
+
+```toml
+[logging]
+level = "debug"
+```
+
+The environment variable `GARM_PROVIDER_DOCKER_LOG_LEVEL`, when set and not
+blank, overrides `level` (the environment overrides the file). It is read
+leniently: any case, and an unknown value means `info`. It is also the only
+setting for the few lines logged before the config loads, which otherwise use
+`info`. GARM never passes a variable whose name starts with `GARM` to an external
+provider, even when it is listed in `[provider.external] environment_variables`,
+so for GARM's calls `level` is the supported setting; the variable is for running
+the binary by hand or from a wrapper script.
 
 How it behaves:
 
 - **Same lines as stderr.** The file gets the same slog text format, the same
-  level (`GARM_PROVIDER_DOCKER_LOG_LEVEL`, default `info`; GARM passes it on only
-  if it is listed in `[provider.external] environment_variables`) and the same
+  level (see **Log level** above) and the same
   redaction as stderr; stderr keeps receiving every line too. Each line starts
   with a `time=` field.
 - **Opened per call.** The provider is exec'd once per GARM call, so it opens the

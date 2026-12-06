@@ -10,6 +10,17 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Added
+
+- `[logging] level` sets the log level in the provider config: `debug`,
+  `info`, `warn` (or `warning`) or `error`, the values of GARM's own
+  `[logging] log_level`. Unset means `info`, as before. GARM never passes a
+  variable whose name starts with `GARM` to an external provider, so
+  `GARM_PROVIDER_DOCKER_LOG_LEVEL` could reach GARM's calls only through a
+  wrapper script. The variable still works and, when set, overrides the
+  config. An invalid `level` fails the config load. The status watcher logs
+  at the level of the call that started it.
+
 ## [0.2.13] - 2026-12-03
 
 ### Security
