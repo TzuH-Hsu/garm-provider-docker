@@ -27,7 +27,7 @@ the command line yourself. On GARM <= v0.2.1 register the provider with
 `interface_version = "v0.1.0"` (GARM v0.2.1's v0.1.1 `ListInstances` wrapper
 misreports every successful list as an error; fixed upstream by
 [cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878), released in
-GARM v0.2.2; see the README's "Register with GARM" section).
+GARM v0.2.2; see the README's [Compatibility](../README.md#compatibility) section).
 
 ```sh
 # The extra_specs JSON Schema (draft-07)

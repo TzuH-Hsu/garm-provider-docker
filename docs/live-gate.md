@@ -92,8 +92,8 @@ act. On macOS, or to test uncommitted changes, add `--from-source`.
    - **Release mode needs a Linux host.** This repo's release workflow
      publishes `linux/amd64`/`linux/arm64` **provider binaries only** — the
      provider binary always runs as a host process wherever GARM itself
-     runs (see the root README's "The provider image is a delivery
-     mechanism, not a runtime" section), so there is no macOS release
+     runs (see [Installation: from the image](install.md#from-the-image):
+     the provider image is a delivery mechanism, not a runtime), so there is no macOS release
      asset for it. On macOS (including Docker Desktop), use
      `--from-source` instead — it builds a native binary for the host
      you're on with `go build`. The **containers** this provider creates
@@ -263,8 +263,8 @@ versions.
 Related GARM v0.2.1 pitfall, unrelated to the interface version: a pool or
 scale set whose `extra_specs` is JSON `null` (rather than `{}` or unset)
 makes GARM panic while it injects `runner_install_template`
-([cloudbase/garm#787](https://github.com/cloudbase/garm/issues/787), fix
-slated for GARM 0.2.2). This gate never sends `null`.
+([cloudbase/garm#787](https://github.com/cloudbase/garm/issues/787), fixed
+by cloudbase/garm#788, released in GARM 0.2.2). This gate never sends `null`.
 
 ### Step 2 — create a scale set (or pool)
 
@@ -544,9 +544,10 @@ upstream GARM v0.2.1 `cmd/garm-cli/cmd/scalesets.go` (`--repo`,
 `--provider-name`, `--name`, `--image`, `--flavor`, `--min-idle-runners`,
 `--max-runners`, `--os-arch`, `--os-type`, `--enabled`, `--extra-specs`;
 `--provider-name`, `--name`, `--image` and `--flavor` are required).
-Scale-set JIT delivery is forced on by GARM, and `GARM_POOL_EXTRASPECS` is
-empty for scale sets — this provider reads `extra_specs` from the stdin
-bootstrap payload, so it works unchanged.
+Scale-set JIT delivery is forced on by GARM, and under interface `v0.1.1`
+`GARM_POOL_EXTRASPECS` is `base64("null")` for scale-set commands other than
+`CreateInstance` (`v0.1.0` does not send it) — this provider reads
+`extra_specs` from the stdin bootstrap payload, so it works unchanged.
 
 ## The DinD variant
 
@@ -852,7 +853,7 @@ It does **not** exercise:
 | Step 4(c) times out or reports missing credential files | The provider's fetch-first `docker exec`-streamed tar delivery didn't complete before the entrypoint's `GARM_CRED_WAIT_SECONDS` (120s default) expired, or the exec itself failed | Check the provider's own stderr (surfaced via GARM's logs, see above) for a `failed to deliver credentials` error; check `docker logs <runner>` for the entrypoint's `waiting up to ...s for the delivery marker` message and whether it timed out. A slow/overloaded Docker daemon or a metadata-service fetch that ran close to the 60s aggregate deadline are the two likely causes (`ADR-002`). |
 | Step 4(d) reports `/actions-runner/.runner` is NOT a symlink with `ls: cannot access`, but the runner then starts and the job runs | `verify` ran while the runner was still `installing`, before the entrypoint had linked the credential files | Re-run the whole gate and start `verify` once the runner is `idle`; the link is in place a few seconds after the container starts. |
 | Step 4(d) reports `/actions-runner/.runner` is NOT a symlink, or the runner process never starts | `actions/runner`'s `run.sh` (or the JIT/non-JIT path in `myoung34/github-runner`) rejected the symlinked config file, or replaced it with a real file | This is exactly the open question `ADR-002` flags as a verification item. If confirmed, the documented fallback is a container-scoped writable-layer copy destroyed at teardown (never host-backed shared storage) — see `ADR-002`'s "symlink compatibility" note for the fallback design; this repo's entrypoint (`runner-images/common/entrypoint.sh`) would need updating to implement it before this gate could be considered passing. |
-| Step 4(e) times out waiting for the container to disappear | GARM hasn't yet noticed (via its own GitHub-runner-list polling) that the ephemeral runner finished, or `DeleteInstance` itself is failing | Runner callbacks are not implemented in this provider (deferred, `ADR-002`) — there is no config field or code path for them — so GARM always learns a job finished by polling, and there is no fixed upper bound faster than GARM's own reap cycle. If it never resolves, check GARM's logs for a `DeleteInstance` error against this provider, and try `garm-cli runner list --repo <REPO>` to see GARM's own view of runner state. |
+| Step 4(e) times out waiting for the container to disappear | GARM hasn't yet noticed (via its own GitHub-runner-list polling) that the ephemeral runner finished, or `DeleteInstance` itself is failing | The provider reports runner status to GARM only while the runner starts: `installing`, then `idle` once it is listening for jobs (`[status_report]`, JIT runners only; see `ADR-002`). Nothing reports the end of a job, so GARM learns that a job finished from GitHub (polling, or the job-completed message for scale sets), and there is no fixed upper bound faster than GARM's own reap cycle. If it never resolves, check GARM's logs for a `DeleteInstance` error against this provider, and try `garm-cli runner list --repo <REPO>` to see GARM's own view of runner state. |
 | Step 4(e) reports a leftover managed network or volume (persistent cache volumes — `garm.docker/cache=true` with no instance-name — are excluded) | The named job network/workspace volume failed to tear down — a real bug | Check `docker network ls`/`docker volume ls --filter label=garm.docker/managed=true` for what's left, and the provider's stderr (via GARM's logs) for a teardown error (`internal/topology/teardown.go`). |
 | `garm-cli pool add` rejects `--image`/`--flavor` as invalid | Confusing these with a real cloud image/flavor | For this provider these two flags are placeholders only — any non-empty value satisfies `garm-cli`; see Step 2 above. |
 

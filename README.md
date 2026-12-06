@@ -87,7 +87,7 @@ Docker socket.
 [releases page](https://github.com/TzuH-Hsu/garm-provider-docker/releases).
 
 ```sh
-VERSION=<version>   # for example v0.2.8
+VERSION=<version>   # for example v0.2.13
 BASE=https://github.com/TzuH-Hsu/garm-provider-docker/releases/download/$VERSION
 curl -fsSLO "$BASE/garm-provider-docker_${VERSION}_linux_amd64"
 curl -fsSLO "$BASE/SHA256SUMS"
@@ -96,9 +96,10 @@ sudo install -D -m 0755 "garm-provider-docker_${VERSION}_linux_amd64" \
   /opt/garm/providers.d/garm-provider-docker
 ```
 
-Releases that include a `.sigstore.json` file also carry signed build
-provenance. With the [GitHub CLI](https://cli.github.com/), check that a binary
-was built by this repository's release workflow:
+Releases from v0.2.13 on also carry signed build provenance, attached as a
+`.sigstore.json` file; earlier releases have none. With the
+[GitHub CLI](https://cli.github.com/), check that a binary was built by this
+repository's release workflow:
 
 ```sh
 gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \

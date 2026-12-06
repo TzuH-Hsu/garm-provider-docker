@@ -1,8 +1,10 @@
 # How GARM calls an external provider
 
 What GARM sends to this provider and what it expects back, as implemented by `internal/` and
-`garm-provider-common` v0.1.9. Statements about GARM itself describe GARM v0.2.1, the latest release at the time
-of writing. GARM's own description is
+`garm-provider-common` v0.1.11. Statements about GARM itself were first written against GARM v0.2.1. GARM v0.2.2,
+released on 2026-11-26, is the latest release when this page was last checked, on 2026-12-06. Where a statement
+was rechecked against v0.2.2, by reading its source or by the live gate, the text says so; anything else is known
+for v0.2.1 only. GARM's own description is
 [`doc/external_provider.md`](https://github.com/cloudbase/garm/blob/main/doc/external_provider.md).
 
 ## Invocation
@@ -19,8 +21,8 @@ GARM starts the provider executable once per call. Nothing persists between call
 | interface `v0.1.1` | adds `GARM_POOL_ID` and `GARM_POOL_EXTRASPECS` to the instance commands, and the commands `GetSupportedInterfaceVersions`, `ValidatePoolInfo`, `GetConfigJSONSchema`, `GetExtraSpecsJSONSchema` |
 
 - The command names are `StartInstance` and `StopInstance`, although GARM's documentation says `Start` and `Stop`.
-- GARM v0.2.1 never calls `GetVersion`, `StartInstance`, `StopInstance` or the four `v0.1.1` commands. The
-  provider implements all of them.
+- GARM v0.2.1 never calls `GetVersion`, `StartInstance`, `StopInstance` or the four `v0.1.1` commands. This has
+  not been rechecked for GARM v0.2.2. The provider implements all of them.
 - Exit codes: `0` success, `30` not found, `31` duplicate, anything else `1`. GARM treats `30` from
   `DeleteInstance` as success. This provider returns `31` only from `CreateInstance`, when a claim network for
   the instance name already exists.
@@ -39,7 +41,9 @@ The provider reads `name`, `os_type`, `arch`, `repo_url`, `metadata-url`, `callb
 - `os_type` must be `linux` and `arch` `amd64` or `arm64`. Anything else is rejected before any Docker call.
 - `repo_url` is the repository, organization or enterprise URL. It keys the caches and, without JIT, builds the
   registration URL. Only GitHub URL shapes are understood.
-- `pool_id` is a pool UUID for pools and `<scale set name>-<entity id>` for scale sets. It labels the allocation.
+- `pool_id` is a pool UUID for pools. For scale sets it is a pseudo pool ID: `<scale set name>-<entity id>` on
+  GARM v0.2.1, and a UUIDv5 derived from the entity and scale set IDs on GARM v0.2.2 (`ScaleSetPseudoPoolID`). It
+  labels the allocation.
 - No field carries the JIT configuration. The provider reads `extra_specs` from this stdin field and never from
   `GARM_POOL_EXTRASPECS`, which GARM v0.2.1 sends as `base64("null")` for scale-set instances on every command
   except `CreateInstance`.
@@ -84,16 +88,17 @@ GARM's reaper runs every 5 minutes and removes instances that are not online aft
 | GARM | Issue | Provider behaviour |
 |---|---|---|
 | 0.2.0 and later | GARM adds `runner_install_template` to the `extra_specs` of every `CreateInstance`. | Accepted and ignored. Any other unknown key is rejected ([ADR-005](adr/ADR-005-config-and-extra-specs-schema.md)). |
-| 0.2.1, scale sets | Under `v0.1.1`, `GARM_POOL_ID` is empty on `DeleteInstance`, `GetInstance`, `StartInstance` and `StopInstance`, and `garm-provider-common` v0.1.9 rejects that. | `internal/garmenv` tolerates the empty value for those four commands only. |
+| 0.2.1 and 0.2.2, scale sets | Under `v0.1.1`, `GARM_POOL_ID` is empty on `DeleteInstance`, `GetInstance`, `StartInstance` and `StopInstance`, and `garm-provider-common` v0.1.9 through v0.1.11 reject that. GARM v0.2.2 still sends an empty pool for scale-set instances (read from its source on 2026-12-06; not exercised end to end, because the live gate registers the provider with `v0.1.0`). | `internal/garmenv` tolerates the empty value for those four commands only. |
 | 0.2.1 | The `v0.1.1` `ListInstances` wrapper tests `err == nil` instead of `err != nil` and reports every successful list as an error. Fixed by [cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878), released in GARM 0.2.2. | Register with `interface_version = "v0.1.0"` on GARM 0.2.1 and earlier. GARM does not call the `v0.1.1`-only commands, so nothing is lost. |
 | 0.2.1, scale sets | A runner at `pending` or `installing` cannot become `active`, so the scale set stalls on the first job. Relaxed by [cloudbase/garm#817](https://github.com/cloudbase/garm/pull/817), released in GARM 0.2.2. | The status reports above narrow the window. See [`[status_report]`](config-reference.md#status_report-runner-status-reported-to-garm). |
 | 0.2.1 | A pool with `extra_specs` of JSON `null` makes GARM panic before it calls the provider ([cloudbase/garm#787](https://github.com/cloudbase/garm/issues/787)). Fixed by [cloudbase/garm#788](https://github.com/cloudbase/garm/pull/788), released in GARM 0.2.2. | Set `extra_specs` to `{}`. |
 
-GARM's `main` branch replaces the scale-set pseudo pool ID with a UUIDv5. `ListInstances` is scoped to whatever
-pool ID GARM sends, so both forms work. Releases newer than 0.2.1 have not been checked.
+GARM v0.2.2 replaces the scale-set pseudo pool ID with a UUIDv5. `ListInstances` is scoped to whatever pool ID
+GARM sends, so both forms work; the live gate ran scale sets on GARM v0.2.2 on 2026-12-03 with `interface_version`
+`v0.1.0` ([recorded runs](live-gate-runs.md)).
 
 ## What has been verified
 
-The live gate ([`live-gate.md`](live-gate.md)) runs a real job through GARM v0.2.1 with scale-set dispatch and JIT, on
-a `linux/amd64` host, with `dind_mode = "none"` and `privileged-sidecar`. Pool (webhook) dispatch, the non-JIT
-path, `sysbox-runc` and `linux/arm64` hosts have not been verified end to end.
+The README's [verification status](../README.md#verification-status) table lists which GARM versions, dispatch
+modes and DinD modes the live gate ([`live-gate.md`](live-gate.md)) has covered, and
+[`live-gate-runs.md`](live-gate-runs.md) records each run and what is still unverified.
