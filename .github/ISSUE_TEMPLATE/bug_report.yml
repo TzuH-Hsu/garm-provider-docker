@@ -19,14 +19,15 @@ body:
     id: provider-version
     attributes:
       label: Provider version
-      placeholder: v0.2.8
+      description: The release you installed. See "Check the installed version" in docs/install.md.
+      placeholder: vX.Y.Z
     validations:
       required: true
   - type: input
     id: garm-version
     attributes:
       label: GARM version and interface_version
-      placeholder: v0.2.1, v0.1.0
+      placeholder: vX.Y.Z, interface_version v0.1.0
     validations:
       required: true
   - type: dropdown

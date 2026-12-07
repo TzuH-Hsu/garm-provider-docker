@@ -27,7 +27,7 @@ the command line yourself. On GARM <= v0.2.1 register the provider with
 `interface_version = "v0.1.0"` (GARM v0.2.1's v0.1.1 `ListInstances` wrapper
 misreports every successful list as an error; fixed upstream by
 [cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878), released in
-GARM v0.2.2; see the README's "Register with GARM" section).
+GARM v0.2.2; see the README's [Compatibility](../README.md#compatibility) section).
 
 ```sh
 # The extra_specs JSON Schema (draft-07)
@@ -179,16 +179,67 @@ Rejected examples (each fails closed, before any container is created):
 { "extra_env": { "JIT_CONFIG_ENABLED=false": "x" } } // '=' in the key
 ```
 
+## Environment variables
+
+The provider reads its settings from the config file, not from the
+environment, with the exceptions below. GARM does not hand its own environment
+to a provider. It starts the provider with the `GARM_*` variables it sets for
+every call ([garm-contract.md](garm-contract.md#invocation)), plus the
+variables of its own process whose names start with an entry in the
+`[provider.external]` `environment_variables` list (exact names or prefixes;
+see GARM's [provider documentation](https://github.com/cloudbase/garm/blob/main/doc/providers.md)).
+Two rules of GARM's apply, checked in the source of GARM v0.2.1 and v0.2.2 on
+2026-12-06:
+
+- GARM never passes a variable whose name starts with `GARM` this way, even
+  when it is listed.
+- GARM v0.2.2 also passes the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+  `NO_PROXY`, either case) without being asked. GARM v0.2.1 passes them only
+  when they are listed.
+
+```toml
+[[provider]]
+  name = "docker_local"
+  provider_type = "external"
+  [provider.external]
+    provider_executable = "/opt/garm/providers.d/garm-provider-docker"
+    config_file = "/etc/garm/garm-provider-docker.toml"
+    interface_version = "v0.1.0"
+    environment_variables = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+```
+
+| Variable | Effect |
+|---|---|
+| `GARM_PROVIDER_DOCKER_LOG_LEVEL` | Log level for stderr and the [`[logging]` file](#logging-persistent-log-file): `debug`, `info`, `warn` or `warning`, `error`, in any case. When set to one of these it overrides [`[logging] level`](#logging-persistent-log-file); unset, blank or any other value leaves the configured level, which defaults to `info`. The detached status watcher logs at the level of the call that started it. Because the name starts with `GARM`, GARM's `environment_variables` cannot pass it; it takes effect when you run the binary yourself, or through a wrapper script (below). |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (either case) | Go's standard proxy settings. They apply to the provider's requests to GARM's metadata and callback URLs, and to a `tcp://` `docker_host`; a `unix://` socket never goes through a proxy. They are passed on to the status watcher (see [`[status_report]`](#status_report-runner-status-reported-to-garm)). They do not reach runner containers. |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Go's system root CA locations on Linux, used to check GARM's metadata and callback URLs over HTTPS together with the `ca-cert-bundle` GARM sends. Passed on to the status watcher. |
+| `GODEBUG` | Go runtime settings. Passed on to the status watcher. |
+
+To change the level of every GARM call, set [`[logging] level`](#logging-persistent-log-file).
+When the variable is needed instead, point `provider_executable` at a small
+wrapper that sets it and replaces itself with the provider:
+
+```sh
+#!/bin/sh
+GARM_PROVIDER_DOCKER_LOG_LEVEL=debug exec /opt/garm/providers.d/garm-provider-docker "$@"
+```
+
+The Docker client does not read `DOCKER_HOST`, `DOCKER_CERT_PATH` or any other
+`DOCKER_*` variable: it is built from `docker_host` alone. Runner containers
+never inherit the provider's environment; what they get is set by the provider
+and, within the [`allowed_env`](#extra_specs-the-extra_env-allowlist) allowlist, by
+`extra_specs.extra_env`.
+
 ## Provider config (TOML)
 
-[`examples/config.full.toml`](../examples/config.full.toml) lists every key with its default, and
+[`examples/config.full.toml`](../examples/config.full.toml) lists every key, with its default or, for the few keys its header names, an illustrative value, and
 [`examples/config.minimal.toml`](../examples/config.minimal.toml) is the smallest valid file (only
 `runner_image`). A test loads both. The loader ignores unknown keys, so a misspelled key is silently ignored
 in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 
 | Key | Default | Notes |
 |---|---|---|
-| `docker_host` | `unix:///var/run/docker.sock` | The provider's own connection to the Docker host. Not settable from `extra_specs`. |
+| `docker_host` | `unix:///var/run/docker.sock` | The provider's own connection to the Docker host. Not settable from `extra_specs`. Use a local `unix://` socket. A `tcp://` address is accepted, but the provider has no TLS client settings, so it would talk plain, unauthenticated HTTP to a daemon listening on TCP, which [hosts.md](hosts.md#docker-daemon) rules out. |
 | `runner_image` | required | Must be pinned by a `sha256` digest. |
 | `allow_unpinned_runner_image`, `allow_unpinned_dind_image` | `false` | Development only. Each relaxes the digest rule for one image. |
 | `dind_mode` | `none` | `none`, `privileged-sidecar` or `sysbox-runc`. Must be in `allowed_dind_modes`. |

@@ -12,6 +12,9 @@ Earlier versions are described on the
 
 ### Added
 
+- A build can stamp the version with `-X main.Version`, as the GARM container
+  image does for every provider it bundles. `GetVersion` reports that value when
+  it is set; release builds still stamp `internal/version.Version`.
 - `[logging] level` sets the log level in the provider config: `debug`,
   `info`, `warn` (or `warning`) or `error`, the values of GARM's own
   `[logging] log_level`. Unset means `info`, as before. GARM never passes a
