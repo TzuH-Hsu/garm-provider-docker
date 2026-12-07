@@ -834,10 +834,10 @@ It does **not** exercise:
   [`feat/job-started-hooks` at 85c5542](live-gate-runs.md#featjob-started-hooks-at-85c5542-2026-11-10).
 - The DinD image cache (`[dind_cache]`,
   [ADR-006](adr/ADR-006-dind-image-cache.md)). Every gate variant leaves it
-  off, so the sidecar always gets a per-job `dind-state` volume. The cache has
-  its own gate plan, with consecutive jobs on one slot (ADR-006, Rollout); its
-  result will be recorded in
-  [live-gate-runs.md](live-gate-runs.md) once it completes.
+  off, so the sidecar always gets a per-job `dind-state` volume. The cache was
+  gated separately, with jobs dispatched by hand to a scale set with the cache
+  on; that run is recorded under
+  [DinD image cache (ADR-006)](live-gate-runs.md#dind-image-cache-adr-006-2026-12-06-to-2026-12-07).
 
 ## Troubleshooting
 
