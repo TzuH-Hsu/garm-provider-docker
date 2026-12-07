@@ -47,6 +47,7 @@ var credentialDeliverCmd = []string{"tar", "-x", "-p", "-C", spec.CredentialDir}
 // later failure rolls back this attempt's resources, selected by its nonce, and leaves
 // cache volumes and a concurrent peer's resources alone (ADR-004).
 func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.BootstrapInstance) (params.ProviderInstance, error) {
+	began := time.Now()
 	instanceName := bootstrap.Name
 	if instanceName == "" {
 		return params.ProviderInstance{}, fmt.Errorf("bootstrap instance name is empty")
@@ -164,6 +165,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 			dindMode:      dindMode,
 			storageDriver: resolved.StorageDriver,
 			optedIn:       resolved.DindCache,
+			began:         began,
 		})
 		if err != nil {
 			return guarded(err)

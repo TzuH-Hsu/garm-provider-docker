@@ -166,7 +166,7 @@ func (p *Provider) scrubLeasedSlot(ctx context.Context, req slotRequest, lease *
 		switch res.code {
 		case spec.DindSlotExitOK:
 			if res.summary != nil && res.summary.LowFree == 1 && guard.held() {
-				root.actions = append(root.actions, p.wipeLargestIdleSlot(ctx, lease.volume)...)
+				root.actions = append(root.actions, p.wipeLargestIdleSlot(ctx, lease.volume, lowFreeWipeDeadline(req.began))...)
 			}
 			return root, false
 		case spec.DindSlotExitQuarantined:
