@@ -129,7 +129,7 @@ func (p *Provider) hostGCRoundRequest(o hostGCObservation) hostGCRoundRequest {
 	}
 	if file := p.cfg.Logging.File; file != "" {
 		req.LogFile = file
-		req.LogLevel = logging.LevelFromEnv().String()
+		req.LogLevel = logging.ResolveLevel(p.cfg.Logging.Level).String()
 	}
 	return req
 }
