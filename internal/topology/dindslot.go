@@ -46,11 +46,13 @@ func (m *Manager) CreateSlotLease(ctx context.Context, name, image string, label
 }
 
 // RemoveSlotContainer force-removes a lease or claim container by ID under a detached,
-// bounded context. NotFound counts as removed.
+// bounded context, with its anonymous volumes: the dind image declares
+// VOLUME /var/lib/docker, so Docker gives every container of it one at create time,
+// even one that never starts. NotFound counts as removed.
 func (m *Manager) RemoveSlotContainer(ctx context.Context, id string) error {
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseCleanupTimeout)
 	defer cancel()
-	if err := m.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := m.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("failed to remove slot container %s: %w", id, err)
 	}
 	return nil

@@ -108,7 +108,8 @@ Entrypoint tuning, not part of the provider's contract:
      runner user through `gosu`, and only after it succeeds move the generated files onto the tmpfs and replace them
      with symlinks. Linking before `config.sh` would leave dangling links, and the runner's `configure` step
      crashes on one (`FileNotFoundException`, exit 134). A trap removes credential files and the registration
-     token if the read or `config.sh` fails. This path has not been verified against a real GARM pool.
+     token if the read or `config.sh` fails. The live gate has run this path through a real GARM pool, with an
+     image built from the checkout (see [recorded runs](../docs/live-gate-runs.md)).
 4. **Externals wait.** If `GARM_EXTERNALS_SEEDED_MARKER` is set, wait for it, so the runner never starts on a
    half-seeded externals tree.
 5. **Start.** Drop to the `runner` user with `gosu` and `exec ./run.sh` in the foreground, so it receives signals.

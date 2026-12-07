@@ -47,12 +47,17 @@ var credentialDeliverCmd = []string{"tar", "-x", "-p", "-C", spec.CredentialDir}
 // later failure rolls back this attempt's resources, selected by its nonce, and leaves
 // cache volumes and a concurrent peer's resources alone (ADR-004).
 func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.BootstrapInstance) (params.ProviderInstance, error) {
+	began := time.Now()
 	instanceName := bootstrap.Name
 	if instanceName == "" {
 		return params.ProviderInstance{}, fmt.Errorf("bootstrap instance name is empty")
 	}
 
 	if err := validatePlatform(bootstrap); err != nil {
+		return params.ProviderInstance{}, err
+	}
+	// A read-only version query, before anything that changes the daemon's state.
+	if err := p.checkHostArch(ctx, bootstrap); err != nil {
 		return params.ProviderInstance{}, err
 	}
 
@@ -168,6 +173,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 			dindMode:      dindMode,
 			storageDriver: resolved.StorageDriver,
 			optedIn:       resolved.DindCache,
+			began:         began,
 		})
 		if err != nil {
 			return guarded(err)
@@ -366,7 +372,8 @@ func (p *Provider) revalidateReferencedCaches(ctx context.Context, plan cachePla
 func (p *Provider) bestEffortRemoveContainer(ctx context.Context, id string) {
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	// RemoveVolumes matches the teardown: anonymous volumes go, named caches stay.
+	if err := p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		slog.WarnContext(rmCtx, "cache-revalidation rollback: failed to remove runner container (continuing)",
 			"resource", "container", "container_id", id, "error", err)
 	}
@@ -433,8 +440,8 @@ func newCreateNonce() (string, error) {
 }
 
 // supportedOSArches are the architectures the project ships binaries and images for.
-// The provider has no architecture-specific logic: OSArch only labels the container,
-// and the daemon resolves a multi-arch image to the host's platform.
+// The provider passes no platform to a pull or a create, so the daemon resolves a
+// multi-arch image to the host's platform; checkHostArch makes OSArch match it.
 var supportedOSArches = []params.OSArch{params.Amd64, params.Arm64}
 
 // validatePlatform rejects a bootstrap payload outside the supported platforms.
@@ -446,6 +453,41 @@ func validatePlatform(b params.BootstrapInstance) error {
 		return fmt.Errorf("unsupported architecture %q for instance %q: only %v are supported", b.OSArch, b.Name, supportedOSArches)
 	}
 	return nil
+}
+
+// checkHostArch rejects a pool whose arch differs from the Docker host's. Created
+// anyway, it would run a host-arch runner labeled with the pool's arch, so jobs that
+// target one arch would silently run on the other. Cross-arch emulation is not
+// supported. An unknown host arch fails closed.
+func (p *Provider) checkHostArch(ctx context.Context, b params.BootstrapInstance) error {
+	hostArch, err := p.dockerHostArch(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot verify the architecture of instance %q: %w", b.Name, err)
+	}
+	if b.OSArch != hostArch {
+		return fmt.Errorf("instance %q: pool arch %q does not match the Docker host arch %q", b.Name, b.OSArch, hostArch)
+	}
+	return nil
+}
+
+// dockerHostArch returns the daemon's arch in GOARCH naming, queried once per Provider.
+// A failed query or an empty answer is an error and is not cached.
+func (p *Provider) dockerHostArch(ctx context.Context) (params.OSArch, error) {
+	p.hostArchMu.Lock()
+	defer p.hostArchMu.Unlock()
+
+	if p.hostArch != "" {
+		return p.hostArch, nil
+	}
+	v, err := p.cli.ServerVersion(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to query the Docker host version: %w", err)
+	}
+	if v.Arch == "" {
+		return "", errors.New("the Docker host did not report its architecture")
+	}
+	p.hostArch = params.OSArch(v.Arch)
+	return p.hostArch, nil
 }
 
 // buildRunnerEnv computes the runner's environment (ADR-002, Environment). An empty

@@ -96,6 +96,9 @@ func TestCreateInstanceRetriesWithoutIPv6SysctlWhenStartRejectsIt(t *testing.T) 
 	if len(fake.RemoveOrder) != 1 || !strings.HasPrefix(fake.RemoveOrder[0], "container:") || fake.RemoveOrder[0] == "container:"+runner.ID {
 		t.Errorf("RemoveOrder = %v, want exactly the first runner container removed", fake.RemoveOrder)
 	}
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("rejected runner removed without its anonymous volumes: %v", fake.KeptVolumes)
+	}
 	if len(fake.Execs) != 1 || fake.Execs[0].ContainerID != runner.ID {
 		t.Errorf("credential delivery execs = %+v, want one to the retried runner %s", fake.Execs, runner.ID)
 	}

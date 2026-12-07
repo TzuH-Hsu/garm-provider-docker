@@ -1,9 +1,12 @@
 package jobhooks
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -223,6 +226,88 @@ func TestSlotTrustRejectsAMalformedRequest(t *testing.T) {
 			got, r := tr.run(t, req, payloadMain, env)
 			r.wantCode(t, 0)
 			assertAttestation(t, got, "request_malformed")
+		})
+	}
+}
+
+// longestTrustList returns n distinct entries of length size, the longest a list entry
+// can be: config allows 32 entries per list, events up to 64 characters and actors up to
+// 63 plus the [bot] suffix.
+func longestTrustList(n, size int, suffix string) []string {
+	out := make([]string, n)
+	for i := range out {
+		head := fmt.Sprintf("a%02d", i)
+		out[i] = head + strings.Repeat("b", size-len(head)-len(suffix)) + suffix
+	}
+	return out
+}
+
+// largestTrustRequest is the largest request the provider writes for a valid config,
+// with untrusted as the last actor.
+func largestTrustRequest(untrusted string) string {
+	actors := longestTrustList(32, 68, "[bot]")
+	actors[len(actors)-1] = untrusted
+	return string(spec.BuildSlotTrustRequest(spec.SlotTrustRequest{
+		Key:             testTrustKey,
+		Instance:        "r" + strings.Repeat("x", 127),
+		Nonce:           strings.Repeat("ab", 32),
+		Events:          append(longestTrustList(31, 64, ""), "push"),
+		UntrustedActors: actors,
+	}))
+}
+
+func hookRequestLimit(t *testing.T) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(hooksDir(t), "slot-trust.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^readonly MAX_REQUEST_BYTES=([0-9]+)$`).FindSubmatch(raw)
+	if m == nil {
+		t.Fatal("slot-trust.sh has no MAX_REQUEST_BYTES line")
+	}
+	n, err := strconv.Atoi(string(m[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestSlotTrustReadsTheLargestValidRequestWhole(t *testing.T) {
+	req := largestTrustRequest("renovate[bot]")
+	if limit := hookRequestLimit(t); len(req) > limit {
+		t.Fatalf("the largest valid request is %d bytes, over the hook's limit of %d", len(req), limit)
+	}
+	tr := stageTrust(t, os.Getenv("PATH"))
+	env := map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "renovate[bot]"}
+	got, r := tr.run(t, req, payloadMain, env)
+	r.wantCode(t, 0)
+	assertAttestation(t, got, "actor_not_trusted")
+}
+
+func TestSlotTrustRejectsAnOversizedRequest(t *testing.T) {
+	limit := hookRequestLimit(t)
+	// The padding line goes in front of the actors, so a cut file would lose them.
+	at := strings.Index(defaultTrustRequest, "untrusted_actors=")
+	padded := func(n int) string {
+		return defaultTrustRequest[:at] + "padding=" + strings.Repeat("p", n) + "\n" + defaultTrustRequest[at:]
+	}
+	env := map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "renovate[bot]"}
+	for name, req := range map[string]string{
+		"one byte over": padded(limit + 1 - len(defaultTrustRequest) - len("padding=\n")),
+		// The first byte past the limit is the padding's newline: a read that strips
+		// trailing newlines would see exactly the limit and miss the cut.
+		"cut at a line end": padded(limit - at - len("padding=")),
+		"far over":          padded(4 * limit),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if len(req) <= limit {
+				t.Fatalf("request is %d bytes, want over %d", len(req), limit)
+			}
+			tr := stageTrust(t, os.Getenv("PATH"))
+			got, r := tr.run(t, req, payloadMain, env)
+			r.wantCode(t, 0)
+			assertAttestation(t, got, "request_too_large")
 		})
 	}
 }

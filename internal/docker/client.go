@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 
+	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
@@ -20,6 +21,12 @@ import (
 // takes a container, network or volume ID or name returns a cerrdefs.IsNotFound error
 // when nothing matches, except where noted.
 type Client interface {
+	// ServerVersion returns the daemon's version information. Its Arch is the daemon's
+	// GOARCH (amd64, arm64), which is the platform a multi-arch image resolves to,
+	// since no call here passes a platform. CreateInstance compares it with the pool's
+	// arch.
+	ServerVersion(ctx context.Context) (types.Version, error)
+
 	// ImagePull pulls refStr, honoring options such as registry auth. The caller must
 	// read the returned stream to the end and close it for the pull to finish.
 	ImagePull(ctx context.Context, refStr string, options image.PullOptions) (io.ReadCloser, error)

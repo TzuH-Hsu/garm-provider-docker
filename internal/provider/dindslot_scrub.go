@@ -124,11 +124,13 @@ func (p *Provider) readHelperOutput(ctx context.Context, id string) (string, err
 	return buf.String(), nil
 }
 
-// removeSlotHelper force-removes a helper by ID or name under a detached context.
+// removeSlotHelper force-removes a helper by ID or name under a detached context, with
+// any anonymous volume the dind image's VOLUME gave it. The slot it mounts is named,
+// so it stays.
 func (p *Provider) removeSlotHelper(ctx context.Context, ref string) error {
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := p.cli.ContainerRemove(rmCtx, ref, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := p.cli.ContainerRemove(rmCtx, ref, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("%w: %s: %w", errSlotHelperNotRemoved, ref, err)
 	}
 	return nil
@@ -153,7 +155,7 @@ func (p *Provider) scrubLeasedSlot(ctx context.Context, req slotRequest, lease *
 
 	start := time.Now()
 	s := p.slotHelperSpec(lease.volume, req.storageDriver, spec.DindSlotModeScrub, allocHelperLabels(req, lease.volume), guard.held())
-	s.Untrusted = lease.marker.present
+	s.Untrusted = lease.untrusted(p.cfg.DindCache.TrustEnforced())
 	res, err := p.runSlotHelper(ctx, s, "garm-dind-scrub-"+req.nonce)
 	root := dindDataRoot{state: spec.DindStateSlot, volume: lease.volume, index: lease.index, leaseID: lease.leaseID, summary: res.summary}
 	root.scrub = time.Since(start)
@@ -164,7 +166,7 @@ func (p *Provider) scrubLeasedSlot(ctx context.Context, req slotRequest, lease *
 		switch res.code {
 		case spec.DindSlotExitOK:
 			if res.summary != nil && res.summary.LowFree == 1 && guard.held() {
-				root.actions = append(root.actions, p.wipeLargestIdleSlot(ctx, lease.volume)...)
+				root.actions = append(root.actions, p.wipeLargestIdleSlot(ctx, lease.volume, lowFreeWipeDeadline(req.began))...)
 			}
 			return root, false
 		case spec.DindSlotExitQuarantined:

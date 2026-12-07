@@ -155,6 +155,9 @@ func (c Config) Validate() error {
 	if err := c.HostGC.validate(); err != nil {
 		return fmt.Errorf("[host_gc]: %w", err)
 	}
+	if err := c.Logging.validate(); err != nil {
+		return fmt.Errorf("[logging]: %w", err)
+	}
 
 	return nil
 }

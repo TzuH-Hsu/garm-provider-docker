@@ -17,6 +17,7 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/timing"
 )
 
 const okSlotSummary = `garm-slot-summary {"mode":"scrub","engine":"27.3","attempts":0,"actions":"","images_before":100,"build_cache_before":5,"images_after":90,"build_cache_after":0,"free_bytes":1000,"low_free":0}`
@@ -75,6 +76,7 @@ func slotRequestFor(p *Provider, optedIn bool) slotRequest {
 		dindMode:      config.DindModePrivilegedSidecar,
 		storageDriver: "overlay2",
 		optedIn:       optedIn,
+		began:         time.Now(),
 	}
 }
 
@@ -173,6 +175,10 @@ func TestPlanDindSlotLeasesAndScrubsTheFirstSlot(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(h.Entrypoint, " "), "ALLOW_DELETE=1") {
 		t.Error("the scrub ran without the burst guard although it was free")
+	}
+	// The helper and the guard are dind-image containers: each has an anonymous volume.
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("removed without their anonymous volumes: %v", fake.KeptVolumes)
 	}
 }
 
@@ -345,6 +351,9 @@ func TestPruneGuardReapsOnlyAStaleGuard(t *testing.T) {
 	if containerExists(t, fake, spec.DindSlotPruneClaimName) {
 		t.Error("release left the guard")
 	}
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("the reap or the release kept the guard's anonymous volume: %v", fake.KeptVolumes)
+	}
 
 	// A foreign container of that name is never removed.
 	if _, err := fake.ContainerCreate(context.Background(), &container.Config{Labels: map[string]string{"x": "y"}}, &container.HostConfig{}, nil, nil, spec.DindSlotPruneClaimName); err != nil {
@@ -449,7 +458,7 @@ func TestWipeLargestIdleSlotPicksTheLargestOtherSlot(t *testing.T) {
 	p.cfg.DindCache.SlotsPerPool = 3
 	seedSlots(t, p, fake, req, 3, func(i int) string { return fmt.Sprintf("slot 1 0 %d used", []int{100, 500, 900}[i]) })
 
-	actions := p.wipeLargestIdleSlot(context.Background(), slotVolumeFor(req, 2))
+	actions := p.wipeLargestIdleSlot(context.Background(), slotVolumeFor(req, 2), farDeadline())
 	if strings.Join(actions, ",") != "low_free_idle_wipe" {
 		t.Fatalf("actions = %v", actions)
 	}
@@ -487,7 +496,7 @@ func TestWipeLargestIdleSlotChoosesASlotWithNoRecordedUsage(t *testing.T) {
 				return tt.probes[i]
 			})
 
-			actions := p.wipeLargestIdleSlot(context.Background(), slotVolumeFor(req, 3))
+			actions := p.wipeLargestIdleSlot(context.Background(), slotVolumeFor(req, 3), farDeadline())
 			if strings.Join(actions, ",") != "low_free_idle_wipe" {
 				t.Fatalf("actions = %v, want low_free_idle_wipe", actions)
 			}
@@ -504,8 +513,58 @@ func TestWipeLargestIdleSlotSkipsEmptySlots(t *testing.T) {
 	(&helperScript{codes: map[string][]int{"garm-dind-gcwipe-": {0}}}).install(fake)
 	req := slotRequestFor(p, true)
 	seedSlots(t, p, fake, req, 2, func(int) string { return "slot 100 0 0 empty" })
-	if actions := p.wipeLargestIdleSlot(context.Background(), slotVolumeFor(req, 1)); strings.Join(actions, ",") != "low_free_no_idle_slot" {
+	if actions := p.wipeLargestIdleSlot(context.Background(), slotVolumeFor(req, 1), farDeadline()); strings.Join(actions, ",") != "low_free_no_idle_slot" {
 		t.Errorf("actions = %v, want low_free_no_idle_slot", actions)
+	}
+}
+
+// farDeadline leaves the low-free-space wipe all the time it needs.
+func farDeadline() time.Time { return time.Now().Add(time.Hour) }
+
+// TestWipeLargestIdleSlotSkipsWhenTheCreateDeadlineIsNear covers a create whose scrub
+// ran long: neither the survey nor the wipe renews the allocation, so with too little
+// time left before the in-flight deadline the wipe is skipped without touching a slot.
+func TestWipeLargestIdleSlotSkipsWhenTheCreateDeadlineIsNear(t *testing.T) {
+	p, fake := newSlotTestProvider(t)
+	h := &helperScript{codes: map[string][]int{"garm-dind-gcwipe-": {0}}}
+	h.install(fake)
+	req := slotRequestFor(p, true)
+	p.cfg.DindCache.SlotsPerPool = 3
+	seedSlots(t, p, fake, req, 3, func(i int) string { return fmt.Sprintf("slot 1 0 %d used", []int{100, 500, 900}[i]) })
+
+	tests := []struct {
+		name     string
+		deadline time.Time
+	}{
+		{name: "deadline passed", deadline: time.Now().Add(-time.Minute)},
+		{name: "room for the wipe but not for a survey probe", deadline: time.Now().Add(slotProbeTimeout + p.lowFreeWipeCost() + 5*time.Second)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			actions := p.wipeLargestIdleSlot(context.Background(), slotVolumeFor(req, 2), tt.deadline)
+			if strings.Join(actions, ",") != "low_free_idle_wipe_skipped_deadline" {
+				t.Fatalf("actions = %v, want low_free_idle_wipe_skipped_deadline", actions)
+			}
+			if wipes := createdNamed(fake, "garm-dind-gcwipe-"); len(wipes) != 0 {
+				t.Errorf("wiped a slot past the deadline: %+v", wipes)
+			}
+			if leases := createdNamed(fake, "garm-dind-lease-"); len(leases) != 0 {
+				t.Errorf("claimed %d slot(s) past the deadline", len(leases))
+			}
+		})
+	}
+}
+
+// TestLowFreeWipeDeadlineStaysInsideTheInflightGrace pins the deadline below the orphan
+// sweep's in-flight grace, measured from when the create began.
+func TestLowFreeWipeDeadlineStaysInsideTheInflightGrace(t *testing.T) {
+	began := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	got := lowFreeWipeDeadline(began)
+	if want := began.Add(timing.InflightCreateGrace - lowFreeWipeMargin); !got.Equal(want) {
+		t.Fatalf("deadline = %v, want %v", got, want)
+	}
+	if !got.Before(began.Add(timing.InflightCreateGrace)) {
+		t.Errorf("deadline %v is not before the in-flight grace ends", got)
 	}
 }
 

@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -131,6 +132,9 @@ func TestListInstancesSweepsAgainWhenIntervalElapsed(t *testing.T) {
 	}
 	if stampID(t, fake, stamp) == oldID {
 		t.Error("the expired stamp was not replaced")
+	}
+	if slices.Contains(fake.KeptVolumes, stamp) {
+		t.Error("the expired stamp was removed without its anonymous volumes")
 	}
 }
 

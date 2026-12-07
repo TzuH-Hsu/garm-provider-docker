@@ -47,6 +47,8 @@ type slotRequest struct {
 	dindMode      string
 	storageDriver string
 	optedIn       bool
+	// began is when CreateInstance started, before its first job-scoped resource.
+	began time.Time
 }
 
 // dindDataRoot is the outcome of the slot decision: which volume the sidecar mounts at
@@ -81,6 +83,14 @@ type slotLease struct {
 	labels map[string]string
 	// marker is the slot's untrusted marker found at lease: the scrub wipes the slot.
 	marker slotMarker
+	// trusted is true when the lease found and consumed the slot's trusted record.
+	trusted bool
+}
+
+// untrusted reports whether the scrub must wipe the slot: a marker was found, or the
+// trust check is on and no trusted record proves the last job attested trust.
+func (l *slotLease) untrusted(trustEnforced bool) bool {
+	return l.marker.present || (trustEnforced && !l.trusted)
 }
 
 // prepareDindDataRoot decides the sidecar's data root: a leased and scrubbed slot when
@@ -204,6 +214,12 @@ func (p *Provider) leaseSlot(ctx context.Context, req slotRequest, start int) (*
 			return nil, reason
 		}
 		lease.marker = p.leasedSlotMarker(ctx, req, lease.volume)
+		trusted, reason := p.consumeTrustedRecord(ctx, req, lease.volume)
+		if reason != "" {
+			p.releaseLease(ctx, lease.leaseID, lease.volume)
+			return nil, reason
+		}
+		lease.trusted = trusted
 		return lease, ""
 	}
 	slog.InfoContext(ctx, "CreateInstance: every DinD slot of this key is leased; using a per-job data root",

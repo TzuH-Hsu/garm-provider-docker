@@ -168,17 +168,17 @@ The script:
 1. Compares the marker `.garm-slot` (engine `major.minor`, storage driver) with the current values. On a mismatch,
    or with no marker on a non-empty data root, it **wipes** the data root's contents, never the volume.
 2. Starts `dockerd`. If it does not become ready, stop it, wipe, and start again on the empty data root.
-3. Removes state:
+3. Removes state, in this order:
 
    | State | Action | Why |
    |---|---|---|
+   | Swarm membership | `docker swarm leave --force` if in a swarm; first, because a swarm keeps `docker_gwbridge` in use and restarts its service tasks | swarm state lives in the data root |
    | Containers, every state | `docker rm -f` on all | their env (secrets passed with `-e`), logs, writable layers, restart policies |
    | Volumes | `docker volume prune -a -f` | database files and anything a job stored |
    | User-defined networks | `docker network prune -f` | leftover topology |
    | Plugins | `docker plugin rm -f` on all | they live in the data root and return with the daemon |
-   | Swarm membership | `docker swarm leave --force` if in a swarm | swarm state lives in the data root |
    | Build cache | `retain = "pulled"`: `docker builder prune -af`. `"all"`: kept, trimmed by the cap | may hold build arguments and copied files |
-   | Images without a registry digest | `"pulled"`: removed. `"all"`: kept | built, committed or loaded images may hold secrets and can shadow registry names |
+   | Images without a registry digest | `"pulled"`: removed. `"all"`: not removed by this step, but one that loses its last tag in the next step is deleted by Docker; its layers stay in the build cache | built, committed or loaded images may hold secrets and can shadow registry names |
    | Every tag | untagged | undoes `docker tag attacker/evil postgres:16` and a same-repository `docker tag postgres:16 postgres:17`; Docker records no tag-to-digest link, so a retag cannot be told from a pull |
    | Pulled images | **kept**, under a hold tag `<repo>:garm-slot-hold-<image ID>` per repository in `RepoDigests` | the point of the cache; the next job's pull resolves its tag through the registry and finds the image present |
 
@@ -233,7 +233,7 @@ slots_per_pool = 1         # 1-8; set to the pool's max runners
 max_size_gib = 20          # images + build cache per slot, checked at lease
 min_free_gib = 10          # wipe a slot when its filesystem has less free space
 max_idle_days = 14         # wipe a slot not leased for this long
-retain = "pulled"          # "pulled" | "all" (also keep local images and build cache)
+retain = "pulled"          # "pulled" | "all" (also keep the build cache)
 scrub_timeout_seconds = 300
 ```
 
@@ -249,8 +249,10 @@ For an opted-in pool, a job can see what earlier jobs of the same repository and
 
 - **Removed before every job:** containers (with their environment and logs), volumes, networks, plugins and
   swarm state, and with the default `retain = "pulled"` also locally built images and the build cache.
-- **Kept:** images pulled from a registry. With `retain = "all"` also locally built images and build cache, which
-  can contain whatever earlier builds put in layers. `retain = "all"` is for pools whose workflows are all trusted.
+- **Kept:** images pulled from a registry. With `retain = "all"` also the build cache and untagged local images,
+  which can contain whatever earlier builds put in layers. A tagged local image is deleted when the scrub removes
+  its last tag; a later build of it finds every layer in the build cache. `retain = "all"` is for pools whose
+  workflows are all trusted.
 - **Tag shadowing:** the scrub removes every tag, so neither a retag across repositories nor one within a
   repository (`postgres:16` as `postgres:17`) reaches the next job. A job therefore finds no cached image by its
   usual tag: `docker pull`, `docker compose pull` and `docker run --pull always` resolve the tag through the
@@ -298,6 +300,11 @@ Decided during implementation. Each one is covered by unit tests.
   this controller: one that is not leased, that no container references and that holds data, chosen from at most
   16 probed slots by the usage the last scrub recorded, then by the oldest lease. The usage is recorded at a
   lease's scrub, before that job runs, so a slot whose only job pulled everything records 0 and is chosen by age.
+  The survey claims and the wipe helper carry no instance name, so nothing renews the create's allocation while
+  they run: the provider probes another slot only while that probe, the final claim's probe and a full wipe still
+  fit two minutes before the orphan sweep's 20-minute in-flight deadline (ADR-004), counted from when the create
+  began, and otherwise skips the idle-slot wipe (`low_free_idle_wipe_skipped_deadline`). The leased slot's own
+  wipe is not affected.
 - **(b) Dirty slots and quarantine.** The scrub raises a per-slot attempt count in the data root before it starts
   the quarantine daemon, and a create clears it only after the sidecar is verified running. A sidecar that fails
   to start, a rolled-back create, or a provider killed mid-scrub therefore leaves the slot dirty, and the next
@@ -356,7 +363,18 @@ Decided during implementation. Each one is covered by unit tests.
     before teardown. A request still present means the hook never ran, so any attestation was written by job
     code: the slot stays marked. A request that cannot be checked, a missing, oversized or malformed
     attestation, a verdict other than trusted, or a MAC that does not match this marker's key, this instance and
-    this create also leave the mark. Only a valid attestation removes the marker.
+    this create also leave the mark. Only a valid attestation removes the marker, and only then, after the
+    marker is gone, does the provider create the slot's trusted record (`garm-dind-trusted-<hash of the slot>`,
+    never started, labelled `role=dind-slot-trusted` with the slot).
+  - *Record.* The decision fails closed: with the check on, a lease keeps the slot's state only when it finds
+    the trusted record, owned by this controller and labelled for this slot, and no marker. Every lease removes
+    the record by ID, whatever the setting, so each job must earn it again and turning the check off and on
+    cannot revive one. A missing record wipes the slot, so a marker or record removed out of band (`docker
+    container prune` removes never-started containers) costs one wipe instead of keeping an untrusted job's
+    state; a pruned marker also leaves no key, so its job gets no record. A container squatting the record's
+    name never counts and is never removed. A record that cannot be looked up or removed makes the lease fall
+    back to a per-job data root without using the slot, so whatever remains still describes the slot. A slot
+    with an empty data root (fresh, or emptied by the GC, which also clears both containers) needs no wipe.
   - *Limits.* A privileged sidecar is host-root-equivalent. Job code that runs before the hook (a container
     hook, a derived image without the hook) can read the request and sign anything, and a hostile job can
     tamper with the slot in ways no attestation records. The key sits in the marker's labels, readable to
@@ -393,7 +411,7 @@ Decided during implementation. Each one is covered by unit tests.
    ([`dind-image-pulls.md`](../dind-image-pulls.md#measuring-what-a-job-writes-the-teardown-log-line)). The
    proposal gated the feature on pulls alone being more than half of the bytes a DinD job writes. That threshold
    is replaced by an operator decision based on the measured share of builds plus pulls: on the maintainer's
-   host, image builds were a large share of DinD writes, and builds are what `retain = "all"` keeps. The
+   host, image builds were a large share of DinD writes, and the build cache is what `retain = "all"` keeps. The
    comparison stays in bytes and not durations, because a degraded disk distorts timings.
 1. Implement behind both opt-ins, `privileged-sidecar` only, with unit tests and live tests on a development
    daemon and not a production host.
