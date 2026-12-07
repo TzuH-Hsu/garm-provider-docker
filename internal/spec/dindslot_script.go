@@ -75,6 +75,11 @@ type DindSlotHelperSpec struct {
 	// script removes the previous job's state but never prunes for the cap or wipes.
 	AllowDelete bool
 
+	// Untrusted makes a scrub wipe the slot first, because nothing proves that the job
+	// that last used it attested a trusted ref. It needs AllowDelete like any other
+	// wipe; an empty data root needs no wipe.
+	Untrusted bool
+
 	// TimeoutSeconds is the in-script bound; the helper kills itself at it.
 	TimeoutSeconds int
 }
@@ -127,12 +132,17 @@ func DindSlotHelperScript(s DindSlotHelperSpec) string {
 	if s.AllowDelete {
 		allow = "1"
 	}
+	untrusted := "0"
+	if s.Untrusted {
+		untrusted = "1"
+	}
 	params := "MODE=" + string(s.Mode) + "\n" +
 		"DRIVER=" + s.StorageDriver + "\n" +
 		"RETAIN=" + s.Retain + "\n" +
 		"MAX_BYTES=" + strconv.FormatInt(s.MaxBytes, 10) + "\n" +
 		"MIN_FREE_BYTES=" + strconv.FormatInt(s.MinFreeBytes, 10) + "\n" +
 		"ALLOW_DELETE=" + allow + "\n" +
+		"UNTRUSTED=" + untrusted + "\n" +
 		"READY_SECONDS=" + strconv.Itoa(dindSlotReadySeconds(s.TimeoutSeconds)) + "\n"
 	return params + dindSlotScriptBody
 }
@@ -428,6 +438,15 @@ esac
 if [ "$attempts" -ge 2 ]; then act quarantined; summary; exit 10; fi
 reason=""
 [ "$attempts" -ge 1 ] && reason=dirty
+# An untrusted slot is wiped unless its data root is empty: there is nothing to
+# carry forward, so a fresh or GC-wiped slot needs no burst guard.
+if [ -z "$reason" ] && [ "$UNTRUSTED" = 1 ]; then
+  if ! entries=$(ls -A "$D"); then
+    reason=unlistable
+  elif [ -n "$entries" ]; then
+    reason=untrusted
+  fi
+fi
 # A marker or data root that cannot be read is treated as foreign, never as empty.
 if [ -z "$reason" ]; then
   if [ -f "$MARKER" ]; then

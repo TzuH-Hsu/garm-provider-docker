@@ -339,6 +339,47 @@ Decided during implementation. Each one is covered by unit tests.
   data root. Turning the ceiling off is then a safe rollback that never fails a create, even before pools are
   edited.
 - **Lease and slot sidecar labels.** The lease also carries `create-nonce` and `garm.docker/dind-slot`.
+- **Trusted refs (`[dind_cache].untrusted = "wipe"`, the default).** A slot's state carries forward only from a
+  job that attests a trusted ref. This is defense in depth and **not** a security boundary; routing untrusted
+  jobs to a pool without the cache stays the primary control. It mirrors the cache scoping of hosted CI systems,
+  where a cache written on a pull-request or feature-branch ref is not restored on the default branch and
+  protected branches keep caches apart from unprotected ones.
+  - *Mark.* After the lease's scrub, the provider creates a host-side marker container
+    (`garm-dind-untrusted-<hash of the slot>`, never started) labelled with the slot and a fresh 256-bit key. The
+    next lease's scrub wipes any slot that still has a marker, and a marker that cannot be created makes the job
+    fall back to a per-job data root. The marker lives on the host, out of reach of the job's
+    daemon, so a job cannot clear it.
+  - *Request.* After the runner starts and before the credentials, a separate exec extracts
+    `/var/tmp/garm-slot-trust/request` into the runner's writable layer: version, key, instance name, create
+    nonce, `trusted_events` and `untrusted_actors`. A delivery failure only logs; nothing can then be attested.
+  - *Hook.* The job-started dispatcher runs `slot-trust.sh` first, whatever `job_hooks` says. It reads the
+    request and deletes it before it decides anything, so no step of the job can read the key. A job is trusted
+    when its event is listed, neither `GITHUB_ACTOR` nor `GITHUB_TRIGGERING_ACTOR` is listed as untrusted, and
+    the ref is the default branch from the event payload (the base ref for `merge_group`; a `schedule` payload
+    carries no repository and GitHub runs it on the default branch). It writes
+    `/var/tmp/garm-slot-trust/attestation` with the verdict, a reason, and for a trusted verdict
+    `mac = HMAC-SHA256(key, "garm-slot-trust v2|<instance>|<nonce>|trusted")`, using `openssl` or `python3`.
+  - *Settle.* `DeleteInstance` reads both paths through the archive API, which works on a stopped runner,
+    before teardown. A request still present means the hook never ran, so any attestation was written by job
+    code: the slot stays marked. A request that cannot be checked, a missing, oversized or malformed
+    attestation, a verdict other than trusted, or a MAC that does not match this marker's key, this instance and
+    this create also leave the mark. Only a valid attestation removes the marker, and only then, after the
+    marker is gone, does the provider create the slot's trusted record (`garm-dind-trusted-<hash of the slot>`,
+    never started, labelled `role=dind-slot-trusted` with the slot).
+  - *Record.* The decision fails closed: with the check on, a lease keeps the slot's state only when it finds
+    the trusted record, owned by this controller and labelled for this slot, and no marker. Every lease removes
+    the record by ID, whatever the setting, so each job must earn it again and turning the check off and on
+    cannot revive one. A missing record wipes the slot, so a marker or record removed out of band (`docker
+    container prune` removes never-started containers) costs one wipe instead of keeping an untrusted job's
+    state; a pruned marker also leaves no key, so its job gets no record. A container squatting the record's
+    name never counts and is never removed. A record that cannot be looked up or removed makes the lease fall
+    back to a per-job data root without using the slot, so whatever remains still describes the slot. A slot
+    with an empty data root (fresh, or emptied by the GC, which also clears both containers) needs no wipe.
+  - *Limits.* A privileged sidecar is host-root-equivalent. Job code that runs before the hook (a container
+    hook, a derived image without the hook) can read the request and sign anything, and a hostile job can
+    tamper with the slot in ways no attestation records. The key sits in the marker's labels, readable to
+    anyone with the host's Docker socket. A runner deleted before it took a job, or one whose image lacks the
+    hook, costs one needless wipe. `untrusted = "keep"` turns the check off.
 
 ## Alternatives considered
 

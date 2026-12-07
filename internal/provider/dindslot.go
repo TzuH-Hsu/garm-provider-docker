@@ -68,6 +68,8 @@ type dindDataRoot struct {
 	summary *spec.DindSlotSummary
 	// actions are provider-side steps, added to the helper's own.
 	actions []string
+	// trust is the trust request for the runner, when the trust check is on.
+	trust *slotTrust
 }
 
 func (r dindDataRoot) isSlot() bool { return r.state == spec.DindStateSlot }
@@ -79,6 +81,16 @@ type slotLease struct {
 	leaseID string
 	// labels are the identity labels the slot was ensured with.
 	labels map[string]string
+	// marker is the slot's untrusted marker found at lease: the scrub wipes the slot.
+	marker slotMarker
+	// trusted is true when the lease found and consumed the slot's trusted record.
+	trusted bool
+}
+
+// untrusted reports whether the scrub must wipe the slot: a marker was found, or the
+// trust check is on and no trusted record proves the last job attested trust.
+func (l *slotLease) untrusted(trustEnforced bool) bool {
+	return l.marker.present || (trustEnforced && !l.trusted)
 }
 
 // prepareDindDataRoot decides the sidecar's data root: a leased and scrubbed slot when
@@ -138,6 +150,9 @@ func (p *Provider) planDindSlot(ctx context.Context, req slotRequest) dindDataRo
 		}
 		root, next := p.scrubLeasedSlot(ctx, req, lease)
 		if !next {
+			if root.isSlot() {
+				root = p.applySlotTrust(ctx, req, lease, root)
+			}
 			return root
 		}
 		start = lease.index + 1
@@ -198,6 +213,13 @@ func (p *Provider) leaseSlot(ctx context.Context, req slotRequest, start int) (*
 			p.releaseLease(ctx, lease.leaseID, lease.volume)
 			return nil, reason
 		}
+		lease.marker = p.leasedSlotMarker(ctx, req, lease.volume)
+		trusted, reason := p.consumeTrustedRecord(ctx, req, lease.volume)
+		if reason != "" {
+			p.releaseLease(ctx, lease.leaseID, lease.volume)
+			return nil, reason
+		}
+		lease.trusted = trusted
 		return lease, ""
 	}
 	slog.InfoContext(ctx, "CreateInstance: every DinD slot of this key is leased; using a per-job data root",
@@ -239,6 +261,18 @@ func (p *Provider) validateLeasedSlot(ctx context.Context, req slotRequest, leas
 	return ""
 }
 
+// leasedSlotMarker looks up a leased slot's untrusted marker. A failed lookup counts
+// as a marker, so the slot is wiped rather than trusted.
+func (p *Provider) leasedSlotMarker(ctx context.Context, req slotRequest, volume string) slotMarker {
+	m, err := p.findSlotMarker(ctx, volume)
+	if err != nil {
+		slog.WarnContext(ctx, "CreateInstance: could not look up the DinD slot's untrusted marker; wiping the slot",
+			"instance", req.identity.InstanceName, "dind_slot", volume, "error", err)
+		return slotMarker{present: true}
+	}
+	return m
+}
+
 // releaseLease removes a lease. Callers release only when no daemon can run on the
 // slot: before any helper started, or after its removal was confirmed.
 func (p *Provider) releaseLease(ctx context.Context, leaseID, volume string) {
@@ -278,7 +312,8 @@ func logDindDataRoot(ctx context.Context, req slotRequest, root dindDataRoot) {
 		attrs = append(attrs, "fallback_reason", root.reason)
 	}
 	if root.isSlot() {
-		attrs = append(attrs, "dind_slot", root.volume, "slot_index", root.index, "scrub_ms", root.scrub.Milliseconds())
+		attrs = append(attrs, "dind_slot", root.volume, "slot_index", root.index, "scrub_ms", root.scrub.Milliseconds(),
+			"slot_trust_check", root.trust != nil)
 	}
 	if s := root.summary; s != nil {
 		attrs = append(attrs,

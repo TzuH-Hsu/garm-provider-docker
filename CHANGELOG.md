@@ -29,6 +29,19 @@ Earlier versions are described on the
   `garm.docker/dind-slot` labels. Enable it only on pools whose jobs are all
   trusted; see [the config reference](docs/config-reference.md#dind_cache-dind-image-cache)
   for routing dependency-update and fork pull-request jobs to another pool.
+- With the cache on, a slot's state carries forward only from jobs on a trusted
+  ref (`[dind_cache].untrusted = "wipe"`, the default). The runner image's
+  job-started hook attests, with an HMAC keyed by a per-job secret, whether the
+  job's event is in `trusted_events`, its actor is not in `untrusted_actors`
+  (dependency bots by default) and its ref is the default branch. The check
+  fails closed: a slot keeps its state only while a host-side trusted record
+  (a never-started `garm-dind-trusted-*` container) proves its last job
+  attested, and every lease consumes the record. Any other job, a job whose
+  hook did not run, a runner image without the hook, and a marker or record
+  removed by `docker container prune` leave the slot to be wiped before the
+  next job. This is defense in depth, not a
+  security boundary: keep routing untrusted jobs to a pool without the cache.
+  `untrusted = "keep"` turns it off.
 - DinD sidecars on a slot get a 30-second stop timeout, so the daemon can shut
   down cleanly before teardown.
 - **Downgrading:** remove `dind_cache` from every pool's `extra_specs` before

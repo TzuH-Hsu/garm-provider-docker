@@ -155,6 +155,7 @@ func (p *Provider) scrubLeasedSlot(ctx context.Context, req slotRequest, lease *
 
 	start := time.Now()
 	s := p.slotHelperSpec(lease.volume, req.storageDriver, spec.DindSlotModeScrub, allocHelperLabels(req, lease.volume), guard.held())
+	s.Untrusted = lease.untrusted(p.cfg.DindCache.TrustEnforced())
 	res, err := p.runSlotHelper(ctx, s, "garm-dind-scrub-"+req.nonce)
 	root := dindDataRoot{state: spec.DindStateSlot, volume: lease.volume, index: lease.index, leaseID: lease.leaseID, summary: res.summary}
 	root.scrub = time.Since(start)

@@ -57,6 +57,14 @@ through GARM v0.2.1 and v0.2.2 on `linux/amd64`; see
   never mounted into a job.
 - **Caches that survive between jobs.** Toolcache and pnpm store volumes persist
   per repository, and are never deleted automatically.
+- **An opt-in DinD image cache.** Off by default. A repository's
+  `privileged-sidecar` pool can keep its Docker daemon's pulled images, and
+  with `retain = "all"` its build cache, in persistent slots between jobs.
+  Each slot is scrubbed of the previous job's containers, volumes and networks
+  before the next job, and by default only a job on the default branch, with
+  a trusted event and actor, carries state forward; any other job's slot is
+  wiped. See the
+  [config reference](docs/config-reference.md#dind_cache-dind-image-cache).
 - **Ready-made runner images.** Ubuntu 24.04 and 26.04 images are published for
   `linux/amd64` and `linux/arm64`, with SBOM and provenance attestations.
 - **No extra services.** One static binary that GARM runs when it needs it.
@@ -170,6 +178,10 @@ Keep these in mind too:
 - Jobs have passwordless `sudo` inside their own container, and outbound
   network access by default.
 - Jobs for the same repository share caches, so one job can affect a later one.
+- With the opt-in DinD image cache, a pool's later jobs also see the images an
+  earlier job left in its daemon. Only jobs on a trusted ref carry this state
+  forward, but a trusted job can still plant an image the next one runs, so
+  enable it only on pools whose jobs are all trusted.
 - Runner and DinD containers have no CPU or PID limits, and memory limits only
   if you set them, so one job can starve the others on the host.
 - Never let the host Docker daemon listen on TCP. The provider has no TLS

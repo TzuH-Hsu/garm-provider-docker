@@ -208,6 +208,12 @@ insecure_registries = ["registry.lan.example:5001"]
   max_idle_days = 14          # idle slots are wiped after this; 0 = never
   retain = "pulled"           # "pulled" or "all"
   scrub_timeout_seconds = 300 # 30-600
+  # Carry a slot's state forward only from jobs on a trusted ref; any other
+  # job's slot is wiped first. Defense in depth, not a boundary: keep routing
+  # untrusted jobs to a pool without the cache. "keep" turns the check off.
+  untrusted = "wipe"          # "wipe" or "keep"
+  trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group"]
+  untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 
 # Named [flavors.<name>] entries: per-pool overrides for
 # runner_memory/dind_memory/runner_image, selected via extra_specs.flavor.

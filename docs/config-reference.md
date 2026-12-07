@@ -86,7 +86,7 @@ they are rejected rather than silently ignored.
 
 - **`allowed_dind_modes` ceiling, fail-closed by default.** The operator's `allowed_dind_modes` is the final word on `dind_mode`, and it **defaults to `["none"]`**: DinD is unavailable on a host whose config never mentions it, so no pool's `extra_specs.dind_mode` can obtain a privileged sidecar by omission. To enable DinD you must widen the ceiling *and* set `dind_image`, for example `allowed_dind_modes = ["none", "privileged-sidecar"]`. Read ADR-001's "Residual risk" section first: a privileged sidecar is root-equivalent on the host for the jobs that run in it. `dind_mode` itself must be a member of this list, so widening the ceiling is also what makes a non-`none` `dind_mode` load at all. No pool's `extra_specs.dind_mode` can escalate past it.
 - **A DinD mode with no `dind_image` is rejected before any Docker work.** Config load already requires `dind_image` when the *config's own* `dind_mode` is non-`none`, but that cannot see a pool's `extra_specs`. If a pool selects a DinD mode within a widened ceiling on a host that has no `dind_image` set, `CreateInstance` rejects it up front, before the orphan sweep, the claim network, the volumes or the credential fetch, rather than failing at the sidecar image pull with a partial allocation to roll back.
-- **Registry mirrors for the sidecar are provider config only.** Every DinD job starts with an empty image store. The operator sets `registry_mirrors` and `insecure_registries` in the provider config (see [Registry mirrors for the sidecar](#registry-mirrors-for-the-sidecar)); no `extra_specs` key carries them, so a pool admin cannot redirect a sidecar's pulls.
+- **Registry mirrors for the sidecar are provider config only.** Unless its pool uses the [DinD image cache](#dind_cache-dind-image-cache), every DinD job starts with an empty image store. The operator sets `registry_mirrors` and `insecure_registries` in the provider config (see [Registry mirrors for the sidecar](#registry-mirrors-for-the-sidecar)); no `extra_specs` key carries them, so a pool admin cannot redirect a sidecar's pulls.
 - **Memory is positive only and rejected, not clamped.** A `runner_memory`/`dind_memory` over the configured (or flavor-resolved) ceiling is rejected with a clear error; it is never silently reduced. A request at or below the ceiling is accepted, and an unset ceiling (unlimited) accepts any finite request. A **zero** value in any representation (`"0"`, `"0GiB"`, `"0 B"`) is rejected, because Docker treats a 0 memory limit as unset (unlimited), so accepting it would remove the operator's ceiling.
 - **`extra_env` is fail-closed through an operator allowlist.** The operator lists the variable names a pool may set in `[extra_specs].allowed_env`, which is **empty** by default. A name not on the list is **rejected**, so by default a pool can inject no extra environment at all.
 - **`extra_env` names must match `^[A-Za-z_][A-Za-z0-9_]*$`.** A key containing `=`, whitespace, non-ASCII characters or a leading digit is rejected. Otherwise the key `JIT_CONFIG_ENABLED=false` would reach Docker as `JIT_CONFIG_ENABLED=false=<value>` and set a reserved variable.
@@ -511,6 +511,9 @@ min_free_gib = 10       # below this free space, the scrub wipes the slot and th
 max_idle_days = 14      # slots unused this long are wiped by the GC round; 0 = never
 retain = "pulled"       # "pulled" (default) or "all"
 scrub_timeout_seconds = 300 # 30-600
+untrusted = "wipe"      # "wipe" (default) or "keep"; see "Trusted refs" below
+trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group"]
+untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 ```
 
 | Key | Type | Default | Notes |
@@ -522,6 +525,9 @@ scrub_timeout_seconds = 300 # 30-600
 | `max_idle_days` | integer | `14` | `>= 0`. `0` turns the idle wipe off. A slot volume is never removed by the provider, only emptied. |
 | `retain` | string | `"pulled"` | `pulled` keeps only images whose digest came from a registry. `all` also keeps the build cache of images the jobs built. Every tag is removed either way: a pulled image stays under a `garm-slot-hold-<image ID>` tag, and a job's `docker pull` resolves its usual tag again and reuses the image. |
 | `scrub_timeout_seconds` | integer | `300` | `30`–`600`. The scrub helper is killed after this, and the job falls back to a per-job data root. |
+| `untrusted` | string | `"wipe"` | `wipe`: a slot's state carries forward only from a job that attested a trusted ref; any other job's slot is wiped before the next job. `keep`: no trust check, every job's state carries forward. |
+| `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group"]` | GitHub Actions event names whose jobs may attest a trusted ref. At most 32, each `^[a-z][a-z_]{0,63}$`. |
+| `untrusted_actors` | array of strings | `["dependabot[bot]", "renovate[bot]"]` | Logins whose jobs never attest a trusted ref, matched against both the actor and the triggering actor. At most 32 GitHub logins, optionally with `[bot]`. |
 
 The table is validated only when `enabled = true`, and none of its keys can be
 set from `extra_specs`.
@@ -551,14 +557,59 @@ Who may use it:
   not stay under its name: the scrub removes its tags, Docker then deletes it,
   and the next build of it reuses the cached layers.
 
+**Trusted refs (`untrusted = "wipe"`).** This is defense in depth, not a
+security boundary: it narrows which jobs can leave state for later jobs of the
+pool, but routing untrusted jobs to a pool without `dind_cache` stays the
+primary control. It follows the cache scoping that hosted CI systems use: a
+cache written by a pull-request or feature-branch job is not restored on the
+default branch, and protected branches keep a cache of their own.
+
+- At the lease, the provider marks the slot untrusted with a fresh per-job key
+  and delivers a request (the key, the instance, its create nonce and the two
+  lists) to the runner's filesystem.
+- Before the first step, the runner image's `slot-trust.sh` hook reads the
+  request, deletes it, and writes an attestation signed with the key
+  (HMAC-SHA256 over the instance, the nonce and the verdict). A job is trusted
+  when its event is in `trusted_events`, neither its actor nor its triggering
+  actor is in `untrusted_actors`, and its ref is the repository's default
+  branch (the merge queue's base for `merge_group`).
+- At teardown the provider reads both files. Only when the request is gone
+  and the attestation says trusted with a valid signature does it replace the
+  slot's mark with a trusted record, a never-started `garm-dind-trusted-*`
+  container. A request still present (the hook never ran), a missing,
+  malformed or forged attestation, or a runner already gone leaves no record.
+- At the next lease, the slot keeps its state only when it has a trusted
+  record and no mark; the lease removes the record, so every job must earn it
+  again. Anything else (no record, a mark, a container the provider does not
+  own under either name, a mark that cannot be looked up) wipes the slot
+  first, and a record that cannot be looked up or removed makes the job use a
+  per-job data root instead of the slot. Removing the
+  mark or the record by hand, for example with `docker container prune`, only
+  causes a wipe. A fresh or emptied slot has nothing to wipe.
+
+The hook needs `openssl` or `python3` in the runner image, and `jq` or
+`python3` to read the event payload; the shipped images have them. An image
+without the hook never attests, so its slot is wiped before every job and the
+cache does nothing: set `untrusted = "keep"` for such images only if every job
+of the pool is trusted. Privileged job code can still defeat the check, for
+example by reading the request before the hook runs.
+
 What you see:
 
 - Every DinD create logs one `CreateInstance: DinD data root` line with
   `dind_state=slot` or `dind_state=ephemeral`, the fallback reason, the slot,
   the scrub duration, image and build-cache usage before and after, the actions
-  taken and the free space.
+  taken and the free space. With the trust check on, the actions include
+  `trusted_record_consumed` (the last job attested) or `no_trusted_record`
+  (it did not, so a slot holding data shows `wipe:untrusted`). A record that
+  cannot be looked up or removed falls back with
+  `fallback_reason=trust_record_not_cleared`.
 - The sidecar carries the labels `garm.docker/dind-state` (`slot` or
   `ephemeral`) and, on a slot, `garm.docker/dind-slot` (the slot volume).
+- At teardown, one `teardown: DinD slot trust` line per slot with
+  `slot_trust` and `slot_trust_reason` (for example `hook_not_run`,
+  `no_attestation`, `signature_mismatch`, or the hook's own reason such as
+  `event_not_trusted`).
 - A slot whose job failed to start, or was rolled back, is wiped before the next
   job. A slot that fails twice in a row is skipped until the idle GC round or an
   operator clears it.
@@ -567,7 +618,8 @@ What you see:
 install a release without this feature: an older release rejects the unknown
 `extra_specs` key, and every create of such a pool would fail. The slot volumes
 (`garm-dind-slot-*`) stay behind; remove them with `docker volume rm` once no
-sidecar uses them.
+sidecar uses them, and the trust check's `garm-dind-untrusted-*` and
+`garm-dind-trusted-*` containers with `docker rm`.
 
 ### `[logging]` (persistent log file)
 

@@ -832,6 +832,12 @@ It does **not** exercise:
   does not damage a store or read job annotations; the hook's own end-to-end
   run is recorded under
   [`feat/job-started-hooks` at 85c5542](live-gate-runs.md#featjob-started-hooks-at-85c5542-2026-11-10).
+- The DinD image cache (`[dind_cache]`,
+  [ADR-006](adr/ADR-006-dind-image-cache.md)). Every gate variant leaves it
+  off, so the sidecar always gets a per-job `dind-state` volume. The cache has
+  its own gate plan, with consecutive jobs on one slot (ADR-006, Rollout); its
+  result will be recorded in
+  [live-gate-runs.md](live-gate-runs.md) once it completes.
 
 ## Troubleshooting
 

@@ -62,6 +62,18 @@ type DindCache struct {
 
 	// ScrubTimeoutSeconds bounds the quarantine helper that scrubs a slot.
 	ScrubTimeoutSeconds int `toml:"scrub_timeout_seconds"`
+
+	// TrustedEvents are the GitHub Actions events whose jobs may leave state for
+	// the next job, when they also run on the default branch.
+	TrustedEvents []string `toml:"trusted_events"`
+
+	// UntrustedActors are actors, typically dependency bots, whose jobs never
+	// count as trusted.
+	UntrustedActors []string `toml:"untrusted_actors"`
+
+	// Untrusted is "wipe" (default): a slot is wiped before its next job unless
+	// the last job attested a trusted ref. "keep" turns the check off.
+	Untrusted string `toml:"untrusted"`
 }
 
 // defaultDindCache is applied before decoding, so any key an operator sets wins.
@@ -74,6 +86,9 @@ func defaultDindCache() DindCache {
 		MaxIdleDays:         defaultDindCacheMaxIdleDays,
 		Retain:              DindCacheRetainPulled,
 		ScrubTimeoutSeconds: defaultDindCacheScrubTimeoutSeconds,
+		TrustedEvents:       defaultDindCacheTrustedEvents(),
+		UntrustedActors:     defaultDindCacheUntrustedActors(),
+		Untrusted:           DindCacheUntrustedWipe,
 	}
 }
 
@@ -104,5 +119,5 @@ func (d DindCache) validate() error {
 		return fmt.Errorf("scrub_timeout_seconds must be between %d and %d, got %d",
 			minDindCacheScrubTimeoutSeconds, MaxDindCacheScrubTimeoutSeconds, d.ScrubTimeoutSeconds)
 	}
-	return nil
+	return d.validateTrust()
 }

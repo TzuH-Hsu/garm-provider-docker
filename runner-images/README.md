@@ -212,6 +212,15 @@ dispatcher guards its own commands for that. A check should stay read-only, chea
 wrong, and should treat a missing directory as "nothing to check". Keep every check's output to what the
 developer reading the job log needs.
 
+**The DinD image cache trust hook.** `slot-trust.sh` sits next to the dispatcher, outside `job-started.d/`, and the
+dispatcher runs it before any check and whatever `GARM_JOB_HOOKS` says. It does nothing unless the provider
+delivered a request to `/var/tmp/garm-slot-trust/request`, which only happens for a runner whose DinD sidecar uses
+a cached slot under `[dind_cache].untrusted = "wipe"`. It then deletes the request, decides whether the job runs on
+a trusted ref, and writes a signed attestation that the provider reads at teardown
+([ADR-006](../docs/adr/ADR-006-dind-image-cache.md#amendments)). It needs `openssl` or `python3` to sign, and `jq`
+or `python3` to read the event payload. It prints one plain line and never fails the job. An image without it
+never attests, so the slot is wiped before every job. This is defense in depth, not a boundary.
+
 **Adding a check in a derived image.** Copy a file into the directory, root-owned and not writable by the runner
 user, and leave the rest of the hook in place:
 
