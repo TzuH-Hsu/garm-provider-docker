@@ -94,6 +94,8 @@ func TestMergeProtectionStatus(t *testing.T) {
 		{"past 24 hours a record no longer counts", []ListedProtection{fresh, dead}, []string{"c1"}, ProtectionOK, 1},
 		{"incomplete", []ListedProtection{incomplete}, []string{"c1"}, ProtectionIncomplete, 1},
 		{"unparseable counts as incomplete", []ListedProtection{broken}, []string{"c1"}, ProtectionIncomplete, 1},
+		{"incomplete wins over stale", []ListedProtection{stale, incomplete}, []string{"c1"}, ProtectionIncomplete, 2},
+		{"incomplete wins over stale, either order", []ListedProtection{incomplete, stale}, []string{"c1"}, ProtectionIncomplete, 2},
 		{"an active controller without a record", []ListedProtection{fresh}, []string{"c1", "c2"}, ProtectionUnpublished, 1},
 		{"no records at all", nil, []string{"c1"}, ProtectionUnpublished, 0},
 	}
