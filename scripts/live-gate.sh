@@ -1354,7 +1354,7 @@ imagetools_digest() {
   local ref="$1" out digest
   out="$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' 2>/dev/null)" \
     || die "failed to resolve a digest for ${ref} - is 'docker buildx' available, and can this host reach its registry?"
-  digest="$(printf '%s\n' "${out}" | grep -m1 -oE '"digest": *"sha256:[0-9a-f]{64}"' | grep -oE 'sha256:[0-9a-f]{64}')" || true
+  digest="$(grep -m1 -oE '"digest": *"sha256:[0-9a-f]{64}"' <<<"${out}" | grep -oE 'sha256:[0-9a-f]{64}')" || true
   [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] \
     || die "unexpected output from 'docker buildx imagetools inspect ${ref}': no top-level sha256 digest found (an old or unusual buildx version may format this differently; try upgrading docker buildx)"
   printf '%s' "${digest}"
@@ -2037,7 +2037,7 @@ record_gate_instance() {
     path_is_owned_regular "${f}" \
       || die "${f} must be a regular file owned by you (not a symlink). Remove it and re-run."
     saved="$(head -c 8192 "${f}")"
-    if printf '%s\n' "${saved}" | grep -qxF -- "$1"; then
+    if grep -qxF -- "$1" <<<"${saved}"; then
       return 0
     fi
   fi
@@ -2259,8 +2259,7 @@ container_networks() {
 # container_has_volume_mount succeeds when container "$1" has a named-volume
 # mount of volume "$2" at destination "$3".
 container_has_volume_mount() {
-  docker inspect -f '{{range .Mounts}}{{.Type}}|{{.Name}}|{{.Destination}}{{println}}{{end}}' "$1" \
-    | grep -qxF "volume|$2|$3"
+  grep -qxF "volume|$2|$3" < <(docker inspect -f '{{range .Mounts}}{{.Type}}|{{.Name}}|{{.Destination}}{{println}}{{end}}' "$1")
 }
 
 # container_networks_are_exactly succeeds when container "$1" is attached to
@@ -2311,7 +2310,7 @@ verify_no_extra_privileges() {
     bad "${what}: unexpected CapAdd/Devices/SecurityOpt counts '${extras}' (spec sets none)"
   fi
   ns="$(docker inspect -f '{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.UsernsMode}}' "${cid}")"
-  if printf '%s\n' "${ns}" | grep -qw host; then
+  if grep -qw host <<<"${ns}"; then
     bad "${what}: shares a host namespace (${ns})"
   else
     ok "${what}: no host PID/IPC/UTS/user namespace"
@@ -2396,12 +2395,12 @@ verify_topology() {
     bad "no labeled per-job network found for instance ${instance}"
   else
     ok "per-job network exists and carries garm.docker/resource=job-network (${net_name}; ADR-001/ADR-004 claim marker)"
-    if container_networks "${cid}" | grep -qxF "${net_name}"; then
+    if grep -qxF "${net_name}" < <(container_networks "${cid}"); then
       ok "runner container is attached to the labeled per-job network ${net_name}"
     else
       bad "runner container is NOT attached to the labeled per-job network ${net_name} (attached to: $(container_networks "${cid}" | tr '\n' ' '))"
     fi
-    if container_networks "${cid}" | grep -qx bridge; then
+    if grep -qx bridge < <(container_networks "${cid}"); then
       bad "runner container is attached to the default 'bridge' network"
     else
       ok "runner container is not attached to the default 'bridge' network"
@@ -2508,7 +2507,7 @@ persistent_cache_volumes() {
 verify_no_host_mounts() {
   local cid="$1" what="$2" mount_types
   mount_types="$(docker inspect -f '{{range .Mounts}}{{.Type}}{{"\n"}}{{end}}' "${cid}")"
-  if printf '%s\n' "${mount_types}" | grep -qx bind; then
+  if grep -qx bind <<<"${mount_types}"; then
     bad "${what}: found a bind mount (this provider only creates named volumes and a tmpfs) - check for a docker.sock bind"
   else
     ok "${what}: no host bind mount, no host docker.sock"
@@ -2683,7 +2682,7 @@ verify_dind_topology() {
   fi
   verify_no_host_mounts "${did}" "DinD sidecar"
 
-  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${cid}" | grep -qx 'DOCKER_HOST=unix:///run/docker.sock'; then
+  if grep -qx 'DOCKER_HOST=unix:///run/docker.sock' < <(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${cid}"); then
     ok "runner DOCKER_HOST=unix:///run/docker.sock (the shared socket volume, not a host socket)"
   else
     bad "runner DOCKER_HOST is not unix:///run/docker.sock"
@@ -2715,14 +2714,14 @@ verify_dind_topology() {
   verify_workspace_mount_rw "${did}" "sidecar"
 
   verify_sidecar_mount_set "${cid}" "${did}"
-  if docker inspect -f '{{range .HostConfig.GroupAdd}}{{.}}{{println}}{{end}}' "${cid}" | grep -qx "${DIND_SOCKET_GID}"; then
+  if grep -qx "${DIND_SOCKET_GID}" < <(docker inspect -f '{{range .HostConfig.GroupAdd}}{{.}}{{println}}{{end}}' "${cid}"); then
     ok "runner has supplementary group ${DIND_SOCKET_GID} (the dockerd socket group)"
   else
     bad "runner is missing supplementary group ${DIND_SOCKET_GID} (the unprivileged runner user could not use the socket)"
   fi
   local sns
   sns="$(docker inspect -f '{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.UsernsMode}}' "${did}")"
-  if printf '%s\n' "${sns}" | grep -qw host; then
+  if grep -qw host <<<"${sns}"; then
     bad "sidecar shares a host namespace (${sns})"
   else
     ok "sidecar: no host PID/IPC/UTS/user namespace (privileged, but not sharing host namespaces)"
@@ -2850,7 +2849,7 @@ verify_registry_mirror() {
     bad "docker info in the job does not list ${want_mirror} under Registry Mirrors (got: ${mirrors:-none})"
   fi
   if [[ -n "${GATE_INSECURE_REGISTRY}" ]]; then
-    if docker exec "${cid}" docker info 2>/dev/null | grep -qF -- "${GATE_INSECURE_REGISTRY}"; then
+    if grep -qF -- "${GATE_INSECURE_REGISTRY}" < <(docker exec "${cid}" docker info 2>/dev/null); then
       ok "docker info in the job lists the insecure registry ${GATE_INSECURE_REGISTRY}"
     else
       bad "docker info in the job does not list the insecure registry ${GATE_INSECURE_REGISTRY}"
@@ -2913,7 +2912,7 @@ verify_no_credentials_in_inspect() {
     | sed -E 's/^([A-Za-z0-9_]*(TOKEN|METADATA_URL|CALLBACK_URL)[A-Za-z0-9_]*)=.*/\1=<redacted-by-demo-script>/' \
     | sed 's/^/    /'
 
-  if printf '%s\n' "${env_lines}" | grep -qiE '^[A-Za-z0-9_]*(BEARER_TOKEN|METADATA_URL|CALLBACK_URL)[A-Za-z0-9_]*='; then
+  if grep -qiE '^[A-Za-z0-9_]*(BEARER_TOKEN|METADATA_URL|CALLBACK_URL)[A-Za-z0-9_]*=' <<<"${env_lines}"; then
     bad "found a BEARER_TOKEN/METADATA_URL/CALLBACK_URL-like variable NAME in Config.Env (value withheld above)"
   else
     ok "no BEARER_TOKEN/METADATA_URL/CALLBACK_URL-like variable name in Config.Env"
@@ -3022,14 +3021,14 @@ verify_symlink_compat() {
   local ls_out
   ls_out="$(docker exec "${cid}" ls -la /actions-runner/.runner 2>&1)"
   printf '    %s\n' "${ls_out}"
-  if printf '%s' "${ls_out}" | grep -q -- '-> /run/garm/runner'; then
+  if grep -q -- '-> /run/garm/runner' <<<"${ls_out}"; then
     ok "/actions-runner/.runner is a symlink -> /run/garm/runner (ADR-002 verification item)"
   else
     bad "/actions-runner/.runner is NOT a symlink to /run/garm/runner - see ADR-002's documented fallback (docs/adr/ADR-002-runner-image-and-jit-delivery.md)"
   fi
 
   if [[ "$(docker inspect -f '{{.State.Running}}' "${cid}" 2>/dev/null)" == "true" ]]; then
-    if docker top "${cid}" 2>/dev/null | grep -qiE 'run\.sh|Runner\.Listener'; then
+    if grep -qiE 'run\.sh|Runner\.Listener' < <(docker top "${cid}" 2>/dev/null); then
       ok "runner process appears to be running (docker top matched run.sh/Runner.Listener)"
     else
       warn "container is Running but docker top did not match run.sh/Runner.Listener - it may still be starting, or the process name differs; check manually with 'docker top ${cid}'"
