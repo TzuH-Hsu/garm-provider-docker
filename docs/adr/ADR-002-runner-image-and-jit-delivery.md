@@ -101,6 +101,11 @@ start-up and crashes (`FileNotFoundException`, exit 134), as observed on a live 
 credential files from the writable layer if `config.sh` fails. This path is implemented but has not been
 verified against a real GARM pool.
 
+*Amendment, 2026-12-06:* the live gate has since verified this path against a real GARM pool with
+`disable_jit_config`, on GARM v0.2.1 at 950607f (2026-11-09) and on GARM v0.2.2 at c409929 (2026-12-03), both
+times with a runner image built from the checkout ([`live-gate-runs.md`](../live-gate-runs.md)). GARM lists such a
+runner as `pending` for its whole life, because status reporting is JIT-only (see "Status reporting").
+
 The registration token is the one delivered file that must not stay on the tmpfs. The delivery exec runs as
 the runner user, so the file is readable by job steps, which also have passwordless sudo, and a registration
 token can register further runners in the same scope while it is valid. Unlike the JIT files it does not

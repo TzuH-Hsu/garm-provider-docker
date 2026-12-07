@@ -71,9 +71,13 @@ Earlier versions are described on the
   ref (`[dind_cache].untrusted = "wipe"`, the default). The runner image's
   job-started hook attests, with an HMAC keyed by a per-job secret, whether the
   job's event is in `trusted_events`, its actor is not in `untrusted_actors`
-  (dependency bots by default) and its ref is the default branch. Any other
-  job, a job whose hook did not run, and a runner image without the hook leave
-  the slot to be wiped before the next job. This is defense in depth, not a
+  (dependency bots by default) and its ref is the default branch. The check
+  fails closed: a slot keeps its state only while a host-side trusted record
+  (a never-started `garm-dind-trusted-*` container) proves its last job
+  attested, and every lease consumes the record. Any other job, a job whose
+  hook did not run, a runner image without the hook, and a marker or record
+  removed by `docker container prune` leave the slot to be wiped before the
+  next job. This is defense in depth, not a
   security boundary: keep routing untrusted jobs to a pool without the cache.
   `untrusted = "keep"` turns it off.
 - DinD sidecars on a slot get a 30-second stop timeout, so the daemon can shut
@@ -97,6 +101,18 @@ Earlier versions are described on the
   are all trusted; see [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
   `pip`, `uv` and `npm` are specified but rejected in this release.
   **Downgrading:** remove `dep_cache` from every pool's `extra_specs` first.
+- A build can stamp the version with `-X main.Version`, as the GARM container
+  image does for every provider it bundles. `GetVersion` reports that value when
+  it is set; release builds still stamp `internal/version.Version`.
+- `[logging] level` sets the log level in the provider config: `debug`,
+  `info`, `warn` (or `warning`) or `error`, the values of GARM's own
+  `[logging] log_level`. Unset means `info`, as before. GARM never passes a
+  variable whose name starts with `GARM` to an external provider, so
+  `GARM_PROVIDER_DOCKER_LOG_LEVEL` could reach GARM's calls only through a
+  wrapper script. The variable still works and, when set to a known level,
+  overrides the config; an unknown value is ignored rather than replacing the
+  configured level with `info`. An invalid `level` fails the config load. The status watcher logs
+  at the level of the call that started it.
 
 ### Changed
 
@@ -104,6 +120,17 @@ Earlier versions are described on the
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
   pre-check receives `GITHUB_ENV`.
+
+### Fixed
+
+- A pool whose `arch` differs from the Docker host's is rejected. No pull or
+  container create passes a platform, so the daemon runs every image for its
+  own architecture: an `arm64` pool on an amd64 host ran amd64 runners labeled
+  `arm64`, and jobs that targeted one architecture silently ran on the other.
+  `CreateInstance` now compares the pool's `arch` with the `Arch` the daemon
+  reports in its version, before it changes anything on the host, and fails
+  if the two differ or the daemon's architecture cannot be read. Use a
+  separate provider entry and Docker host for each architecture.
 
 ## [0.2.13] - 2026-12-03
 

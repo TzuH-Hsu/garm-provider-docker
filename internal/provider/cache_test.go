@@ -168,6 +168,9 @@ func TestCreateInstanceFailsClosedWhenExternalsEvictedDuringCreate(t *testing.T)
 	if _, err := fake.ContainerInspect(context.Background(), spec.RunnerContainerName("cache-job")); err == nil {
 		t.Error("the runner container was left present after a fail-closed create")
 	}
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("rolled-back runner removed without its anonymous volumes: %v", fake.KeptVolumes)
+	}
 
 	// No LABELED externals cache remains (the original was evicted), but the
 	// unlabeled auto-created replacement is NOT deleted (never delete unprovable):
@@ -297,6 +300,9 @@ func TestRevalidateTransientInspectErrorDoesNotDeleteWarmCache(t *testing.T) {
 	// unverified cache tree.
 	if _, err := fake.ContainerInspect(context.Background(), spec.RunnerContainerName("newh1-job")); err == nil {
 		t.Error("the runner container was left present after a fail-closed create")
+	}
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("rolled-back runner removed without its anonymous volumes: %v", fake.KeptVolumes)
 	}
 }
 

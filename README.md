@@ -41,6 +41,10 @@ is the small executable GARM runs to create and remove runners. Give it a
 machine with Docker and you have self-hosted runners with fresh resources for
 every job.
 
+**Status:** pre-1.0, with one maintainer. The live gate runs real GitHub jobs
+through GARM v0.2.1 and v0.2.2 on `linux/amd64`; see
+[verification status](#verification-status).
+
 ## Highlights
 
 - **A fresh set of resources for every job.** Each job gets its own bridge
@@ -53,6 +57,14 @@ every job.
   never mounted into a job.
 - **Caches that survive between jobs.** Toolcache and pnpm store volumes persist
   per repository, and are never deleted automatically.
+- **An opt-in DinD image cache.** Off by default. A repository's
+  `privileged-sidecar` pool can keep its Docker daemon's pulled images, and
+  with `retain = "all"` its build cache, in persistent slots between jobs.
+  Each slot is scrubbed of the previous job's containers, volumes and networks
+  before the next job, and by default only a job on the default branch, with
+  a trusted event and actor, carries state forward; any other job's slot is
+  wiped. See the
+  [config reference](docs/config-reference.md#dind_cache-dind-image-cache).
 - **Ready-made runner images.** Ubuntu 24.04 and 26.04 images are published for
   `linux/amd64` and `linux/arm64`, with SBOM and provenance attestations.
 - **No extra services.** One static binary that GARM runs when it needs it.
@@ -87,7 +99,7 @@ Docker socket.
 [releases page](https://github.com/TzuH-Hsu/garm-provider-docker/releases).
 
 ```sh
-VERSION=<version>   # for example v0.2.8
+VERSION=<version>   # for example v0.2.13
 BASE=https://github.com/TzuH-Hsu/garm-provider-docker/releases/download/$VERSION
 curl -fsSLO "$BASE/garm-provider-docker_${VERSION}_linux_amd64"
 curl -fsSLO "$BASE/SHA256SUMS"
@@ -96,9 +108,10 @@ sudo install -D -m 0755 "garm-provider-docker_${VERSION}_linux_amd64" \
   /opt/garm/providers.d/garm-provider-docker
 ```
 
-Releases that include a `.sigstore.json` file also carry signed build
-provenance. With the [GitHub CLI](https://cli.github.com/), check that a binary
-was built by this repository's release workflow:
+Releases from v0.2.13 on also carry signed build provenance, attached as a
+`.sigstore.json` file; earlier releases have none. With the
+[GitHub CLI](https://cli.github.com/), check that a binary was built by this
+repository's release workflow:
 
 ```sh
 gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \
@@ -156,7 +169,7 @@ are containers, so they share the host's kernel.
 |---|---|---|
 | `none` (default) | An unprivileged container, no Docker daemon | Container isolation only |
 | `privileged-sidecar` | A private Docker daemon in a privileged container | **None against malicious job code: it can get root on the host** |
-| `sysbox-runc` | A private Docker daemon without `--privileged`; needs Sysbox on the host | Narrower than privileged; not covered by the live test |
+| `sysbox-runc` | A private Docker daemon without `--privileged`; needs Sysbox on the host | Narrower than privileged; not covered by the live gate |
 
 Keep these in mind too:
 
@@ -165,14 +178,21 @@ Keep these in mind too:
 - Jobs have passwordless `sudo` inside their own container, and outbound
   network access by default.
 - Jobs for the same repository share caches, so one job can affect a later one.
-- Never let the host Docker daemon listen on TCP.
+- With the opt-in DinD image cache, a pool's later jobs also see the images an
+  earlier job left in its daemon. Only jobs on a trusted ref carry this state
+  forward, but a trusted job can still plant an image the next one runs, so
+  enable it only on pools whose jobs are all trusted.
+- Runner and DinD containers have no CPU or PID limits, and memory limits only
+  if you set them, so one job can starve the others on the host.
+- Never let the host Docker daemon listen on TCP. The provider has no TLS
+  client settings, so `docker_host` should be the local Unix socket.
 
 Read [ADR-001](docs/adr/ADR-001-dind-strategy.md) before enabling DinD. To report
 a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Verification status
 
-The [live test](docs/live-gate.md) runs real GitHub jobs through a real GARM, and
+The [live gate](docs/live-gate.md) runs real GitHub jobs through a real GARM, and
 its results are in the [recorded runs](docs/live-gate-runs.md). I also run this
 provider for my own private repositories, on the first row's setup.
 
@@ -193,7 +213,7 @@ provider for my own private repositories, on the first row's setup.
 Use `interface_version = "v0.1.0"` on GARM v0.2.1 and earlier. GARM v0.2.1 has a
 bug in its v0.1.1 `ListInstances` wrapper, fixed by
 [cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878) in GARM v0.2.2.
-The provider supports both interface versions. The live test still registers
+The provider supports both interface versions. The live gate still registers
 it with `v0.1.0`, also on GARM v0.2.2, so `v0.1.1` with GARM has not been tested
 end to end.
 
@@ -206,12 +226,15 @@ v0.2.2. See
 ## Documentation
 
 - [How it works](docs/how-it-works.md): job resources, DinD modes, caches, runner status
-- [Installation](docs/install.md): binary, images, building from source, GARM in a container
-- [Host requirements](docs/hosts.md): filesystems, address pools, capacity
+- [Installation](docs/install.md): binary, images, building from source, GARM in a container,
+  [upgrading](docs/install.md#upgrade) and [uninstalling](docs/install.md#uninstall)
+- [Host requirements](docs/hosts.md): Docker access, filesystems, address pools, capacity
+- [Troubleshooting](docs/troubleshooting.md): common errors and where the logs are
 - [Configuration reference](docs/config-reference.md) and [full example](examples/config.full.toml)
 - [Runner images](runner-images/README.md)
 - [Image pulls in DinD jobs](docs/dind-image-pulls.md) and [package store installs](docs/package-store-installs.md)
-- [GARM provider contract](docs/garm-contract.md) and [design decisions](docs/adr/)
+- [GARM provider contract](docs/garm-contract.md) and [design decisions](docs/adr/README.md)
+- [Changelog](CHANGELOG.md), [security policy](SECURITY.md) and [release process](RELEASING.md)
 
 ## Contributing
 

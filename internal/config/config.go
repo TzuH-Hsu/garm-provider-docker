@@ -160,6 +160,9 @@ func (c Config) Validate() error {
 	if err := c.validateDepCache(); err != nil {
 		return fmt.Errorf("[dep_cache]: %w", err)
 	}
+	if err := c.Logging.validate(); err != nil {
+		return fmt.Errorf("[logging]: %w", err)
+	}
 
 	return nil
 }
