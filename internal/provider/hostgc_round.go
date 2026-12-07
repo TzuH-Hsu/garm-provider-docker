@@ -135,7 +135,7 @@ func runHostGCProcess(req hostGCRoundRequest, claim bool, out io.Writer) int {
 		return hostGCExitOK
 	}
 	if claim && cfg.Logging.File != "" {
-		defer installFileLogger(cfg.Logging.File, logging.LevelFromEnv().String()).Close()
+		defer installFileLogger(cfg.Logging.File, logging.ResolveLevel(cfg.Logging.Level).String()).Close()
 	}
 	cli, err := newHostGCClient(cfg.DockerHost)
 	if err != nil {
