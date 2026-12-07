@@ -130,7 +130,7 @@ func (p *Provider) dropExpiredTombstone(ctx context.Context, volume string, t *c
 		"volume", volume, "created", t.Created, "hold", timing.TombstoneHold)
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := p.cli.ContainerRemove(rmCtx, t.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := p.cli.ContainerRemove(rmCtx, t.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		slog.WarnContext(ctx, "could not remove an expired reclaim tombstone; it no longer blocks creates",
 			"container_id", t.ID, "volume", volume, "error", err)
 	}

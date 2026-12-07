@@ -127,6 +127,10 @@ func TestHostGCActWipesASupersededToolcacheVolume(t *testing.T) {
 	if _, err := fake.ContainerInspect(context.Background(), hostgc.WipeHelperName(vol)); err == nil {
 		t.Fatal("the wipe helper must be removed")
 	}
+	// The helper and the tombstone run the runner image, which may declare a VOLUME.
+	if len(fake.KeptVolumes) != 0 {
+		t.Fatalf("containers removed without their anonymous volumes: %v", fake.KeptVolumes)
+	}
 	var helper docker.CreatedContainer
 	for _, c := range fake.Created {
 		if c.Name == hostgc.WipeHelperName(vol) {

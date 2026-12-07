@@ -430,6 +430,10 @@ func TestHostGCRoundReplacesANotStartedPlaceholder(t *testing.T) {
 	if _, ok := hostgc.ParseNotices(labels)[hostgc.NoticeNoReaper]; !ok {
 		t.Fatalf("the placeholder's notice must be kept, labels = %v", labels)
 	}
+	// The placeholder is built from the runner image, which may declare a VOLUME.
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("containers removed without their anonymous volumes: %v", fake.KeptVolumes)
+	}
 }
 
 func TestHostGCRoundDoesNotReplaceACompletedResult(t *testing.T) {
