@@ -10,6 +10,8 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+## [0.2.14] - 2026-12-07
+
 ### Added
 
 - An opt-in cross-job image cache for `privileged-sidecar` DinD
@@ -20,9 +22,10 @@ Earlier versions are described on the
   network-less helper scrubs the slot: it removes the previous job's
   containers, volumes, networks, plugins and swarm state, removes every tag
   (pulled images stay under a hold tag, and the next pull reuses them), keeps
-  only pulled images by default (`retain = "pulled"`), and trims the slot to `max_size_gib`. A slot
-  that fails a scrub, or whose job failed to start, is wiped before it is used
-  again; when anything else fails, the job falls back to a per-job data root.
+  only pulled images by default (`retain = "pulled"`), and trims the slot to
+  `max_size_gib`. A slot that fails a scrub, or whose job failed to start, is
+  wiped before it is used again; when anything else fails, the job falls back
+  to a per-job data root.
   Idle slots are wiped after `max_idle_days`, and the provider never removes a
   slot volume. Each DinD create logs one `CreateInstance: DinD data root` line,
   and the sidecar carries the `garm.docker/dind-state` and
@@ -58,8 +61,8 @@ Earlier versions are described on the
   `GARM_PROVIDER_DOCKER_LOG_LEVEL` could reach GARM's calls only through a
   wrapper script. The variable still works and, when set to a known level,
   overrides the config; an unknown value is ignored rather than replacing the
-  configured level with `info`. An invalid `level` fails the config load. The status watcher logs
-  at the level of the call that started it.
+  configured level with `info`. An invalid `level` fails the config load. The
+  status watcher logs at the level of the call that started it.
 
 ### Fixed
 
@@ -70,7 +73,10 @@ Earlier versions are described on the
   `CreateInstance` now compares the pool's `arch` with the `Arch` the daemon
   reports in its version, before it changes anything on the host, and fails
   if the two differ or the daemon's architecture cannot be read. Use a
-  separate provider entry and Docker host for each architecture.
+  separate provider entry and Docker host for each architecture. Before
+  upgrading, check that the `os_arch` of every pool and scale set on the
+  provider matches its Docker host, because a mismatched one stops getting
+  runners.
 
 ## [0.2.13] - 2026-12-03
 
@@ -241,7 +247,8 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...HEAD
+[0.2.14]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.10...v0.2.11
