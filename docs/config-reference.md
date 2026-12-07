@@ -27,7 +27,7 @@ the command line yourself. On GARM <= v0.2.1 register the provider with
 `interface_version = "v0.1.0"` (GARM v0.2.1's v0.1.1 `ListInstances` wrapper
 misreports every successful list as an error; fixed upstream by
 [cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878), released in
-GARM v0.2.2; see the README's "Register with GARM" section).
+GARM v0.2.2; see the README's [Compatibility](../README.md#compatibility) section).
 
 ```sh
 # The extra_specs JSON Schema (draft-07)
@@ -86,7 +86,7 @@ they are rejected rather than silently ignored.
 
 - **`allowed_dind_modes` ceiling, fail-closed by default.** The operator's `allowed_dind_modes` is the final word on `dind_mode`, and it **defaults to `["none"]`**: DinD is unavailable on a host whose config never mentions it, so no pool's `extra_specs.dind_mode` can obtain a privileged sidecar by omission. To enable DinD you must widen the ceiling *and* set `dind_image`, for example `allowed_dind_modes = ["none", "privileged-sidecar"]`. Read ADR-001's "Residual risk" section first: a privileged sidecar is root-equivalent on the host for the jobs that run in it. `dind_mode` itself must be a member of this list, so widening the ceiling is also what makes a non-`none` `dind_mode` load at all. No pool's `extra_specs.dind_mode` can escalate past it.
 - **A DinD mode with no `dind_image` is rejected before any Docker work.** Config load already requires `dind_image` when the *config's own* `dind_mode` is non-`none`, but that cannot see a pool's `extra_specs`. If a pool selects a DinD mode within a widened ceiling on a host that has no `dind_image` set, `CreateInstance` rejects it up front, before the orphan sweep, the claim network, the volumes or the credential fetch, rather than failing at the sidecar image pull with a partial allocation to roll back.
-- **Registry mirrors for the sidecar are provider config only.** Every DinD job starts with an empty image store. The operator sets `registry_mirrors` and `insecure_registries` in the provider config (see [Registry mirrors for the sidecar](#registry-mirrors-for-the-sidecar)); no `extra_specs` key carries them, so a pool admin cannot redirect a sidecar's pulls.
+- **Registry mirrors for the sidecar are provider config only.** Unless its pool uses the [DinD image cache](#dind_cache-dind-image-cache), every DinD job starts with an empty image store. The operator sets `registry_mirrors` and `insecure_registries` in the provider config (see [Registry mirrors for the sidecar](#registry-mirrors-for-the-sidecar)); no `extra_specs` key carries them, so a pool admin cannot redirect a sidecar's pulls.
 - **Memory is positive only and rejected, not clamped.** A `runner_memory`/`dind_memory` over the configured (or flavor-resolved) ceiling is rejected with a clear error; it is never silently reduced. A request at or below the ceiling is accepted, and an unset ceiling (unlimited) accepts any finite request. A **zero** value in any representation (`"0"`, `"0GiB"`, `"0 B"`) is rejected, because Docker treats a 0 memory limit as unset (unlimited), so accepting it would remove the operator's ceiling.
 - **`extra_env` is fail-closed through an operator allowlist.** The operator lists the variable names a pool may set in `[extra_specs].allowed_env`, which is **empty** by default. A name not on the list is **rejected**, so by default a pool can inject no extra environment at all.
 - **`extra_env` names must match `^[A-Za-z_][A-Za-z0-9_]*$`.** A key containing `=`, whitespace, non-ASCII characters or a leading digit is rejected. Otherwise the key `JIT_CONFIG_ENABLED=false` would reach Docker as `JIT_CONFIG_ENABLED=false=<value>` and set a reserved variable.
@@ -181,16 +181,67 @@ Rejected examples (each fails closed, before any container is created):
 { "extra_env": { "JIT_CONFIG_ENABLED=false": "x" } } // '=' in the key
 ```
 
+## Environment variables
+
+The provider reads its settings from the config file, not from the
+environment, with the exceptions below. GARM does not hand its own environment
+to a provider. It starts the provider with the `GARM_*` variables it sets for
+every call ([garm-contract.md](garm-contract.md#invocation)), plus the
+variables of its own process whose names start with an entry in the
+`[provider.external]` `environment_variables` list (exact names or prefixes;
+see GARM's [provider documentation](https://github.com/cloudbase/garm/blob/main/doc/providers.md)).
+Two rules of GARM's apply, checked in the source of GARM v0.2.1 and v0.2.2 on
+2026-12-06:
+
+- GARM never passes a variable whose name starts with `GARM` this way, even
+  when it is listed.
+- GARM v0.2.2 also passes the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+  `NO_PROXY`, either case) without being asked. GARM v0.2.1 passes them only
+  when they are listed.
+
+```toml
+[[provider]]
+  name = "docker_local"
+  provider_type = "external"
+  [provider.external]
+    provider_executable = "/opt/garm/providers.d/garm-provider-docker"
+    config_file = "/etc/garm/garm-provider-docker.toml"
+    interface_version = "v0.1.0"
+    environment_variables = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+```
+
+| Variable | Effect |
+|---|---|
+| `GARM_PROVIDER_DOCKER_LOG_LEVEL` | Log level for stderr and the [`[logging]` file](#logging-persistent-log-file): `debug`, `info`, `warn` or `warning`, `error`, in any case. When set to one of these it overrides [`[logging] level`](#logging-persistent-log-file); unset, blank or any other value leaves the configured level, which defaults to `info`. The detached status watcher logs at the level of the call that started it. Because the name starts with `GARM`, GARM's `environment_variables` cannot pass it; it takes effect when you run the binary yourself, or through a wrapper script (below). |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (either case) | Go's standard proxy settings. They apply to the provider's requests to GARM's metadata and callback URLs, and to a `tcp://` `docker_host`; a `unix://` socket never goes through a proxy. They are passed on to the status watcher (see [`[status_report]`](#status_report-runner-status-reported-to-garm)). They do not reach runner containers. |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Go's system root CA locations on Linux, used to check GARM's metadata and callback URLs over HTTPS together with the `ca-cert-bundle` GARM sends. Passed on to the status watcher. |
+| `GODEBUG` | Go runtime settings. Passed on to the status watcher. |
+
+To change the level of every GARM call, set [`[logging] level`](#logging-persistent-log-file).
+When the variable is needed instead, point `provider_executable` at a small
+wrapper that sets it and replaces itself with the provider:
+
+```sh
+#!/bin/sh
+GARM_PROVIDER_DOCKER_LOG_LEVEL=debug exec /opt/garm/providers.d/garm-provider-docker "$@"
+```
+
+The Docker client does not read `DOCKER_HOST`, `DOCKER_CERT_PATH` or any other
+`DOCKER_*` variable: it is built from `docker_host` alone. Runner containers
+never inherit the provider's environment; what they get is set by the provider
+and, within the [`allowed_env`](#extra_specs-the-extra_env-allowlist) allowlist, by
+`extra_specs.extra_env`.
+
 ## Provider config (TOML)
 
-[`examples/config.full.toml`](../examples/config.full.toml) lists every key with its default, and
+[`examples/config.full.toml`](../examples/config.full.toml) lists every key, with its default or, for the few keys its header names, an illustrative value, and
 [`examples/config.minimal.toml`](../examples/config.minimal.toml) is the smallest valid file (only
 `runner_image`). A test loads both. The loader ignores unknown keys, so a misspelled key is silently ignored
 in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 
 | Key | Default | Notes |
 |---|---|---|
-| `docker_host` | `unix:///var/run/docker.sock` | The provider's own connection to the Docker host. Not settable from `extra_specs`. |
+| `docker_host` | `unix:///var/run/docker.sock` | The provider's own connection to the Docker host. Not settable from `extra_specs`. Use a local `unix://` socket. A `tcp://` address is accepted, but the provider has no TLS client settings, so it would talk plain, unauthenticated HTTP to a daemon listening on TCP, which [hosts.md](hosts.md#docker-daemon) rules out. |
 | `runner_image` | required | Must be pinned by a `sha256` digest. |
 | `allow_unpinned_runner_image`, `allow_unpinned_dind_image` | `false` | Development only. Each relaxes the digest rule for one image. |
 | `dind_mode` | `none` | `none`, `privileged-sidecar` or `sysbox-runc`. Must be in `allowed_dind_modes`. |
@@ -213,6 +264,7 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `[dind_cache]` | off | The DinD image cache. See below. |
 | `[host_gc]` | `mode = "log"` | Host space management. See below. |
 | `[logging]` `file` | unset | See below. |
+| `[logging]` `level` | `info` | `debug`, `info`, `warn` (or `warning`), `error`. `GARM_PROVIDER_DOCKER_LOG_LEVEL` overrides it. See below. |
 | `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`. Unset fields use the top-level value. |
 
 ### Registry mirrors for the sidecar
@@ -470,7 +522,7 @@ untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 | `enabled` | bool | `false` | The ceiling. With it off, `ValidatePoolInfo` rejects `dind_cache`, and a pool that still has it gets a per-job data root. |
 | `slots_per_pool` | integer | `1` | `1`–`8`. A job that finds every slot leased falls back to a per-job data root. |
 | `max_size_gib` | integer | `20` | `>= 1`. Images and build cache above this are pruned at the scrub. |
-| `min_free_gib` | integer | `10` | `>= 0`. When free space on the host's Docker data root is below this after the scrub, the leased slot is wiped and so is the largest idle slot of this provider that holds data (by recorded usage, then the oldest lease). `0` turns the check off. |
+| `min_free_gib` | integer | `10` | `>= 0`. When free space on the host's Docker data root is below this after the scrub, the leased slot is wiped and so is the largest idle slot of this provider that holds data (by recorded usage, then the oldest lease), unless the create is too close to the orphan sweep's in-flight deadline to finish that wipe, when it is skipped and logged as `low_free_idle_wipe_skipped_deadline`. `0` turns the check off. |
 | `max_idle_days` | integer | `14` | `>= 0`. `0` turns the idle wipe off. A slot volume is never removed by the provider, only emptied. |
 | `retain` | string | `"pulled"` | `pulled` keeps only images whose digest came from a registry. `all` also keeps the build cache of images the jobs built. Every tag is removed either way: a pulled image stays under a `garm-slot-hold-<image ID>` tag, and a job's `docker pull` resolves its usual tag again and reuses the image. |
 | `scrub_timeout_seconds` | integer | `300` | `30`–`600`. The scrub helper is killed after this, and the job falls back to a per-job data root. |
@@ -500,9 +552,11 @@ Who may use it:
   ```
 
   The labels are examples; use the labels of your two pools.
-- **Keep `retain = "pulled"`** unless the jobs need their own build output in
-  the next job. With `all`, a built image stays until the size cap or the idle
-  wipe removes it.
+- **Keep `retain = "pulled"`** unless the jobs rebuild the same images, so the
+  next job's build finds its layers in the build cache. With `all`, the build
+  cache stays until the size cap or the idle wipe removes it. A built image does
+  not stay under its name: the scrub removes its tags, Docker then deletes it,
+  and the next build of it reuses the cached layers.
 
 **Trusted refs (`untrusted = "wipe"`).** This is defense in depth, not a
 security boundary: it narrows which jobs can leave state for later jobs of the
@@ -520,11 +574,19 @@ default branch, and protected branches keep a cache of their own.
   when its event is in `trusted_events`, neither its actor nor its triggering
   actor is in `untrusted_actors`, and its ref is the repository's default
   branch (the merge queue's base for `merge_group`).
-- At teardown the provider reads both files. The slot's mark is cleared only
-  when the request is gone and the attestation says trusted with a valid
-  signature. A request still present (the hook never ran), a missing,
-  malformed or forged attestation, or a runner already gone leaves the mark,
-  and the next lease wipes the slot.
+- At teardown the provider reads both files. Only when the request is gone
+  and the attestation says trusted with a valid signature does it replace the
+  slot's mark with a trusted record, a never-started `garm-dind-trusted-*`
+  container. A request still present (the hook never ran), a missing,
+  malformed or forged attestation, or a runner already gone leaves no record.
+- At the next lease, the slot keeps its state only when it has a trusted
+  record and no mark; the lease removes the record, so every job must earn it
+  again. Anything else (no record, a mark, a container the provider does not
+  own under either name, a mark that cannot be looked up) wipes the slot
+  first, and a record that cannot be looked up or removed makes the job use a
+  per-job data root instead of the slot. Removing the
+  mark or the record by hand, for example with `docker container prune`, only
+  causes a wipe. A fresh or emptied slot has nothing to wipe.
 
 The hook needs `openssl` or `python3` in the runner image, and `jq` or
 `python3` to read the event payload; the shipped images have them. An image
@@ -538,7 +600,11 @@ What you see:
 - Every DinD create logs one `CreateInstance: DinD data root` line with
   `dind_state=slot` or `dind_state=ephemeral`, the fallback reason, the slot,
   the scrub duration, image and build-cache usage before and after, the actions
-  taken and the free space.
+  taken and the free space. With the trust check on, the actions include
+  `trusted_record_consumed` (the last job attested) or `no_trusted_record`
+  (it did not, so a slot holding data shows `wipe:untrusted`). A record that
+  cannot be looked up or removed falls back with
+  `fallback_reason=trust_record_not_cleared`.
 - The sidecar carries the labels `garm.docker/dind-state` (`slot` or
   `ephemeral`) and, on a slot, `garm.docker/dind-slot` (the slot volume).
 - At teardown, one `teardown: DinD slot trust` line per slot with
@@ -553,7 +619,8 @@ What you see:
 install a release without this feature: an older release rejects the unknown
 `extra_specs` key, and every create of such a pool would fail. The slot volumes
 (`garm-dind-slot-*`) stay behind; remove them with `docker volume rm` once no
-sidecar uses them.
+sidecar uses them, and the trust check's `garm-dind-untrusted-*` and
+`garm-dind-trusted-*` containers with `docker rm`.
 
 ### `[host_gc]` (host space management)
 
@@ -726,12 +793,30 @@ file = "/var/log/garm-provider-docker/provider.log"
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `file` | string | unset | Absolute path; the directory must already exist and be writable by the user GARM runs the provider as |
+| `level` | string | `info` | `debug`, `info`, `warn` (or its alias `warning`) or `error`, in lower case. Applies to stderr and `file` alike. Any other value fails every call when the config loads |
+
+**Log level.** `level` takes the values of GARM's own `[logging] log_level`, so
+both can be read the same way:
+
+```toml
+[logging]
+level = "debug"
+```
+
+The environment variable `GARM_PROVIDER_DOCKER_LOG_LEVEL`, when set to one of
+these levels in any case, overrides `level` (the environment overrides the
+file). An empty, blank or unknown value counts as unset, so a typo there never
+replaces the configured level. It is also the only
+setting for the few lines logged before the config loads, which otherwise use
+`info`. GARM never passes a variable whose name starts with `GARM` to an external
+provider, even when it is listed in `[provider.external] environment_variables`,
+so for GARM's calls `level` is the supported setting; the variable is for running
+the binary by hand or from a wrapper script.
 
 How it behaves:
 
 - **Same lines as stderr.** The file gets the same slog text format, the same
-  level (`GARM_PROVIDER_DOCKER_LOG_LEVEL`, default `info`; GARM passes it on only
-  if it is listed in `[provider.external] environment_variables`) and the same
+  level (see **Log level** above) and the same
   redaction as stderr; stderr keeps receiving every line too. Each line starts
   with a `time=` field.
 - **Opened per call.** The provider is exec'd once per GARM call, so it opens the

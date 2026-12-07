@@ -80,6 +80,52 @@ func TestCreateInstanceCarriesLogSettingsToTheWatcher(t *testing.T) {
 	}
 }
 
+// TestCreateInstanceCarriesTheEffectiveLogLevelToTheWatcher: the watcher logs
+// at the level of the call that started it, which is the environment override
+// when set and the [logging] level otherwise.
+func TestCreateInstanceCarriesTheEffectiveLogLevelToTheWatcher(t *testing.T) {
+	tests := []struct {
+		name       string
+		env        string
+		envUnset   bool
+		configured string
+		want       string
+	}{
+		{name: "config level, env unset", envUnset: true, configured: "warn", want: "WARN"},
+		{name: "config level, env empty", env: "", configured: "debug", want: "DEBUG"},
+		{name: "env overrides config", env: "error", configured: "debug", want: "ERROR"},
+		{name: "unknown env falls back to config", env: "verbose", configured: "warn", want: "WARN"},
+		{name: "neither set means info", envUnset: true, configured: "", want: "INFO"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(logging.LevelEnvVar, tt.env)
+			if tt.envUnset {
+				if err := os.Unsetenv(logging.LevelEnvVar); err != nil {
+					t.Fatal(err)
+				}
+			}
+			meta := newJITMetadataServer(t)
+			defer meta.Close()
+			cb, _ := newStatusCallbackServer(t, nil)
+			p, _ := newTestProvider(t)
+			p.cfg.Logging.File = "/var/log/garm-provider-docker/provider.log"
+			p.cfg.Logging.Level = tt.configured
+			var got statusWatchRequest
+			p.spawnStatusWatcher = func(_ context.Context, req statusWatchRequest) error {
+				got = req
+				return nil
+			}
+			if _, err := p.CreateInstance(context.Background(), statusBootstrap(meta.URL, cb.URL)); err != nil {
+				t.Fatalf("CreateInstance: %v", err)
+			}
+			if got.LogLevel != tt.want {
+				t.Errorf("request LogLevel = %q, want %q", got.LogLevel, tt.want)
+			}
+		})
+	}
+}
+
 func TestCreateInstanceSendsNoLogSettingsWithoutLogFile(t *testing.T) {
 	t.Setenv(logging.LevelEnvVar, "debug")
 	meta := newJITMetadataServer(t)

@@ -97,6 +97,24 @@ func TestCreateSlotLeaseStartFailureRemovesTheLease(t *testing.T) {
 	if countContainers(t, fake) != 0 {
 		t.Errorf("a lease that failed to start was left behind")
 	}
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("the lease was removed without its anonymous volume: %v", fake.KeptVolumes)
+	}
+}
+
+func TestRemoveSlotContainerRemovesItsAnonymousVolume(t *testing.T) {
+	m, fake := newManager(t)
+	id, won, err := m.CreateSlotLease(context.Background(), spec.DindSlotLeaseName(testSlotVolume), "docker:dind", nil, testSlotVolume)
+	if err != nil || !won {
+		t.Fatalf("CreateSlotLease = (%v, %v), want won", won, err)
+	}
+	if err := m.RemoveSlotContainer(context.Background(), id); err != nil {
+		t.Fatalf("RemoveSlotContainer returned unexpected error: %v", err)
+	}
+	if countContainers(t, fake) != 0 || len(fake.KeptVolumes) != 0 {
+		t.Errorf("containers = %d, kept volumes = %v; want the lease gone with its anonymous volume",
+			countContainers(t, fake), fake.KeptVolumes)
+	}
 }
 
 func TestOtherSlotReferencesExcludesSelfAndOtherVolumes(t *testing.T) {

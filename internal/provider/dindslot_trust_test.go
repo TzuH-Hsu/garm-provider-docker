@@ -135,6 +135,9 @@ func TestDeleteInstanceClearsTheMarkerOfATrustedJob(t *testing.T) {
 	if containerExists(t, fake, spec.DindSlotUntrustedName(job.slot)) {
 		t.Error("a trusted job's slot kept its untrusted marker")
 	}
+	if slices.Contains(fake.KeptVolumes, spec.DindSlotUntrustedName(job.slot)) {
+		t.Error("the marker was removed without its anonymous volume, which piles up one per job")
+	}
 }
 
 func TestDeleteInstanceKeepsTheMarkerUnlessTheJobAttestsTrust(t *testing.T) {
@@ -264,8 +267,10 @@ func TestTheNextLeaseWipesAnUntrustedSlotAndMarksItAgain(t *testing.T) {
 	if len(scrubs) != 2 {
 		t.Fatalf("scrub helpers = %d, want 2", len(scrubs))
 	}
-	if !strings.Contains(strings.Join(scrubs[0].Entrypoint, " "), "UNTRUSTED=0") {
-		t.Error("the first lease of a fresh slot ran an untrusted scrub")
+	// A fresh slot has no trusted record either: its scrub runs untrusted, and the
+	// script skips the wipe of its empty data root.
+	if !strings.Contains(strings.Join(scrubs[0].Entrypoint, " "), "UNTRUSTED=1") || !slices.Contains(first.actions, trustActionNoRecord) {
+		t.Errorf("first lease: actions %v; want an untrusted scrub with no trusted record", first.actions)
 	}
 	if !strings.Contains(strings.Join(scrubs[1].Entrypoint, " "), "UNTRUSTED=1") {
 		t.Error("the lease after an unattested job did not wipe the slot")
@@ -356,5 +361,8 @@ func TestDindSlotGCWipeClearsTheMarker(t *testing.T) {
 	}
 	if containerExists(t, fake, spec.DindSlotUntrustedName(slot)) {
 		t.Error("a wiped slot kept its untrusted marker")
+	}
+	if slices.Contains(fake.KeptVolumes, spec.DindSlotUntrustedName(slot)) {
+		t.Error("the marker was removed without its anonymous volume")
 	}
 }

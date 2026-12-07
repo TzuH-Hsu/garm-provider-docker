@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/mount"
@@ -46,6 +47,15 @@ type FakeClient struct {
 	containers map[string]*fakeContainer
 	networks   map[string]*fakeNetwork
 	volumes    map[string]*fakeVolume
+
+	// ServerArch is the Arch ServerVersion reports. NewFakeClient sets "amd64".
+	ServerArch string
+
+	// ServerVersionErr, when set, is returned by ServerVersion.
+	ServerVersionErr error
+
+	// ServerVersionCalls counts ServerVersion calls.
+	ServerVersionCalls int
 
 	// PulledImages records every ImagePull ref, in call order.
 	PulledImages []string
@@ -166,6 +176,10 @@ type FakeClient struct {
 	// RemoveOrder records every successful removal, in order, as "container:<id>",
 	// "volume:<name>" or "network:<id>".
 	RemoveOrder []string
+
+	// KeptVolumes records the name of every container removed without RemoveVolumes,
+	// which on a real daemon leaves the container's anonymous volumes behind.
+	KeptVolumes []string
 
 	// CreateHook, when set, runs at the start of every ContainerCreate, before the name
 	// check, so a test can occupy a name in the window between another caller's
@@ -313,10 +327,23 @@ func NewFakeClient() *FakeClient {
 		volumes:       make(map[string]*fakeVolume),
 		PresentImages: make(map[string]bool),
 		ImageLabels:   make(map[string]map[string]string),
+		ServerArch:    "amd64",
 	}
 }
 
 var _ Client = (*FakeClient)(nil)
+
+// ServerVersion reports ServerArch as Arch, or ServerVersionErr. It counts every call.
+func (f *FakeClient) ServerVersion(_ context.Context) (types.Version, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ServerVersionCalls++
+	if f.ServerVersionErr != nil {
+		return types.Version{}, f.ServerVersionErr
+	}
+	return types.Version{Os: "linux", Arch: f.ServerArch}, nil
+}
 
 // find resolves a container by ID, then by name. Callers hold f.mu.
 func (f *FakeClient) find(idOrName string) *fakeContainer {
@@ -815,7 +842,7 @@ func (f *FakeClient) ContainerInspect(_ context.Context, containerID string) (co
 }
 
 // ContainerRemove deletes the container, found by ID or name.
-func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, _ container.RemoveOptions) error {
+func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, options container.RemoveOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -834,6 +861,9 @@ func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, _ co
 	delete(f.containers, c.id)
 	c.wakeLogFollowers()
 	f.RemoveOrder = append(f.RemoveOrder, "container:"+c.id)
+	if !options.RemoveVolumes {
+		f.KeptVolumes = append(f.KeptVolumes, c.name)
+	}
 	return nil
 }
 

@@ -174,6 +174,11 @@ insecure_registries = ["registry.lan.example:5001"]
 #   # "teardown: DinD sidecar IO" line and the host GC round's lines. See
 #   # docs/config-reference.md.
 #   file = "/var/log/garm-provider-docker/provider.log"
+#   # Log level for stderr and the file: "debug", "info", "warn" (or
+#   # "warning") or "error", as in GARM's own [logging] log_level. Default:
+#   # "info". GARM_PROVIDER_DOCKER_LOG_LEVEL, when valid, overrides it, but GARM
+#   # never passes GARM* variables to a provider, so set the level here.
+#   level = "info"
 
 [status_report]
   # Runner status reporting to GARM's instance callback, made by the provider.
@@ -184,6 +189,9 @@ insecure_registries = ["registry.lan.example:5001"]
   # the runner stays "installing" and GARM's runner_bootstrap_timeout applies.
   # GARM v0.2.1 scale sets need this. The runner container never sees the
   # instance token or the callback URL.
+  # Exception: when GARM runs in a container whose PID 1 is not an init, the
+  # watcher could not be reaped, so the provider waits inside CreateInstance
+  # instead, up to timeout_seconds. Run GARM's container with an init.
   # Default: 90. Range 0-600; 0 turns status reporting off.
   timeout_seconds = 90
 
@@ -241,6 +249,8 @@ insecure_registries = ["registry.lan.example:5001"]
   runner_memory = "8GiB"
   dind_memory = "4GiB"
 
+# garm-runner-noble-small below is a hypothetical image, shown only to
+# illustrate a per-flavor runner_image; this project publishes no such image.
 [flavors.small]
   runner_memory = "2GiB"
   dind_memory = "1GiB"

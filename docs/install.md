@@ -7,8 +7,9 @@ Each `vX.Y.Z` tag publishes:
 
 - static `linux/amd64` and `linux/arm64` binaries with a `SHA256SUMS` file, on
   the [releases page](https://github.com/TzuH-Hsu/garm-provider-docker/releases)
-- a signed build provenance attestation for those binaries, attached as
-  `garm-provider-docker_<tag>.sigstore.json`. Older releases have none.
+- from v0.2.13 on, a signed build provenance attestation for those binaries,
+  attached as `garm-provider-docker_<tag>.sigstore.json`. Earlier releases
+  have none.
 - `ghcr.io/tzuh-hsu/garm-provider-docker`, which carries the binary
 - `ghcr.io/tzuh-hsu/garm-runner-noble` (Ubuntu 24.04) and
   `ghcr.io/tzuh-hsu/garm-runner-resolute` (Ubuntu 26.04)
@@ -86,6 +87,26 @@ docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-runner-resolute:latest
 skopeo inspect docker://ghcr.io/tzuh-hsu/garm-runner-noble:latest
 ```
 
+## Inspecting image provenance and SBOMs
+
+The images are built by [`images.yml`](../.github/workflows/images.yml) with
+BuildKit, which attaches an SPDX SBOM and an SLSA provenance record to each
+platform's image. Read them with `docker buildx imagetools inspect`:
+
+```sh
+ref=ghcr.io/tzuh-hsu/garm-runner-resolute:<tag>
+docker buildx imagetools inspect "$ref" --format '{{json .Provenance}}'
+docker buildx imagetools inspect "$ref" --format '{{json .SBOM}}'
+# One platform only:
+docker buildx imagetools inspect "$ref" --format '{{json (index .SBOM "linux/amd64")}}'
+```
+
+The provenance names the repository, the workflow and the commit the image was
+built from. These image attestations are not signed. The signed attestation
+that `gh attestation verify` checks covers the release binaries only (see the
+README's [quick start](../README.md#quick-start)); `release.yml` creates it,
+and `images.yml` signs nothing.
+
 ## Pools
 
 Scale sets are the tested path. To create a pool instead:
@@ -97,5 +118,130 @@ garm-cli pool add --repo <repo> --provider-name docker_local \
 ```
 
 `--image` and `--flavor` are required by `garm-cli` but ignored by this provider.
+GARM's `--flavor` is a different thing from this provider's flavors: to pick a
+`[flavors.<name>]` entry from the provider config, set `"flavor"` in the
+pool's `extra_specs` (for example `--extra-specs '{"flavor": "resolute"}'`).
 Images and resources come from the provider config and, per pool,
 `extra_specs.flavor`. See the [configuration reference](config-reference.md).
+
+## Check the installed version
+
+The provider has no `--version` flag. Ask it the way GARM would, with the
+`GetVersion` command, as the user GARM runs as:
+
+```sh
+GARM_COMMAND=GetVersion \
+GARM_INTERFACE_VERSION=v0.1.0 \
+GARM_CONTROLLER_ID=check \
+GARM_PROVIDER_CONFIG_FILE=/etc/garm/garm-provider-docker.toml \
+  /opt/garm/providers.d/garm-provider-docker
+```
+
+It prints the version on stdout and its log lines on stderr. Release binaries
+report their tag. A binary built with a plain `go build` reports
+`v0.0.0-unknown`, because the version is stamped by the `-ldflags` in
+[`release.yml`](../.github/workflows/release.yml).
+
+The same call is also a config check. Like every GARM call, it loads and
+validates the provider config before it runs the command, so a config the
+binary rejects makes it exit `1` with a `failed to load provider config` line
+that names the problem. It does not contact Docker, so it does not check
+socket access. `GARM_CONTROLLER_ID` only has to be non-empty here.
+
+## Upgrade
+
+GARM starts the provider once per call, and calls overlap, so there is no
+service to stop. GARM also runs the file at `provider_executable` afresh each
+time, so it picks up a new binary without a restart. Restart GARM only when
+you change its own `config.toml`.
+
+1. **Read the [changelog](../CHANGELOG.md)** for every release between yours
+   and the new one. Before `v1.0.0`, a minor release may include breaking
+   changes.
+2. **Download and verify** the new binary as in the README's
+   [quick start](../README.md#quick-start), including
+   `gh attestation verify` for v0.2.13 and later.
+3. **Check your config against the new binary** before it goes live: run the
+   [version check](#check-the-installed-version) above with the downloaded
+   file and your current config. The loader ignores keys it does not know, so
+   a key that a release renamed or removed is not reported. Compare your file
+   with the changelog and the [configuration reference](config-reference.md).
+4. **Replace the binary atomically.** Overwriting the file in place can fail
+   with `Text file busy` while GARM runs it, or let GARM start a half-written
+   file. Install the new file next to the old one, then rename it over the
+   old one; a rename within one filesystem is atomic:
+
+   ```sh
+   sudo install -m 0755 "garm-provider-docker_${VERSION}_linux_amd64" \
+     /opt/garm/providers.d/.garm-provider-docker.new
+   sudo mv -f /opt/garm/providers.d/.garm-provider-docker.new \
+     /opt/garm/providers.d/garm-provider-docker
+   ```
+
+   Calls already running finish with the old binary. A runner status watcher
+   started by the old binary also finishes on its own, within
+   `[status_report].timeout_seconds` plus about 25 seconds.
+5. **Re-pin the runner images.** Each release publishes runner images under
+   its tag, and the live gate runs a release's binary with the runner images
+   of the same tag. Look up the new digests
+   ([Pinning images](#pinning-images)) and update `runner_image` and every
+   `[flavors.*].runner_image`. A new image digest gets a new externals cache
+   volume, keyed on the image. Toolcache and pnpm store volumes are keyed on
+   the image's Ubuntu release, so they carry over while the release stays the
+   same.
+6. **Leave the cache salts alone unless you mean it.** A new
+   `[cache].generation` starts every repository on a new, empty toolcache
+   volume. `[cache].pnpm_major` must match the pnpm major in the runner image
+   (see [runner images](../runner-images/README.md)); change it only together
+   with that. Neither change deletes the old volumes. See
+   [How it works](how-it-works.md#caches) for reclaiming them.
+7. **Run a job** and check the provider's log (see
+   [Troubleshooting](troubleshooting.md#where-the-logs-are)).
+
+## Uninstall
+
+1. **Remove the provider's runners through GARM.** Disable each scale set and
+   pool that uses this provider, scale it to zero, wait until GARM lists no
+   runners for it, and delete it (`garm-cli scaleset update <id>
+   --enabled=false`, then `garm-cli scaleset delete <id>`; for pools,
+   `garm-cli pool update <id> --min-idle-runners 0 --enabled=false` and
+   `garm-cli pool delete <id>`). GARM calls `DeleteInstance` for each runner,
+   which removes its containers, network and job volumes. A non-JIT runner
+   that never ran a job stays `pending`; remove it with `garm-cli runner rm`,
+   and delete its offline registration on GitHub if one remains.
+2. **Remove the `[[provider]]` entry** from GARM's `config.toml` and restart
+   GARM.
+3. **Remove what is left on the Docker host.** Everything the provider
+   creates carries `garm.docker/managed=true` and
+   `garm.docker/controller-id=<your-controller-id>` (`garm-cli controller show`
+   prints the controller ID). After step 1 that is normally only the
+   persistent cache volumes (toolcache, pnpm store, externals and diagnostic
+   logs, named `garm-cache-*`) and a few never-started stamp containers
+   (`garm-diagprune-stamp-*`, `garm-sweep-stamp-*`, `garm-cachegc-stamp-*`).
+   List them first:
+
+   ```sh
+   id=<your-controller-id>
+   docker ps -a --filter label=garm.docker/controller-id="$id"
+   docker network ls --filter label=garm.docker/controller-id="$id"
+   docker volume ls --filter label=garm.docker/controller-id="$id"
+   ```
+
+   Then remove them, containers first, because a volume in use cannot be
+   removed. The cache volumes hold every repository's toolcache and pnpm
+   store, and the runners' diagnostic logs:
+
+   ```sh
+   docker ps -aq --filter label=garm.docker/controller-id="$id" | xargs -r docker rm -f
+   docker network ls -q --filter label=garm.docker/controller-id="$id" | xargs -r docker network rm
+   docker volume ls -q --filter label=garm.docker/controller-id="$id" | xargs -r docker volume rm
+   ```
+
+   If several GARM controllers share the Docker host, the controller ID keeps
+   resources the other controllers created out of these lists. A cache volume
+   can serve more than one controller ([ADR-003](adr/ADR-003-cache-keying-and-lifecycle.md)),
+   so removing one this controller created makes the others start that cache
+   over; `docker volume rm` refuses a volume that a running job has mounted.
+4. **Remove the files:** the binary at `provider_executable`, the provider
+   config, the `[logging]` file if you set one, and the runner and DinD images
+   you pulled (`docker image ls`, `docker image rm`).

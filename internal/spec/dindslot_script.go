@@ -75,8 +75,9 @@ type DindSlotHelperSpec struct {
 	// script removes the previous job's state but never prunes for the cap or wipes.
 	AllowDelete bool
 
-	// Untrusted makes a scrub wipe the slot first, because the job that last used it
-	// left no valid trust attestation. It needs AllowDelete like any other wipe.
+	// Untrusted makes a scrub wipe the slot first, because nothing proves that the job
+	// that last used it attested a trusted ref. It needs AllowDelete like any other
+	// wipe; an empty data root needs no wipe.
 	Untrusted bool
 
 	// TimeoutSeconds is the in-script bound; the helper kills itself at it.
@@ -291,7 +292,8 @@ usage() {
 # digests, by a hold tag in each repository it was pulled from, named after its own
 # ID: Docker drops a repository's digests with its last tag and deletes an image left
 # with no reference. An image with no digest was built, committed or loaded: removed
-# under "pulled", untagged under "all". Every query fails the pass when it fails, so
+# under "pulled", untagged under "all", where Docker then deletes one that had a tag;
+# its layers stay in the build cache. Every query fails the pass when it fails, so
 # an unreadable image list never counts as clean.
 image_pass() {
   apply=$1
@@ -351,6 +353,15 @@ image_step() {
 }
 
 scrub() {
+  # Leave the swarm first: while the node is in one, its docker_gwbridge network is in
+  # use and the network prune below cannot remove it, and its services would restart
+  # the task containers the scrub removes.
+  st=$(docker info --format '{{.Swarm.LocalNodeState}}') || return 1
+  case "$st" in
+  inactive) ;;
+  '') return 1 ;;
+  *) docker swarm leave --force >/dev/null || return 1; act swarm_leave ;;
+  esac
   ids=$(docker ps -aq) || return 1
   if [ -n "$ids" ]; then
     docker rm -f $ids >/dev/null || return 1
@@ -360,12 +371,6 @@ scrub() {
   docker network prune -f >/dev/null || return 1
   p=$(docker plugin ls -q) || return 1
   if [ -n "$p" ]; then docker plugin rm -f $p >/dev/null || return 1; act plugins; fi
-  st=$(docker info --format '{{.Swarm.LocalNodeState}}') || return 1
-  case "$st" in
-  inactive) ;;
-  '') return 1 ;;
-  *) docker swarm leave --force >/dev/null || return 1; act swarm_leave ;;
-  esac
   if [ "$RETAIN" = pulled ]; then docker builder prune -af >/dev/null || return 1; fi
   n=$(image_pass 1) || return 1
   [ "$n" = 0 ] || act "images:$n"
@@ -433,7 +438,15 @@ esac
 if [ "$attempts" -ge 2 ]; then act quarantined; summary; exit 10; fi
 reason=""
 [ "$attempts" -ge 1 ] && reason=dirty
-[ -z "$reason" ] && [ "$UNTRUSTED" = 1 ] && reason=untrusted
+# An untrusted slot is wiped unless its data root is empty: there is nothing to
+# carry forward, so a fresh or GC-wiped slot needs no burst guard.
+if [ -z "$reason" ] && [ "$UNTRUSTED" = 1 ]; then
+  if ! entries=$(ls -A "$D"); then
+    reason=unlistable
+  elif [ -n "$entries" ]; then
+    reason=untrusted
+  fi
+fi
 # A marker or data root that cannot be read is treated as foreign, never as empty.
 if [ -z "$reason" ]; then
   if [ -f "$MARKER" ]; then

@@ -4,11 +4,37 @@ The provider needs a Linux host running Docker Engine. Only amd64 has been teste
 end to end. See the README's
 [verification status](../README.md#verification-status).
 
+A pool's `arch` must match the host's architecture. The provider does not run
+images under emulation, so it rejects a pool whose `arch` differs from the
+daemon's. Serve each architecture from its own host and provider entry.
+
 ## Docker daemon
 
 Never let the daemon listen on TCP (`dockerd -H tcp://...`, or `hosts` in
 `daemon.json`). A TCP-exposed socket bypasses every containment this project
-offers.
+offers. The provider has no TLS client settings, so point `docker_host` at the
+local Unix socket ([config reference](config-reference.md#provider-config-toml)).
+
+**Socket access is root access.** The user GARM runs as must be able to open
+the Docker socket, usually through the `docker` group. Anyone who can use the
+socket can start a privileged container that mounts the host's root
+filesystem, so membership in that group is equivalent to root on the host
+(see Docker's [post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/)
+and [Docker security](https://docs.docker.com/engine/security/)).
+Give it only to GARM's service user, and treat that user, and anyone who can
+act as it, as a host administrator.
+
+**Engine versions.** The [recorded live gate runs](live-gate-runs.md) used
+Docker Engine 29.x (29.9.0 to 29.10.1) on amd64 hosts. Earlier Engine releases
+have not been tested. The provider's Docker client negotiates the API version
+with the daemon when it connects, so a daemon whose API is older than the
+client's is spoken to at the daemon's version.
+
+**cgroups.** The `teardown: DinD sidecar IO` log line
+([dind-image-pulls.md](dind-image-pulls.md#measuring-what-a-job-writes-the-teardown-log-line))
+reads the sidecar's cgroup v2 `io.stat`. On a host without cgroup v2, or where
+that file cannot be read, it falls back to a sample from Docker's stats
+endpoint and logs `written_source=stats` with an `io_stat_error`.
 
 ## Network capacity
 
@@ -75,6 +101,39 @@ percentages are not accepted. A starting point for a host with a 200 GB data dis
 Check the build cache's size with `docker system df` and trim it by hand with
 `docker builder prune`. See Docker's
 [build garbage collection](https://docs.docker.com/build/cache/garbage-collection/).
+
+## DinD image cache slots
+
+The DinD image cache is off by default. With it on, each opted-in pool keeps up
+to `slots_per_pool` slot volumes, named `garm-dind-slot-<repository key>-<pool
+key>-<index>`, for every combination of repository, pool, storage driver and
+DinD mode. They are ordinary named volumes of the host daemon, so they live
+under its data root (`/var/lib/docker/volumes` by default) and share that
+filesystem with every other image, container and volume on the host. See the
+[config reference](config-reference.md#dind_cache-dind-image-cache) for the
+keys.
+
+- **Budget per pool:** `slots_per_pool` × `max_size_gib`, plus what one job
+  writes. `max_size_gib` is checked only when a job leases the slot, after the
+  scrub; a running job can grow its slot past it, and the previous job's
+  containers and volumes stay on disk until the next lease scrubs them or the
+  idle wipe empties the slot. Allocations that fall back to a per-job data
+  root use the usual `dind-state` volumes on top of this.
+- **Low free space:** when the filesystem holding the slot has less than
+  `min_free_gib` free at a lease, the scrub wipes the leased slot and the
+  provider also wipes the largest idle slot of the controller. Large deletes
+  are serialised host-wide, so at most one runs at a time.
+- **Idle and abandoned slots:** a slot not leased for `max_idle_days` is
+  emptied by a GC round that runs at most every 6 hours. A new pool ID, storage
+  driver or DinD mode starts a new slot, and the old one is emptied the same
+  way. An engine `major.minor` update wipes each slot once at its next lease.
+- **Removal is manual:** the provider never removes a slot volume. List them
+  with `docker volume ls --filter label=garm.docker/cache-kind=dind-state` and
+  remove unused ones with `docker volume rm`; a slot leased by a running job is
+  in use and cannot be removed. The trust check's never-started
+  `garm-dind-untrusted-*` and `garm-dind-trusted-*` containers are not
+  removed with a slot; removing them at any time only makes the next lease of
+  their slot wipe it.
 
 ## Sysbox
 

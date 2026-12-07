@@ -89,6 +89,9 @@ func TestReapLeakedHelpersRespectsStateAndAge(t *testing.T) {
 			t.Errorf("%s: reaped=%v, want %v", tc.name, gone, tc.wantReaped)
 		}
 	}
+	if len(fake.KeptVolumes) != 0 {
+		t.Errorf("reaped helpers removed without their anonymous volumes: %v", fake.KeptVolumes)
+	}
 }
 
 // seedHelperScript finds the externals-seed helper recorded in the fake's
