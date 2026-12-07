@@ -38,7 +38,7 @@ pool uses is `extra_specs.flavor`.
 ### What `extra_specs` may set
 
 The schema has `additionalProperties: false` and these keys: `flavor`, `dind_mode`, `runner_memory`,
-`dind_memory`, `storage_driver`, `runner_labels` and `extra_env`. A raw image reference, `docker_host`, a host
+`dind_memory`, `storage_driver`, `runner_labels`, `extra_env` and `dind_cache`. A raw image reference, `docker_host`, a host
 socket mount and the privileged flag have no field at all, so they are absent, which is stronger than denied. The
 managed label set is never settable either.
 
@@ -53,6 +53,11 @@ managed label set is never settable either.
   request. Zero in any spelling (`"0"`, `"0GiB"`) is rejected, because Docker treats a zero memory limit as
   unlimited and accepting it would remove the operator's ceiling.
 - **`storage_driver`** is `overlay2` or `vfs` and defaults to the configured driver.
+- **`dind_cache`** (boolean) opts a pool into the DinD image cache ([ADR-006](ADR-006-dind-image-cache.md)).
+  `[dind_cache].enabled` is its operator ceiling, and the table's retention and size keys are operator-only.
+  `ValidatePoolInfo` rejects it when the ceiling is off or the effective `dind_mode` is not
+  `privileged-sidecar`; `CreateInstance` falls back to a per-job data root in those cases instead of failing,
+  so turning the ceiling off is a safe rollback. Remove it from pools before downgrading to a release without it.
 - **`runner_labels`** are appended to the runner labels without JIT only, since GARM bakes the labels into
   the runner configuration with JIT.
 - **`extra_env`** is governed by two gates. The operator lists the variable names a pool may set in

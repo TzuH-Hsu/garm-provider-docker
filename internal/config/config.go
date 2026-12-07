@@ -70,6 +70,7 @@ type Config struct {
 	Flavors map[string]Flavor `toml:"flavors"`
 
 	Cache        Cache            `toml:"cache"`
+	DindCache    DindCache        `toml:"dind_cache"`
 	ExtraSpecs   ExtraSpecsPolicy `toml:"extra_specs"`
 	StatusReport StatusReport     `toml:"status_report"`
 	Logging      Logging          `toml:"logging"`
@@ -88,7 +89,8 @@ func Load(path string) (Config, error) {
 			EnableJobNetwork: true,
 			Internal:         false,
 		},
-		Cache: defaultCache(),
+		Cache:     defaultCache(),
+		DindCache: defaultDindCache(),
 	}
 
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
@@ -141,6 +143,9 @@ func (c Config) Validate() error {
 	}
 	if err := c.Cache.validate(); err != nil {
 		return fmt.Errorf("[cache]: %w", err)
+	}
+	if err := c.DindCache.validate(); err != nil {
+		return fmt.Errorf("[dind_cache]: %w", err)
 	}
 	if err := c.StatusReport.validate(); err != nil {
 		return fmt.Errorf("[status_report]: %w", err)

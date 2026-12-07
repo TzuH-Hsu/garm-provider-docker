@@ -54,8 +54,9 @@ const (
 
 // runCacheGC is the opportunistic housekeeping pass (ADR-003, Garbage collection). It
 // reaps leaked helpers, logs stale and unprovable cache volumes, and prunes diagnostic
-// logs at most once per diagPruneInterval. It never removes a cache volume and never
-// fails the caller.
+// logs at most once per diagPruneInterval, and wipes idle or quarantined DinD slots at
+// most once per dindSlotGCInterval. It never removes a cache volume and never fails the
+// caller.
 func (p *Provider) runCacheGC(ctx context.Context) {
 	p.reapLeakedHelpers(ctx)
 
@@ -88,6 +89,9 @@ func (p *Provider) runCacheGC(ctx context.Context) {
 	p.pruneDiagVolumes(ctx, runnerImage)
 
 	p.logUnprovableCacheCruft(ctx)
+
+	// Throttled on its own, slower stamp (ADR-006, Size cap and GC).
+	p.runDindSlotGC(ctx)
 }
 
 // logStaleCaches logs one bounded line naming the stale cache volumes and the `docker
@@ -240,7 +244,9 @@ func (p *Provider) reapLeakedHelpers(ctx context.Context) {
 		if !helperReapable(c.State, age, known) {
 			continue
 		}
-		if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		// RemoveVolumes: a DinD slot GC claim runs the dind image, whose VOLUME gives
+		// it an anonymous volume. Named volumes are never removed by it.
+		if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			slog.WarnContext(ctx, "cache GC: failed to reap leaked helper (continuing)", "resource", "container", "container_id", c.ID, "error", err)
 			continue
 		}
@@ -317,7 +323,9 @@ func (p *Provider) runHelperContainer(ctx context.Context, cfg *container.Config
 	defer func() {
 		rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
-		if rerr := p.cli.ContainerRemove(rmCtx, created.ID, container.RemoveOptions{Force: true}); rerr != nil && !cerrdefs.IsNotFound(rerr) {
+		// RemoveVolumes drops any anonymous volume the helper's image declares; the
+		// named volumes it mounted stay.
+		if rerr := p.cli.ContainerRemove(rmCtx, created.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); rerr != nil && !cerrdefs.IsNotFound(rerr) {
 			slog.WarnContext(rmCtx, "failed to remove helper container (continuing)", "resource", "container", "container_name", name, "error", rerr)
 		}
 	}()

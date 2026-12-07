@@ -110,6 +110,11 @@ type FakeClient struct {
 	// RemoveErr, when set, is returned by ContainerRemove.
 	RemoveErr error
 
+	// RemoveErrFunc, when set, is asked with the container's name before each
+	// ContainerRemove of an existing container; a non-nil result is returned and the
+	// container stays. It runs under the fake's lock and must not call into the fake.
+	RemoveErrFunc func(name string) error
+
 	// NetworkCreateErr, when set, is returned by NetworkCreate. No network is recorded
 	// unless NetworkCreateErrLeaks is also true.
 	NetworkCreateErr      error
@@ -153,6 +158,10 @@ type FakeClient struct {
 	// "volume:<name>" or "network:<id>".
 	RemoveOrder []string
 
+	// KeptVolumes records the name of every container removed without RemoveVolumes,
+	// which on a real daemon leaves the container's anonymous volumes behind.
+	KeptVolumes []string
+
 	// CreateHook, when set, runs at the start of every ContainerCreate, before the name
 	// check, so a test can occupy a name in the window between another caller's
 	// duplicate check and its create. This and the other hooks run without the fake's
@@ -176,6 +185,17 @@ type FakeClient struct {
 	// VolumeRemoveHook, when set, runs at the start of every VolumeRemove with the volume
 	// name, so a test can change the store between a caller's list and its remove.
 	VolumeRemoveHook func(name string)
+
+	// HelperResultFunc, when set, decides how a run-to-completion container ends in
+	// ContainerWait: its exit code and what it printed on stdout, recorded as log
+	// lines before the wait returns. ok=false falls back to BatchExitCode. It runs
+	// without the fake's lock.
+	HelperResultFunc func(name string, entrypoint []string) (exitCode int, stdout string, ok bool)
+
+	// ExecOutputContainerFunc, when set, answers ExecOutput before ExecOutputFunc, with
+	// the container's name and mounts, so a test can answer per container. It runs
+	// without the fake's lock.
+	ExecOutputContainerFunc func(ctx context.Context, name string, mounts []mount.Mount, cmd []string) (string, int, error)
 }
 
 // ExecRecord captures one ExecStream call for test assertions.
@@ -219,8 +239,10 @@ type fakeContainer struct {
 	// mounts is HostConfig.Mounts, reported by ContainerInspect under .Mounts.
 	mounts []mount.Mount
 
-	// cmd is Config.Cmd; privileged and runtime are the HostConfig fields of the same name.
+	// cmd is Config.Cmd and entrypoint Config.Entrypoint; privileged and runtime are the
+	// HostConfig fields of the same name.
 	cmd        []string
+	entrypoint []string
 	privileged bool
 	runtime    string
 
@@ -565,6 +587,7 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 		c.image = cfg.Image
 		c.env = append([]string(nil), cfg.Env...)
 		c.cmd = append([]string(nil), cfg.Cmd...)
+		c.entrypoint = append([]string(nil), cfg.Entrypoint...)
 		c.tty = cfg.Tty
 		for k, v := range cfg.Labels {
 			c.labels[k] = v
@@ -738,7 +761,7 @@ func (f *FakeClient) ContainerInspect(_ context.Context, containerID string) (co
 }
 
 // ContainerRemove deletes the container, found by ID or name.
-func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, _ container.RemoveOptions) error {
+func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, options container.RemoveOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -749,9 +772,17 @@ func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, _ co
 	if c == nil {
 		return notFoundf("container %s not found", containerID)
 	}
+	if f.RemoveErrFunc != nil {
+		if err := f.RemoveErrFunc(c.name); err != nil {
+			return err
+		}
+	}
 	delete(f.containers, c.id)
 	c.wakeLogFollowers()
 	f.RemoveOrder = append(f.RemoveOrder, "container:"+c.id)
+	if !options.RemoveVolumes {
+		f.KeptVolumes = append(f.KeptVolumes, c.name)
+	}
 	return nil
 }
 
@@ -765,9 +796,23 @@ func (f *FakeClient) ContainerList(_ context.Context, options container.ListOpti
 		if !options.Filters.MatchKVList("label", c.labels) {
 			continue
 		}
+		if options.Filters.Contains("volume") && !c.mountsAnyVolume(options.Filters.Get("volume")) {
+			continue
+		}
 		out = append(out, c.toContainerSummary())
 	}
 	return out, nil
+}
+
+// mountsAnyVolume reports whether c mounts one of the named volumes, the "volume"
+// list filter. The daemon's filter also matches a mount destination; the fake does not.
+func (c *fakeContainer) mountsAnyVolume(names []string) bool {
+	for _, m := range c.mounts {
+		if m.Type == mount.TypeVolume && slices.Contains(names, m.Source) {
+			return true
+		}
+	}
+	return false
 }
 
 // ContainerWait models a helper container running to completion: a created or
@@ -777,6 +822,8 @@ func (f *FakeClient) ContainerList(_ context.Context, options container.ListOpti
 func (f *FakeClient) ContainerWait(_ context.Context, containerID string, _ container.WaitCondition) (<-chan container.WaitResponse, <-chan error) {
 	statusCh := make(chan container.WaitResponse, 1)
 	errCh := make(chan error, 1)
+
+	exitCode, handled := f.runHelperResult(containerID)
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -797,8 +844,39 @@ func (f *FakeClient) ContainerWait(_ context.Context, containerID string, _ cont
 		}
 		c.wakeLogFollowers()
 	}
-	statusCh <- container.WaitResponse{StatusCode: int64(f.BatchExitCode)}
+	code := f.BatchExitCode
+	if handled {
+		code = exitCode
+	}
+	statusCh <- container.WaitResponse{StatusCode: int64(code)}
 	return statusCh, errCh
+}
+
+// runHelperResult asks HelperResultFunc how containerID ends and records its stdout as
+// log lines. handled is false when no func is set or it declines.
+func (f *FakeClient) runHelperResult(containerID string) (int, bool) {
+	f.mu.Lock()
+	fn := f.HelperResultFunc
+	c := f.find(containerID)
+	var name string
+	var entrypoint []string
+	if c != nil {
+		name, entrypoint = c.name, append([]string(nil), c.entrypoint...)
+	}
+	f.mu.Unlock()
+	if fn == nil || c == nil {
+		return 0, false
+	}
+	code, stdout, ok := fn(name, entrypoint)
+	if !ok {
+		return 0, false
+	}
+	for _, line := range strings.Split(strings.TrimRight(stdout, "\n"), "\n") {
+		if line != "" {
+			f.AppendLog(c.id, LogStdout, line)
+		}
+	}
+	return code, true
 }
 
 // findNetwork resolves a network by ID, then by name. Callers hold f.mu.
@@ -1105,6 +1183,7 @@ func (c *fakeContainer) toContainerSummary() container.Summary {
 		Labels: cloneLabels(c.labels),
 		Status: c.state,
 		State:  c.state,
+		Mounts: c.mountPoints(),
 	}
 }
 

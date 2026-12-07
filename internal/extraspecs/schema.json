@@ -41,6 +41,10 @@
       "items": { "type": "string", "minLength": 1 },
       "description": "Additional GitHub Actions runner labels, appended to the runner's label set. Takes effect only in non-JIT delivery mode; in JIT mode GARM bakes the label set into the runner config server-side, so these are inert there."
     },
+    "dind_cache": {
+      "type": "boolean",
+      "description": "Opt this pool into the cross-job DinD image cache (ADR-006): the sidecar's /var/lib/docker becomes a persistent per-(repository, pool) slot, scrubbed before each job, so images pulled by earlier jobs are reused. Default false. Rejected unless the provider config sets [dind_cache].enabled = true and the effective dind_mode is \"privileged-sidecar\". Only repository-scoped pools get a slot; an organization or enterprise pool falls back to a per-job data root. Enable it only on pools whose jobs are all trusted. A provider binary older than this feature rejects the key, so remove it from the pool before a downgrade."
+    },
     "extra_env": {
       "type": "object",
       "additionalProperties": { "type": "string" },

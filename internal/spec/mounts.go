@@ -236,6 +236,11 @@ type DindContainerSpec struct {
 	// path, and without it JavaScript actions have no Node runtime. Read-only as on the
 	// runner. Empty with the externals cache disabled (ADR-001, "Container jobs").
 	ExternalsVolumeName string
+
+	// StopTimeoutSeconds, when > 0, is the container's StopTimeout. A sidecar on a
+	// persistent DinD slot gets DindSlotStopTimeoutSeconds, so a graceful stop lets
+	// dockerd close its databases before the teardown releases the slot (ADR-006).
+	StopTimeoutSeconds int
 }
 
 // DindRuntimeSelection returns HostConfig.Privileged and HostConfig.Runtime for
