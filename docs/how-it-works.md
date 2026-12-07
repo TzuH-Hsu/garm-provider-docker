@@ -31,7 +31,7 @@ cannot exceed. It defaults to `["none"]`, and DinD also requires a digest-pinned
   containers share one port space.
 - **`sysbox-runc`:** a reduced-privilege alternative for hosts with Sysbox. The
   sidecar keeps its own network namespace, so published ports are reached at
-  `<instance>-dind`. It has no live test coverage.
+  `<instance>-dind`. It has no live gate coverage.
 
 See [ADR-001](adr/ADR-001-dind-strategy.md).
 

@@ -10,7 +10,8 @@ dynamic. The workflow payload, controlled by whoever can open a pull request, is
 influence image selection, mounts, privilege or resource limits.
 
 `extra_specs` is read from the `extra_specs` field of the stdin payload, not from `GARM_POOL_EXTRASPECS`, which
-GARM v0.2.1 leaves empty for scale-set instances ([`garm-contract.md`](../garm-contract.md)).
+GARM v0.2.1 sets to `base64("null")` for scale-set instances on every command except `CreateInstance`, under
+interface `v0.1.1` ([`garm-contract.md`](../garm-contract.md)). Interface `v0.1.0` does not send it at all.
 
 GARM's interface `v0.1.1` defines four optional methods: `GetSupportedInterfaceVersions`, `ValidatePoolInfo`,
 `GetConfigJSONSchema` and `GetExtraSpecsJSONSchema`. GARM v0.2.1 does not call them, but they make a provider
@@ -93,7 +94,7 @@ The published schema does not list the reserved key as a property, and its descr
 ### Reading the GARM environment
 
 Under interface `v0.1.1`, GARM v0.2.1 sends an empty `GARM_POOL_ID` for scale-set `DeleteInstance`,
-`GetInstance`, `StartInstance` and `StopInstance`, and `garm-provider-common` v0.1.9 requires one, so a
+`GetInstance`, `StartInstance` and `StopInstance`, and `garm-provider-common` v0.1.9 through v0.1.11 require one, so a
 scale-set runner could never be deleted. `internal/garmenv` replaces the library's environment reader. It
 mirrors it field for field and delegates every check to the library's own `Validate`, except that an empty
 pool ID is accepted for exactly those four commands, none of which uses it. `CreateInstance` and

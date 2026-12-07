@@ -529,6 +529,11 @@ func TestCreateInstanceRejectsUnsupportedPlatform(t *testing.T) {
 		{"empty os rejected", "", params.Amd64},
 		{"empty arch rejected", params.Linux, ""},
 		{"unknown arch rejected", params.Linux, params.OSArch("riscv64")},
+		{"darwin rejected", params.Darwin, params.Amd64},
+		{"arm rejected", params.Linux, params.Arm},
+		{"ppc64le rejected", params.Linux, params.Ppc64le},
+		{"s390x rejected", params.Linux, params.S390x},
+		{"i386 rejected", params.Linux, params.I386},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -539,11 +544,18 @@ func TestCreateInstanceRejectsUnsupportedPlatform(t *testing.T) {
 			b.OSType = tt.osType
 			b.OSArch = tt.osArch
 
-			if _, err := p.CreateInstance(context.Background(), b); err == nil {
+			_, err := p.CreateInstance(context.Background(), b)
+			if err == nil {
 				t.Fatal("expected an unsupported-platform error, got nil")
+			}
+			if !strings.Contains(err.Error(), "unsupported") {
+				t.Errorf("error = %q, want an unsupported OS type or architecture error", err)
 			}
 			if n := listAll(t, p); n != 0 {
 				t.Errorf("platform rejection left %d containers behind, want 0", n)
+			}
+			if fake.ServerVersionCalls != 0 {
+				t.Errorf("platform rejection queried the daemon %d times, want 0", fake.ServerVersionCalls)
 			}
 			if len(fake.PulledImages) != 0 {
 				t.Errorf("platform rejection must not pull an image, got %v", fake.PulledImages)
@@ -556,7 +568,8 @@ func TestCreateInstanceRejectsUnsupportedPlatform(t *testing.T) {
 }
 
 // TestCreateInstanceAcceptsArm64 is the multi-arch counterpart to the rejection table
-// above: a full create must succeed on an arm64 bootstrap, not merely pass the gate.
+// above: a full create must succeed on an arm64 bootstrap against an arm64 daemon, not
+// merely pass the gate.
 // Driving the whole allocation proves there is no hidden amd64-only assumption behind
 // the gate.
 func TestCreateInstanceAcceptsArm64(t *testing.T) {
@@ -564,6 +577,7 @@ func TestCreateInstanceAcceptsArm64(t *testing.T) {
 	defer srv.Close()
 
 	p, fake := newTestProvider(t)
+	fake.ServerArch = "arm64"
 	b := jitBootstrap(srv.URL)
 	b.OSArch = params.Arm64
 

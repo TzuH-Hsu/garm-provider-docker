@@ -179,6 +179,30 @@ func TestJSONSchemaMatchesLoaderOnRequiredKeys(t *testing.T) {
 			wantOK:   true,
 		},
 		{
+			name:     "[logging] level from GARM's vocabulary accepted",
+			instance: `{"runner_image": "` + runnerRef + `", "logging": {"level": "debug"}}`,
+			toml:     runnerTOML + "[logging]\nlevel = \"debug\"\n",
+			wantOK:   true,
+		},
+		{
+			name:     "[logging] level warning alias accepted",
+			instance: `{"runner_image": "` + runnerRef + `", "logging": {"level": "warning"}}`,
+			toml:     runnerTOML + "[logging]\nlevel = \"warning\"\n",
+			wantOK:   true,
+		},
+		{
+			name:     "[logging] level outside the enum rejected",
+			instance: `{"runner_image": "` + runnerRef + `", "logging": {"level": "verbose"}}`,
+			toml:     runnerTOML + "[logging]\nlevel = \"verbose\"\n",
+			wantOK:   false,
+		},
+		{
+			name:     "[logging] level in upper case rejected",
+			instance: `{"runner_image": "` + runnerRef + `", "logging": {"level": "INFO"}}`,
+			toml:     runnerTOML + "[logging]\nlevel = \"INFO\"\n",
+			wantOK:   false,
+		},
+		{
 			// additionalProperties stays true at the top level because the loader
 			// ignores unknown TOML keys, and the schema must not claim otherwise.
 			name:     "unknown top-level key tolerated, matching the loader",

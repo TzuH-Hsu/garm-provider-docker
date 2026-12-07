@@ -48,6 +48,29 @@ Earlier versions are described on the
   installing an older release. Older releases reject the key, and every create
   of such a pool would fail. Slot volumes (`garm-dind-slot-*`) are left behind;
   remove them by hand once no sidecar uses them.
+- A build can stamp the version with `-X main.Version`, as the GARM container
+  image does for every provider it bundles. `GetVersion` reports that value when
+  it is set; release builds still stamp `internal/version.Version`.
+- `[logging] level` sets the log level in the provider config: `debug`,
+  `info`, `warn` (or `warning`) or `error`, the values of GARM's own
+  `[logging] log_level`. Unset means `info`, as before. GARM never passes a
+  variable whose name starts with `GARM` to an external provider, so
+  `GARM_PROVIDER_DOCKER_LOG_LEVEL` could reach GARM's calls only through a
+  wrapper script. The variable still works and, when set to a known level,
+  overrides the config; an unknown value is ignored rather than replacing the
+  configured level with `info`. An invalid `level` fails the config load. The status watcher logs
+  at the level of the call that started it.
+
+### Fixed
+
+- A pool whose `arch` differs from the Docker host's is rejected. No pull or
+  container create passes a platform, so the daemon runs every image for its
+  own architecture: an `arm64` pool on an amd64 host ran amd64 runners labeled
+  `arm64`, and jobs that targeted one architecture silently ran on the other.
+  `CreateInstance` now compares the pool's `arch` with the `Arch` the daemon
+  reports in its version, before it changes anything on the host, and fails
+  if the two differ or the daemon's architecture cannot be read. Use a
+  separate provider entry and Docker host for each architecture.
 
 ## [0.2.13] - 2026-12-03
 
