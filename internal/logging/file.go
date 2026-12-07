@@ -23,6 +23,15 @@ func NewWithFile(path string) (*slog.Logger, io.Closer) {
 	return NewWithFileAt(path, LevelFromEnv())
 }
 
+// NewConfigured is the logger for the [logging] table: NewWithFileAt(file, level)
+// when file is set, else NewAt(level) with a no-op closer.
+func NewConfigured(file string, level slog.Level) (*slog.Logger, io.Closer) {
+	if file == "" {
+		return NewAt(level), nopCloser{}
+	}
+	return NewWithFileAt(file, level)
+}
+
 // NewWithFileAt is NewWithFile with an explicit level, as NewAt is to New.
 func NewWithFileAt(path string, level slog.Level) (*slog.Logger, io.Closer) {
 	stderrOnly := NewAt(level)

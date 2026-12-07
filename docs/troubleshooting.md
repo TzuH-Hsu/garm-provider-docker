@@ -32,11 +32,12 @@ For the live gate's own failures, see the troubleshooting table in
 | The runner container | The image entrypoint's `[entrypoint]` lines and the runner's own output | `docker logs <runner name>`; the container name is the runner name in lower case |
 | The DinD sidecar | The sidecar's `dockerd` | `docker logs <runner name>-dind` |
 
-The provider logs `key=value` lines through Go's `slog`, at `info` unless
-`GARM_PROVIDER_DOCKER_LOG_LEVEL` says otherwise (`debug`, `info`, `warn` or
-`warning`, `error`). GARM never passes a variable whose name starts with
-`GARM` to a provider, so to change the level of GARM's calls, use the wrapper
-script in [Environment variables](config-reference.md#environment-variables).
+The provider logs `key=value` lines through Go's `slog`, at the level set by
+`[logging] level` (`debug`, `info`, `warn` or `warning`, `error`; default
+`info`). See [`[logging]`](config-reference.md#logging-persistent-log-file).
+`GARM_PROVIDER_DOCKER_LOG_LEVEL` overrides it when you run the binary yourself
+or through a wrapper script, because GARM never passes a variable whose name
+starts with `GARM` to a provider.
 
 A runner that exits before GARM deletes it is logged once with its last 20
 lines of output: `orphan sweep: runner exited on its own`, or

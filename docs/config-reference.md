@@ -210,13 +210,14 @@ Two rules of GARM's apply, checked in the source of GARM v0.2.1 and v0.2.2 on
 
 | Variable | Effect |
 |---|---|
-| `GARM_PROVIDER_DOCKER_LOG_LEVEL` | Log level for stderr and the [`[logging]` file](#logging-persistent-log-file): `debug`, `info`, `warn` or `warning`, `error`, in any case. Unset or any other value means `info`. The detached status watcher logs at the level of the call that started it. Because the name starts with `GARM`, GARM's `environment_variables` cannot pass it; it takes effect when you run the binary yourself, or through a wrapper script (below). |
+| `GARM_PROVIDER_DOCKER_LOG_LEVEL` | Log level for stderr and the [`[logging]` file](#logging-persistent-log-file): `debug`, `info`, `warn` or `warning`, `error`, in any case. When set to one of these it overrides [`[logging] level`](#logging-persistent-log-file); unset, blank or any other value leaves the configured level, which defaults to `info`. The detached status watcher logs at the level of the call that started it. Because the name starts with `GARM`, GARM's `environment_variables` cannot pass it; it takes effect when you run the binary yourself, or through a wrapper script (below). |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (either case) | Go's standard proxy settings. They apply to the provider's requests to GARM's metadata and callback URLs, and to a `tcp://` `docker_host`; a `unix://` socket never goes through a proxy. They are passed on to the status watcher (see [`[status_report]`](#status_report-runner-status-reported-to-garm)). They do not reach runner containers. |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | Go's system root CA locations on Linux, used to check GARM's metadata and callback URLs over HTTPS together with the `ca-cert-bundle` GARM sends. Passed on to the status watcher. |
 | `GODEBUG` | Go runtime settings. Passed on to the status watcher. |
 
-To run every GARM call at another log level, point `provider_executable` at a
-small wrapper that sets the variable and replaces itself with the provider:
+To change the level of every GARM call, set [`[logging] level`](#logging-persistent-log-file).
+When the variable is needed instead, point `provider_executable` at a small
+wrapper that sets it and replaces itself with the provider:
 
 ```sh
 #!/bin/sh
@@ -259,6 +260,7 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `[extra_specs]` `allowed_env` | empty | See above. |
 | `[status_report]` `timeout_seconds` | `90` | `0` to `600`. |
 | `[logging]` `file` | unset | See below. |
+| `[logging]` `level` | `info` | `debug`, `info`, `warn` (or `warning`), `error`. `GARM_PROVIDER_DOCKER_LOG_LEVEL` overrides it. See below. |
 | `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`. Unset fields use the top-level value. |
 
 ### Registry mirrors for the sidecar
@@ -504,12 +506,30 @@ file = "/var/log/garm-provider-docker/provider.log"
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `file` | string | unset | Absolute path; the directory must already exist and be writable by the user GARM runs the provider as |
+| `level` | string | `info` | `debug`, `info`, `warn` (or its alias `warning`) or `error`, in lower case. Applies to stderr and `file` alike. Any other value fails every call when the config loads |
+
+**Log level.** `level` takes the values of GARM's own `[logging] log_level`, so
+both can be read the same way:
+
+```toml
+[logging]
+level = "debug"
+```
+
+The environment variable `GARM_PROVIDER_DOCKER_LOG_LEVEL`, when set to one of
+these levels in any case, overrides `level` (the environment overrides the
+file). An empty, blank or unknown value counts as unset, so a typo there never
+replaces the configured level. It is also the only
+setting for the few lines logged before the config loads, which otherwise use
+`info`. GARM never passes a variable whose name starts with `GARM` to an external
+provider, even when it is listed in `[provider.external] environment_variables`,
+so for GARM's calls `level` is the supported setting; the variable is for running
+the binary by hand or from a wrapper script.
 
 How it behaves:
 
 - **Same lines as stderr.** The file gets the same slog text format, the same
-  level (`GARM_PROVIDER_DOCKER_LOG_LEVEL`, default `info`; GARM does not pass
-  it on, see [Environment variables](#environment-variables)) and the same
+  level (see **Log level** above) and the same
   redaction as stderr; stderr keeps receiving every line too. Each line starts
   with a `time=` field.
 - **Opened per call.** The provider is exec'd once per GARM call, so it opens the

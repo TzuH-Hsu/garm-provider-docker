@@ -87,7 +87,7 @@ func (p *Provider) reportRunnerStatus(ctx context.Context, b params.BootstrapIns
 	}
 	if file := p.cfg.Logging.File; file != "" {
 		req.LogFile = file
-		req.LogLevel = logging.LevelFromEnv().String()
+		req.LogLevel = logging.ResolveLevel(p.cfg.Logging.Level).String()
 	}
 	if err := p.spawnStatusWatcher(ctx, req); err != nil {
 		slog.WarnContext(ctx, "CreateInstance: could not start the runner status watcher; the runner stays pending (continuing)",

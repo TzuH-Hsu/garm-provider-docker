@@ -15,6 +15,15 @@ Earlier versions are described on the
 - A build can stamp the version with `-X main.Version`, as the GARM container
   image does for every provider it bundles. `GetVersion` reports that value when
   it is set; release builds still stamp `internal/version.Version`.
+- `[logging] level` sets the log level in the provider config: `debug`,
+  `info`, `warn` (or `warning`) or `error`, the values of GARM's own
+  `[logging] log_level`. Unset means `info`, as before. GARM never passes a
+  variable whose name starts with `GARM` to an external provider, so
+  `GARM_PROVIDER_DOCKER_LOG_LEVEL` could reach GARM's calls only through a
+  wrapper script. The variable still works and, when set to a known level,
+  overrides the config; an unknown value is ignored rather than replacing the
+  configured level with `info`. An invalid `level` fails the config load. The status watcher logs
+  at the level of the call that started it.
 
 ## [0.2.13] - 2026-12-03
 
