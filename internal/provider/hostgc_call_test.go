@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/hostgc"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/logging"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
@@ -365,5 +367,44 @@ func TestPublishProtectionWritesNoRecordsOnUnreadableHistory(t *testing.T) {
 	}
 	if n := len(recordVolumes(t, fake)); n != 1 {
 		t.Fatalf("%d records, want only the malformed one", n)
+	}
+}
+
+// TestHostGCRoundRequestCarriesTheEffectiveLogLevel: a detached round logs at the
+// level the call resolved from [logging] level and the environment override, so a
+// configured debug level shows the round's per-volume and per-image decisions.
+func TestHostGCRoundRequestCarriesTheEffectiveLogLevel(t *testing.T) {
+	tests := []struct {
+		name       string
+		env        string
+		envUnset   bool
+		configured string
+		want       string
+	}{
+		{name: "config level, env unset", envUnset: true, configured: "debug", want: "DEBUG"},
+		{name: "config error level, env unset", envUnset: true, configured: "error", want: "ERROR"},
+		{name: "env overrides config", env: "warn", configured: "debug", want: "WARN"},
+		{name: "unknown env falls back to config", env: "verbose", configured: "debug", want: "DEBUG"},
+		{name: "neither set means info", envUnset: true, configured: "", want: "INFO"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(logging.LevelEnvVar, tt.env)
+			if tt.envUnset {
+				if err := os.Unsetenv(logging.LevelEnvVar); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, _, _, starts := newHostGCProvider(t)
+			p.cfg.Logging.File = "/var/log/garm/provider.log"
+			p.cfg.Logging.Level = tt.configured
+			p.housekeep(context.Background(), "ListInstances")
+			if starts.count() != 1 {
+				t.Fatalf("%d rounds started, want 1", starts.count())
+			}
+			if got := starts.reqs[0].LogLevel; got != tt.want {
+				t.Errorf("request LogLevel = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
