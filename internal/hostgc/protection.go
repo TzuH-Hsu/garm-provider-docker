@@ -127,7 +127,8 @@ const (
 // ProtectionSet is the union of every live protection record on the host.
 type ProtectionSet struct {
 	// Status is ProtectionOK only when every live record is fresh and complete and
-	// every active controller has one. Anything else keeps volumes log-only.
+	// every active controller has one. Anything else keeps volumes log-only. When
+	// records are both stale and incomplete, Status is ProtectionIncomplete.
 	Status string
 	// Entries counts the live records, one per provider entry config.
 	Entries int
@@ -177,11 +178,13 @@ func MergeProtection(records []ListedProtection, activeControllers []string, now
 			return set
 		}
 	}
+	// Incomplete wins over stale: image removal tolerates a stale record, whose
+	// identities are still in the union, but never an unknown identity.
 	switch {
-	case stale:
-		set.Status = ProtectionStale
 	case incomplete:
 		set.Status = ProtectionIncomplete
+	case stale:
+		set.Status = ProtectionStale
 	}
 	return set
 }
