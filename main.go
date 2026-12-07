@@ -15,9 +15,17 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/garmenv"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/logging"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/provider"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/version"
 )
 
+// Version is empty unless the build stamps it with -X main.Version, as the
+// GARM container image does for every provider it bundles. Release builds
+// stamp internal/version.Version instead.
+var Version string
+
 func main() {
+	version.UseMainStamp(Version)
+
 	// The detached status watcher is this binary re-executed with a hidden
 	// argument. It reads its request from stdin, not GARM's environment.
 	if len(os.Args) == 2 && os.Args[1] == provider.StatusWatcherArg {
