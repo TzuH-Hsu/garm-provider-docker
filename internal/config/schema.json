@@ -196,11 +196,16 @@
     "logging": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Optional persistent log destination next to stderr. GARM keeps a provider's stderr only when the call fails, so a successful call's log lines are lost unless a file is set. Config-only, never an extra_specs channel.",
+      "description": "Log level, and an optional persistent log destination next to stderr. GARM keeps a provider's stderr only when the call fails, so a successful call's log lines are lost unless a file is set. Config-only, never an extra_specs channel.",
       "properties": {
         "file": {
           "type": "string",
           "description": "Absolute path the provider appends every log line to, in the same text format and at the same level as stderr. Unset or empty disables it (stderr output is unchanged). Opened per invocation with O_APPEND|O_CREATE and mode 0640; the directory must already exist. A relative or unwritable path never fails a GARM call: the provider warns once on stderr and continues. Lines logged before the config is loaded go to stderr only. Rotate with logrotate copytruncate."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["", "debug", "info", "warn", "warning", "error"],
+          "description": "Log level for stderr and the log file: GARM's own [logging] log_level values (\"debug\", \"info\", \"warn\", \"error\"), plus \"warning\" as an alias of \"warn\". Unset or empty means \"info\". The GARM_PROVIDER_DOCKER_LOG_LEVEL environment variable, when set to one of these levels in any case, overrides it (an empty or unknown value is ignored), and only that variable affects lines logged before the config is loaded. GARM never passes a variable whose name starts with GARM to a provider, so this key is the supported way to set the level of GARM's calls. The detached status watcher logs at the level of the call that started it."
         }
       }
     }
