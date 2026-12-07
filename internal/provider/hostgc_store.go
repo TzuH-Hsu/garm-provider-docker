@@ -131,7 +131,7 @@ func (p *Provider) removeByID(ctx context.Context, list []container.Summary) (in
 	var errs []error
 	removed := 0
 	for _, c := range list {
-		if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			errs = append(errs, fmt.Errorf("removing %s: %w", summaryName(c), err))
 			continue
 		}
@@ -229,7 +229,7 @@ func (p *Provider) replacePlaceholderResult(ctx context.Context, name, image str
 		return false, nil
 	}
 	merged := notices.Merge(hostgc.ParseNotices(labels))
-	if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		return false, fmt.Errorf("removing the placeholder %s: %w", name, err)
 	}
 	return p.createResult(ctx, name, image, sum, merged)
