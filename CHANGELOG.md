@@ -48,6 +48,17 @@ Earlier versions are described on the
   configured level with `info`. An invalid `level` fails the config load. The status watcher logs
   at the level of the call that started it.
 
+### Fixed
+
+- A pool whose `arch` differs from the Docker host's is rejected. No pull or
+  container create passes a platform, so the daemon runs every image for its
+  own architecture: an `arm64` pool on an amd64 host ran amd64 runners labeled
+  `arm64`, and jobs that targeted one architecture silently ran on the other.
+  `CreateInstance` now compares the pool's `arch` with the `Arch` the daemon
+  reports in its version, before it changes anything on the host, and fails
+  if the two differ or the daemon's architecture cannot be read. Use a
+  separate provider entry and Docker host for each architecture.
+
 ## [0.2.13] - 2026-12-03
 
 ### Security

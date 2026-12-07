@@ -4,6 +4,10 @@ The provider needs a Linux host running Docker Engine. Only amd64 has been teste
 end to end. See the README's
 [verification status](../README.md#verification-status).
 
+A pool's `arch` must match the host's architecture. The provider does not run
+images under emulation, so it rejects a pool whose `arch` differs from the
+daemon's. Serve each architecture from its own host and provider entry.
+
 ## Docker daemon
 
 Never let the daemon listen on TCP (`dockerd -H tcp://...`, or `hosts` in

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/mount"
@@ -38,6 +39,15 @@ type FakeClient struct {
 	containers map[string]*fakeContainer
 	networks   map[string]*fakeNetwork
 	volumes    map[string]*fakeVolume
+
+	// ServerArch is the Arch ServerVersion reports. NewFakeClient sets "amd64".
+	ServerArch string
+
+	// ServerVersionErr, when set, is returned by ServerVersion.
+	ServerVersionErr error
+
+	// ServerVersionCalls counts ServerVersion calls.
+	ServerVersionCalls int
 
 	// PulledImages records every ImagePull ref, in call order.
 	PulledImages []string
@@ -290,10 +300,23 @@ func NewFakeClient() *FakeClient {
 		volumes:       make(map[string]*fakeVolume),
 		PresentImages: make(map[string]bool),
 		ImageLabels:   make(map[string]map[string]string),
+		ServerArch:    "amd64",
 	}
 }
 
 var _ Client = (*FakeClient)(nil)
+
+// ServerVersion reports ServerArch as Arch, or ServerVersionErr. It counts every call.
+func (f *FakeClient) ServerVersion(_ context.Context) (types.Version, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ServerVersionCalls++
+	if f.ServerVersionErr != nil {
+		return types.Version{}, f.ServerVersionErr
+	}
+	return types.Version{Os: "linux", Arch: f.ServerArch}, nil
+}
 
 // find resolves a container by ID, then by name. Callers hold f.mu.
 func (f *FakeClient) find(idOrName string) *fakeContainer {
