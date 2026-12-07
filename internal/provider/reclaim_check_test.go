@@ -153,6 +153,9 @@ func TestExpiredTombstoneWithoutHelperPassesAndIsRemovedByID(t *testing.T) {
 			if !slices.Equal(fake.removed, []string{id}) {
 				t.Fatalf("removed refs = %v, want only the tombstone's ID %s", fake.removed, id)
 			}
+			if len(fake.KeptVolumes) != 0 {
+				t.Fatalf("tombstone removed without its anonymous volumes: %v", fake.KeptVolumes)
+			}
 			if strings.Count(logs.String(), "expired reclaim tombstone ignored") != 1 {
 				t.Fatalf("want one expiry warning, logs:\n%s", logs.String())
 			}

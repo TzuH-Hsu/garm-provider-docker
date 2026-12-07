@@ -172,7 +172,7 @@ func (r *hostGCRound) startAndWaitWipe(ctx context.Context, volume, id string) w
 func (r *hostGCRound) removeWipeHelper(ctx context.Context, id, name string) {
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := r.p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := r.p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		slog.WarnContext(rmCtx, "host GC round: could not remove the wipe helper; the leaked-helper reaper removes it later", "container_name", name, "error", err)
 	}
 }
@@ -227,7 +227,7 @@ func (r *hostGCRound) releaseTombstone(ctx context.Context, id, volume string) b
 		slog.WarnContext(rmCtx, "host GC round: not releasing a tombstone that could not be confirmed", "container_id", id, "volume", volume, "error", err)
 		return false
 	}
-	if err := r.p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := r.p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		slog.WarnContext(rmCtx, "host GC round: could not release a tombstone; a later round retries", "container_id", id, "volume", volume, "error", err)
 		return false
 	}
