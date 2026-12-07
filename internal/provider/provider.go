@@ -4,8 +4,10 @@ package provider
 
 import (
 	"fmt"
+	"sync"
 
 	executionv011 "github.com/cloudbase/garm-provider-common/execution/v0.1.1"
+	"github.com/cloudbase/garm-provider-common/params"
 	"github.com/docker/docker/api/types/filters"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
@@ -28,6 +30,11 @@ type Provider struct {
 	// spawnStatusWatcher starts idle detection for a runner. It defaults to
 	// startStatusWatcher; WithInProcessStatusWatcher replaces it.
 	spawnStatusWatcher statusWatcherFunc
+
+	// hostArch caches the daemon's arch after the first successful dockerHostArch.
+	// A failed query is not cached.
+	hostArchMu sync.Mutex
+	hostArch   params.OSArch
 }
 
 // New returns a Provider scoped to controllerID, the GARM controller that owns its
