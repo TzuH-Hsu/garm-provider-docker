@@ -663,6 +663,9 @@ Fixed upstream in cloudbase/garm#817 (commit `1a9aeff2ae`, "Allow pending
 and installing runners to become active"), present on `main` and
 `release/v0.2` but not in a tagged release as of 2026-10-11.
 
+*Note added 2026-12-06:* GARM v0.2.2, released on 2026-11-26, includes the
+fix, as the last paragraph of this section says.
+
 **Narrowed by this provider since v0.2.1.** The provider reports the
 runner `installing` and then `idle` to GARM itself (`[status_report]`, on
 by default; `idle` follows `Listening for Jobs`, so it is not instant). This

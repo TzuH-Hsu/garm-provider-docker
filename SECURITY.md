@@ -35,10 +35,16 @@ example:
 
 These are documented and are not vulnerabilities by themselves:
 
+- Runners are containers and share the host's kernel. A kernel or container
+  runtime vulnerability can let job code out of its container, which a
+  VM-based provider would contain.
 - `privileged-sidecar` gives job code a path to root on the host.
 - Jobs have passwordless `sudo` inside their own container.
 - Jobs have outbound network access by default.
 - Jobs for the same repository share caches, so one job can affect a later one.
+- Runner and DinD containers have no CPU or PID limits, and memory limits only
+  when the operator sets them (`[resources]`). One job can slow down or starve
+  the other jobs on the host.
 
 The README's [security section](README.md#security-and-trust-boundary) and
 [ADR-001](docs/adr/ADR-001-dind-strategy.md) explain the trust model. This
