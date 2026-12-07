@@ -10,6 +10,12 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Added
+
+- A build can stamp the version with `-X main.Version`, as the GARM container
+  image does for every provider it bundles. `GetVersion` reports that value when
+  it is set; release builds still stamp `internal/version.Version`.
+
 ### Fixed
 
 - A pool whose `arch` differs from the Docker host's is rejected. No pull or

@@ -18,7 +18,7 @@ GARM rather than in this provider.
 You need Go 1.26.0 or newer. The `toolchain` line in [`go.mod`](go.mod) names
 the Go release that builds the published binaries, and the `go` command
 downloads it on first use when your installed Go is older. Docker is needed
-only for the live test suite.
+only for the live test suite (`dockerverify`).
 
 ```sh
 git clone https://github.com/TzuH-Hsu/garm-provider-docker
@@ -31,12 +31,26 @@ go build -o garm-provider-docker .
 These are the checks CI runs on every pull request:
 
 ```sh
-gofmt -l .
+scripts/check-go-version.sh
+scripts/check-codenames.sh
+go build ./...
 go vet ./...
 golangci-lint run ./...
+gofmt -l .
 go test ./... -race -count=1
-scripts/check-codenames.sh
+shellcheck runner-images/common/entrypoint.sh runner-images/common/hooks/*.sh \
+  runner-images/common/hooks/job-started.d/*.sh scripts/*.sh
 ```
+
+`scripts/check-go-version.sh` checks that the installed Go, the `toolchain`
+line in `go.mod` and the `golang` image in the `Dockerfile` agree, and that the
+`go` line has not moved (see [Updating Go](#updating-go)).
+
+CI also runs `scripts/govulncheck.sh` on every pull request and once a week.
+It fails on a vulnerability that this module's code reaches and that has a
+fixed version, and reports the rest. It is a separate check, not part of the
+required one, because a new advisory can turn it red on a pull request that
+did not cause it.
 
 `scripts/check-codenames.sh` rejects short internal tracking codes, such as a
 letter and a number standing for a work item, in comments and docs. Explain the
@@ -73,8 +87,12 @@ you ran it.
 | `internal/metadata` | Calls GARM's metadata and status endpoints |
 | `internal/logging` | Logging and safe handling of runner log lines |
 | `internal/verify` | Live tests, behind the `dockerverify` build tag |
-| `runner-images/` | Runner images and their entrypoint |
-| `docs/adr/` | Design decisions and their reasoning |
+| `internal/jobhooks` | Tests of the runner image's job-started hook scripts (no production code) |
+| `internal/version` | The version string that release builds stamp in |
+| `runner-images/` | Runner images, their entrypoint and job-started hook |
+| `scripts/` | CI checks (`check-go-version.sh`, `check-codenames.sh`, `govulncheck.sh`) and the live gate (`live-gate.sh`) |
+| `examples/` | Example provider configs; a test loads both |
+| `docs/adr/` | Design decisions and their reasoning ([index](docs/adr/README.md)) |
 
 ## Updating Go
 
