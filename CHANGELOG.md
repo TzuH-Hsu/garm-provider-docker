@@ -50,6 +50,34 @@ Earlier versions are described on the
   rounds from a timer (see [hosts](docs/hosts.md#running-rounds-from-a-timer-optional)).
 - The DinD burst guard taken by a round carries its deadline, so a guard left by
   a killed round is removed once the deadline passes instead of after 45 minutes.
+
+- An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
+  1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
+  rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
+  pool's `extra_specs`, the runner gets a `deps` cache volume at
+  `/opt/dep-cache` and `GOMODCACHE`/`GOCACHE` under it. Volumes are keyed on
+  the repository, the runner image's OS release, `generation`, `rotate_days`
+  and a rotation epoch from the Docker daemon's clock; host GC rounds in `act`
+  mode empty superseded ones and warn when they pile up. A create that cannot
+  use the cache goes on without it and logs the reason. The runner images
+  carry the `garm.docker/dep-cache` label and a `dep-cache.sh` pre-check that
+  moves a damaged tool directory to a job-local one. Workflows on such a pool
+  need `cache: false` on `actions/setup-go`. Enable it only on pools whose jobs
+  are all trusted; see [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
+  `pip`, `uv` and `npm` are specified but rejected in this release.
+  **Downgrading:** remove `dep_cache` from every pool's `extra_specs` first.
+
+### Changed
+
+- The runner images' job-started dispatcher runs `job-started.d` drop-ins
+  without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
+  cannot change later steps' environment. Only the fixed dependency cache
+  pre-check receives `GITHUB_ENV`.
+
+## [0.2.14] - 2026-12-07
+
+### Added
+
 - An opt-in cross-job image cache for `privileged-sidecar` DinD
   ([ADR-006](docs/adr/ADR-006-dind-image-cache.md)). With `[dind_cache]
   enabled = true` in the provider config and `{"dind_cache": true}` in a
@@ -58,9 +86,10 @@ Earlier versions are described on the
   network-less helper scrubs the slot: it removes the previous job's
   containers, volumes, networks, plugins and swarm state, removes every tag
   (pulled images stay under a hold tag, and the next pull reuses them), keeps
-  only pulled images by default (`retain = "pulled"`), and trims the slot to `max_size_gib`. A slot
-  that fails a scrub, or whose job failed to start, is wiped before it is used
-  again; when anything else fails, the job falls back to a per-job data root.
+  only pulled images by default (`retain = "pulled"`), and trims the slot to
+  `max_size_gib`. A slot that fails a scrub, or whose job failed to start, is
+  wiped before it is used again; when anything else fails, the job falls back
+  to a per-job data root.
   Idle slots are wiped after `max_idle_days`, and the provider never removes a
   slot volume. Each DinD create logs one `CreateInstance: DinD data root` line,
   and the sidecar carries the `garm.docker/dind-state` and
@@ -86,21 +115,6 @@ Earlier versions are described on the
   installing an older release. Older releases reject the key, and every create
   of such a pool would fail. Slot volumes (`garm-dind-slot-*`) are left behind;
   remove them by hand once no sidecar uses them.
-- An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
-  1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
-  rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
-  pool's `extra_specs`, the runner gets a `deps` cache volume at
-  `/opt/dep-cache` and `GOMODCACHE`/`GOCACHE` under it. Volumes are keyed on
-  the repository, the runner image's OS release, `generation`, `rotate_days`
-  and a rotation epoch from the Docker daemon's clock; host GC rounds in `act`
-  mode empty superseded ones and warn when they pile up. A create that cannot
-  use the cache goes on without it and logs the reason. The runner images
-  carry the `garm.docker/dep-cache` label and a `dep-cache.sh` pre-check that
-  moves a damaged tool directory to a job-local one. Workflows on such a pool
-  need `cache: false` on `actions/setup-go`. Enable it only on pools whose jobs
-  are all trusted; see [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
-  `pip`, `uv` and `npm` are specified but rejected in this release.
-  **Downgrading:** remove `dep_cache` from every pool's `extra_specs` first.
 - A build can stamp the version with `-X main.Version`, as the GARM container
   image does for every provider it bundles. `GetVersion` reports that value when
   it is set; release builds still stamp `internal/version.Version`.
@@ -111,15 +125,8 @@ Earlier versions are described on the
   `GARM_PROVIDER_DOCKER_LOG_LEVEL` could reach GARM's calls only through a
   wrapper script. The variable still works and, when set to a known level,
   overrides the config; an unknown value is ignored rather than replacing the
-  configured level with `info`. An invalid `level` fails the config load. The status watcher logs
-  at the level of the call that started it.
-
-### Changed
-
-- The runner images' job-started dispatcher runs `job-started.d` drop-ins
-  without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
-  cannot change later steps' environment. Only the fixed dependency cache
-  pre-check receives `GITHUB_ENV`.
+  configured level with `info`. An invalid `level` fails the config load. The
+  status watcher logs at the level of the call that started it.
 
 ### Fixed
 
@@ -130,7 +137,10 @@ Earlier versions are described on the
   `CreateInstance` now compares the pool's `arch` with the `Arch` the daemon
   reports in its version, before it changes anything on the host, and fails
   if the two differ or the daemon's architecture cannot be read. Use a
-  separate provider entry and Docker host for each architecture.
+  separate provider entry and Docker host for each architecture. Before
+  upgrading, check that the `os_arch` of every pool and scale set on the
+  provider matches its Docker host, because a mismatched one stops getting
+  runners.
 
 ## [0.2.13] - 2026-12-03
 
@@ -301,7 +311,8 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...HEAD
+[0.2.14]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.10...v0.2.11
