@@ -300,6 +300,11 @@ Decided during implementation. Each one is covered by unit tests.
   this controller: one that is not leased, that no container references and that holds data, chosen from at most
   16 probed slots by the usage the last scrub recorded, then by the oldest lease. The usage is recorded at a
   lease's scrub, before that job runs, so a slot whose only job pulled everything records 0 and is chosen by age.
+  The survey claims and the wipe helper carry no instance name, so nothing renews the create's allocation while
+  they run: the provider probes another slot only while that probe, the final claim's probe and a full wipe still
+  fit two minutes before the orphan sweep's 20-minute in-flight deadline (ADR-004), counted from when the create
+  began, and otherwise skips the idle-slot wipe (`low_free_idle_wipe_skipped_deadline`). The leased slot's own
+  wipe is not affected.
 - **(b) Dirty slots and quarantine.** The scrub raises a per-slot attempt count in the data root before it starts
   the quarantine daemon, and a create clears it only after the sidecar is verified running. A sidecar that fails
   to start, a rolled-back create, or a provider killed mid-scrub therefore leaves the slot dirty, and the next

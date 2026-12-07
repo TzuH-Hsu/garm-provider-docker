@@ -29,7 +29,25 @@ const (
 
 	// slotProbeTimeout bounds one probe exec in a claim.
 	slotProbeTimeout = 30 * time.Second
+
+	// lowFreeWipeMargin is held back from the in-flight create deadline for the create
+	// work between the low-free-space wipe and the next job-scoped resource.
+	lowFreeWipeMargin = 2 * time.Minute
 )
+
+// lowFreeWipeDeadline is when a create that began at began must be done with the
+// low-free-space wipe. Its survey claims and wipe helper carry no instance name, so
+// while they run nothing renews the allocation's youngest resource, and past the
+// in-flight grace the orphan sweep would take the allocation, slot lease included,
+// for an abandoned create (ADR-004, Orphan sweep).
+func lowFreeWipeDeadline(began time.Time) time.Time {
+	return began.Add(topology.InflightCreateGrace - lowFreeWipeMargin)
+}
+
+// lowFreeWipeCost is the longest the wipe helper can take, removal included.
+func (p *Provider) lowFreeWipeCost() time.Duration {
+	return time.Duration(p.cfg.DindCache.ScrubTimeoutSeconds)*time.Second + slotHelperWaitSlack + cleanupTimeout
+}
 
 // Reasons the GC wipes a slot.
 const (
@@ -227,20 +245,28 @@ func evictBefore(a, b spec.DindSlotProbe) bool {
 // wipeLargestIdleSlot wipes the idle slot of this controller, other than exclude,
 // that evictBefore ranks first among those holding data, for a lease whose scrub found
 // the filesystem below min_free_gib (ADR-006, Amendments). The caller holds the burst
-// guard. It returns the actions to log.
-func (p *Provider) wipeLargestIdleSlot(ctx context.Context, exclude string) []string {
+// guard. It probes another slot only while one more probe, the final claim's probe and
+// the wipe still fit before deadline, and skips the wipe when they no longer do. It
+// returns the actions to log.
+func (p *Provider) wipeLargestIdleSlot(ctx context.Context, exclude string, deadline time.Time) []string {
 	slots, err := p.topo.ListDindSlotVolumes(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "DinD slot: failed to list slots for the low-free-space wipe (continuing)", "error", err)
 		return []string{"low_free_idle_wipe_skipped"}
 	}
+	wipeCost := p.lowFreeWipeCost()
 	var best *topology.DindSlotRef
 	var bestProbe spec.DindSlotProbe
 	surveyed := 0
+	outOfTime := false
 	slots = shuffledSlots(slots)
 	for i := range slots {
 		if slots[i].Name == exclude || surveyed >= dindSlotLargestSurveyMax {
 			continue
+		}
+		if time.Until(deadline) < 2*slotProbeTimeout+wipeCost {
+			outOfTime = true
+			break
 		}
 		claimID, pr, ok := p.claimAndProbeSlot(ctx, slots[i])
 		if !ok {
@@ -252,8 +278,13 @@ func (p *Provider) wipeLargestIdleSlot(ctx context.Context, exclude string) []st
 			best, bestProbe = &slots[i], pr
 		}
 	}
-	if best == nil {
+	if best == nil && !outOfTime {
 		return []string{"low_free_no_idle_slot"}
+	}
+	if best == nil || time.Until(deadline) < slotProbeTimeout+wipeCost {
+		slog.WarnContext(ctx, "DinD slot: no time left before the in-flight create deadline for the low-free-space wipe; skipping it",
+			"surveyed", surveyed, "deadline", deadline.Format(time.RFC3339))
+		return []string{"low_free_idle_wipe_skipped_deadline"}
 	}
 	claimID, _, ok := p.claimAndProbeSlot(ctx, *best)
 	if !ok {

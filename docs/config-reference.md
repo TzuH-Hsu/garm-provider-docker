@@ -518,7 +518,7 @@ scrub_timeout_seconds = 300 # 30-600
 | `enabled` | bool | `false` | The ceiling. With it off, `ValidatePoolInfo` rejects `dind_cache`, and a pool that still has it gets a per-job data root. |
 | `slots_per_pool` | integer | `1` | `1`–`8`. A job that finds every slot leased falls back to a per-job data root. |
 | `max_size_gib` | integer | `20` | `>= 1`. Images and build cache above this are pruned at the scrub. |
-| `min_free_gib` | integer | `10` | `>= 0`. When free space on the host's Docker data root is below this after the scrub, the leased slot is wiped and so is the largest idle slot of this provider that holds data (by recorded usage, then the oldest lease). `0` turns the check off. |
+| `min_free_gib` | integer | `10` | `>= 0`. When free space on the host's Docker data root is below this after the scrub, the leased slot is wiped and so is the largest idle slot of this provider that holds data (by recorded usage, then the oldest lease), unless the create is too close to the orphan sweep's in-flight deadline to finish that wipe, when it is skipped and logged as `low_free_idle_wipe_skipped_deadline`. `0` turns the check off. |
 | `max_idle_days` | integer | `14` | `>= 0`. `0` turns the idle wipe off. A slot volume is never removed by the provider, only emptied. |
 | `retain` | string | `"pulled"` | `pulled` keeps only images whose digest came from a registry. `all` also keeps the build cache of images the jobs built. Every tag is removed either way: a pulled image stays under a `garm-slot-hold-<image ID>` tag, and a job's `docker pull` resolves its usual tag again and reuses the image. |
 | `scrub_timeout_seconds` | integer | `300` | `30`–`600`. The scrub helper is killed after this, and the job falls back to a per-job data root. |

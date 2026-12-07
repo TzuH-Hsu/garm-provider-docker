@@ -47,6 +47,8 @@ type slotRequest struct {
 	dindMode      string
 	storageDriver string
 	optedIn       bool
+	// began is when CreateInstance started, before its first job-scoped resource.
+	began time.Time
 }
 
 // dindDataRoot is the outcome of the slot decision: which volume the sidecar mounts at

@@ -23,9 +23,13 @@ import (
 //   - exitedRunnerGrace is measured from the runner's State.FinishedAt. It only has to
 //     avoid racing GARM's own DeleteInstance for a just-finished runner.
 const (
-	inflightCreateGrace = 20 * time.Minute
+	inflightCreateGrace = InflightCreateGrace
 	exitedRunnerGrace   = 2 * time.Minute
 )
+
+// InflightCreateGrace is inflightCreateGrace, for create work that runs without making a
+// job-scoped resource and so has to finish within it on its own.
+const InflightCreateGrace = 20 * time.Minute
 
 // Manager orchestrates a job's networks and volumes on one Docker host. It holds no
 // state between calls: every ownership question is a Docker label filter (ADR-004).
