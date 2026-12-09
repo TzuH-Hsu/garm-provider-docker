@@ -10,6 +10,8 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+## [0.2.15] - 2026-12-09
+
 ### Added
 
 - Host space management, first phase: log only
@@ -31,9 +33,19 @@ Earlier versions are described on the
 - `garm-provider-docker host-gc status` prints the newest round result of each
   controller, and `garm-provider-docker host-gc run --config <file>
   --controller <id>` runs one round in the foreground, for hosts that want
-  rounds from a timer (see [hosts](docs/hosts.md#running-rounds-from-a-timer-optional)).
-- The DinD burst guard taken by a round carries its deadline, so a guard left by
-  a killed round is removed once the deadline passes instead of after 45 minutes.
+  rounds from a timer (see
+  [hosts](docs/hosts.md#running-rounds-from-a-timer-optional)).
+- The DinD burst guard taken by a round carries its deadline, so a guard left
+  by a killed round is removed once the deadline passes instead of after 45
+  minutes.
+- **Upgrading:** rounds start on the first call after the upgrade, because
+  `mode = "log"` is the default. Set `mode = "off"` to keep the earlier inline
+  housekeeping.
+- **Downgrading:** an older release ignores `[host_gc]` and runs the
+  housekeeping inline again. The rounds' bookkeeping stays behind: never-started
+  `garm-hostgc-*`, `garm-gcresult-*`, `garm-gcprobe-*` and `garm-gcprot-*`
+  containers, and `garm-gcrecord-*` and `garm-gc-probe-*` volumes. Remove them
+  by name once you no longer need the round history.
 
 ## [0.2.14] - 2026-12-07
 
@@ -272,7 +284,8 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...HEAD
+[0.2.15]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.11...v0.2.12
