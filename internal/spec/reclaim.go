@@ -100,12 +100,12 @@ type VolumeWipeContainerSpec struct {
 const wipeHelperUser = "0:0"
 
 // BuildVolumeWipeContainer returns the config of the helper that empties one
-// superseded toolcache, pnpm or externals volume (ADR-007, Volume wipes): no network,
+// superseded toolcache, pnpm, externals or deps volume (ADR-007, Volume wipes; ADR-008): no network,
 // only the target volume mounted, and a fixed script under its own timeout. Creating
 // it pins the volume, which the round then revalidates before starting it.
 func BuildVolumeWipeContainer(s VolumeWipeContainerSpec) (*container.Config, *container.HostConfig, error) {
 	switch s.Kind {
-	case CacheKindToolcache, CacheKindPnpm, CacheKindExternals:
+	case CacheKindToolcache, CacheKindPnpm, CacheKindExternals, CacheKindDeps:
 	default:
 		return nil, nil, fmt.Errorf("cache kind %q is never wiped", s.Kind)
 	}

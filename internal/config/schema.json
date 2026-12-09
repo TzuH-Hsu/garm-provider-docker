@@ -185,6 +185,18 @@
         "untrusted": { "type": "string", "enum": ["wipe", "keep"], "description": "\"wipe\" (default): a slot is wiped before its next job unless the job that last used it attested a trusted ref through the runner image's job-started hook. \"keep\" turns the check off. Defense in depth, not a security boundary." }
       }
     },
+    "dep_cache": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per-repository language dependency cache (ADR-008). Experimental and off by default. The operator ceiling: a pool opts in with extra_specs.dep_cache, and only repository-scoped allocations (or organization ones with [cache].allow_org_shared) on a runner image with the garm.docker/dep-cache=1 label get a volume. enabled = true needs [cache].enabled = true, and rotation needs [host_gc].mode = \"act\". Validated only when enabled is true.",
+      "properties": {
+        "enabled": { "type": "boolean", "description": "Ceiling. Default false: no dependency cache volume is created." },
+        "allowed_tools": { "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": ["go"] }, "description": "Tools a pool may enable. Default [\"go\"]. pip, uv and npm are specified by ADR-008 but not available in this release." },
+        "path": { "type": "string", "pattern": "^/", "description": "Absolute in-runner mount point. Default \"/opt/dep-cache\". Not at, inside or around toolcache_path, pnpm_store_path, the runner's home or work directory." },
+        "generation": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$", "description": "Salt in the volume names; raising it replaces every repository's volume. Default \"1\"." },
+        "rotate_days": { "type": "integer", "anyOf": [{ "const": 0 }, { "minimum": 7, "maximum": 365 }], "description": "Rotation period in days. Default 30. 0 turns rotation off and must be explicit." }
+      }
+    },
     "extra_specs": {
       "type": "object",
       "additionalProperties": false,

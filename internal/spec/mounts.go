@@ -123,6 +123,12 @@ type RunnerContainerSpec struct {
 	// DiagVolumeName mounts the per-repo diagnostic-logs volume read-write at
 	// RunnerDiagDir. Retention is pruned by the provider, never by this runner.
 	DiagVolumeName string
+
+	// DepCacheVolumeName and DepCacheMountPath are the per-repository dependency cache
+	// (ADR-008), mounted read-write only when both are set. Runner only, like the
+	// toolcache: a container job gets neither the mount nor its variables.
+	DepCacheVolumeName string
+	DepCacheMountPath  string
 }
 
 // BuildRunnerContainer returns the runner's container and host config: the credential
@@ -168,6 +174,9 @@ func BuildRunnerContainer(s RunnerContainerSpec) (*container.Config, *container.
 	}
 	if s.DiagVolumeName != "" {
 		host.Mounts = append(host.Mounts, DiagLogsMount(s.DiagVolumeName))
+	}
+	if s.DepCacheVolumeName != "" && s.DepCacheMountPath != "" {
+		host.Mounts = append(host.Mounts, CacheVolumeMount(s.DepCacheVolumeName, s.DepCacheMountPath))
 	}
 	if s.MemoryBytes > 0 {
 		host.Resources.Memory = s.MemoryBytes

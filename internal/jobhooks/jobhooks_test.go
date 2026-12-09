@@ -812,7 +812,12 @@ func TestDockerfilesInstallTheHooks(t *testing.T) {
 				"COPY --chmod=0755 common/hooks/job-started.sh /opt/garm/hooks/job-started.sh",
 				"COPY --chmod=0755 common/hooks/job-started.d/ /opt/garm/hooks/job-started.d/",
 				"COPY --chmod=0755 common/hooks/slot-trust.sh /opt/garm/hooks/slot-trust.sh",
+				"COPY --chmod=0755 common/hooks/dep-cache.sh /opt/garm/hooks/dep-cache.sh",
 				"ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh",
+				// The dependency cache capability (ADR-008): the label and a
+				// runner-owned, empty mount point.
+				`garm.docker/dep-cache="1"`,
+				"RUN mkdir -p /opt/dep-cache && chown 1001:1001 /opt/dep-cache",
 			} {
 				if !strings.Contains(df, want) {
 					t.Errorf("Dockerfile lacks %q", want)

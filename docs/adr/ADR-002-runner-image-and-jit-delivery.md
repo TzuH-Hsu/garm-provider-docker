@@ -284,3 +284,15 @@ requirement, not a style choice.
 - Whether a TLS failure during the metadata fetch should be reported as its own fault, to make private-CA
   mistakes easier to find.
 - Whether to add a provider option for `no-new-privileges`.
+
+## Amendments
+
+- **Dependency cache (ADR-008 phase 1, experimental, off by default).** The runner images declare
+  `garm.docker/dep-cache=1`, create `/opt/dep-cache` owned by the runner user, and ship
+  `/opt/garm/hooks/dep-cache.sh`. The entrypoint hands a mounted `/opt/dep-cache` to the runner user after checking
+  that it is a mount point and not a symlink; any failure is a warning, never a failed start. The job-started
+  dispatcher runs `dep-cache.sh` as a fixed pre-check, under a 10-second timeout, after `slot-trust.sh` and before
+  the `job-started.d` drop-ins. It is the only hook code allowed to write `$GITHUB_ENV`, and only `GOMODCACHE` and
+  `GOCACHE`, each set to a directory under `$RUNNER_TEMP` with no newline; the dispatcher turns its first output
+  line into one fixed warning annotation. Every drop-in now runs under `env -u GITHUB_ENV -u GITHUB_PATH`. The
+  drop-in exit-status contract is unchanged. A unit test pins the write and the allowed names.

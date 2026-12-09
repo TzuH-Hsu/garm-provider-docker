@@ -45,6 +45,12 @@
       "type": "boolean",
       "description": "Opt this pool into the cross-job DinD image cache (ADR-006): the sidecar's /var/lib/docker becomes a persistent per-(repository, pool) slot, scrubbed before each job, so images pulled by earlier jobs are reused. Default false. Rejected unless the provider config sets [dind_cache].enabled = true and the effective dind_mode is \"privileged-sidecar\". Only repository-scoped pools get a slot; an organization or enterprise pool falls back to a per-job data root. Enable it only on pools whose jobs are all trusted. A provider binary older than this feature rejects the key, so remove it from the pool before a downgrade."
     },
+    "dep_cache": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "enum": ["go", "pip", "uv", "npm"] },
+      "description": "Experimental. Tools whose per-repository dependency cache this pool enables (ADR-008), for example [\"go\"]: the runner gets a persistent volume per (repository, OS release, generation, rotation epoch), and GOMODCACHE and GOCACHE point into it. Rejected unless the provider config sets [dep_cache].enabled = true and every tool is in [dep_cache].allowed_tools; only \"go\" is available in this release. A pool with dep_cache must not run fork pull requests, pull_request_target, issue_comment or any other trigger a non-collaborator controls: every job of the repository on the pool can write what later jobs use. Workflows on the pool must set cache: false on actions/setup-go. An organization pool without [cache].allow_org_shared, a runner image without the garm.docker/dep-cache=1 label, or a host where host GC rounds cannot run gets no volume, with the reason in the create log. A provider binary older than this feature rejects the key, so remove it from the pool before a downgrade."
+    },
     "extra_env": {
       "type": "object",
       "additionalProperties": { "type": "string" },

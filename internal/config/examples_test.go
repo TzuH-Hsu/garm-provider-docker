@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -133,6 +134,9 @@ func TestExampleFullMatchesDocumentedDefaults(t *testing.T) {
 	}
 	if cfg.HostGC != defaultHostGC() {
 		t.Errorf("HostGC = %+v, want the documented defaults %+v", cfg.HostGC, defaultHostGC())
+	}
+	if !reflect.DeepEqual(cfg.DepCache, defaultDepCache()) {
+		t.Errorf("DepCache = %+v, want the documented defaults %+v", cfg.DepCache, defaultDepCache())
 	}
 }
 

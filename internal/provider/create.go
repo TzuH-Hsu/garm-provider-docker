@@ -196,6 +196,19 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	}
 	plan.allocNonce = nonce
 
+	// The dependency cache is a cache volume like the others: the post-pin checks cover
+	// it through cacheRefs (ADR-008).
+	dep, err := p.planDepCache(ctx, depCacheRequest{
+		bootstrap:   bootstrap,
+		runnerImage: runnerImage,
+		tools:       resolved.DepCacheTools,
+		nonce:       nonce,
+	})
+	if err != nil {
+		return guarded(err)
+	}
+	plan.addCacheRef(dep.volume, dep.labels)
+
 	// Fetched before the runner exists, so a slow fetch cannot outlive the entrypoint's
 	// credential wait.
 	creds, err := p.fetchCredentials(ctx, bootstrap)
@@ -242,7 +255,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	if plan.externalsVolume != "" {
 		externalsSeededMarker = spec.RunnerExternalsSeededMarkerPath
 	}
-	env, err := buildRunnerEnv(bootstrap, dockerHost, plan.toolcachePath, plan.pnpmPath, plan.diagDir, externalsSeededMarker, resolved.JobHooks, resolved.ExtraRunnerLabels, resolved.ExtraEnv)
+	env, err := buildRunnerEnv(bootstrap, dockerHost, plan.toolcachePath, plan.pnpmPath, plan.diagDir, externalsSeededMarker, resolved.JobHooks, resolved.ExtraRunnerLabels, dep.env, resolved.ExtraEnv)
 	if err != nil {
 		return guarded(err)
 	}
@@ -267,6 +280,9 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		// diag also for an ineligible scope.
 		ExternalsVolumeName: plan.externalsVolume,
 		DiagVolumeName:      plan.diagVolume,
+		// Both are empty unless the allocation is eligible for a dependency cache.
+		DepCacheVolumeName: dep.volume,
+		DepCacheMountPath:  dep.path,
 	})
 
 	// The entrypoint then blocks waiting for the delivery marker. The rollback also
@@ -493,9 +509,10 @@ func (p *Provider) dockerHostArch(ctx context.Context) (params.OSArch, error) {
 // buildRunnerEnv computes the runner's environment (ADR-002, Environment). An empty
 // dockerHost, toolCacheDir, pnpmStoreDir, diagDir, externalsSeededMarker or jobHooks omits
 // its variable. extraRunnerLabels only feed RUNNER_LABELS, which is emitted without JIT:
-// with JIT, GARM bakes the labels into the runner configuration. extraEnv is merged
-// last, and provider-injected values win a collision.
-func buildRunnerEnv(b params.BootstrapInstance, dockerHost, toolCacheDir, pnpmStoreDir, diagDir, externalsSeededMarker, jobHooks string, extraRunnerLabels []string, extraEnv map[string]string) ([]string, error) {
+// with JIT, GARM bakes the labels into the runner configuration. depCacheEnv is the
+// dependency cache's variables, which a pool cannot point elsewhere (ADR-008). extraEnv
+// is merged last, and provider-injected values win a collision.
+func buildRunnerEnv(b params.BootstrapInstance, dockerHost, toolCacheDir, pnpmStoreDir, diagDir, externalsSeededMarker, jobHooks string, extraRunnerLabels, depCacheEnv []string, extraEnv map[string]string) ([]string, error) {
 	labels := b.Labels
 	if len(extraRunnerLabels) > 0 {
 		labels = append(append([]string{}, b.Labels...), extraRunnerLabels...)
@@ -530,6 +547,7 @@ func buildRunnerEnv(b params.BootstrapInstance, dockerHost, toolCacheDir, pnpmSt
 	if jobHooks != "" {
 		env = append(env, spec.RunnerJobHooksEnv+"="+jobHooks)
 	}
+	env = append(env, depCacheEnv...)
 	return mergeExtraEnv(env, extraEnv), nil
 }
 

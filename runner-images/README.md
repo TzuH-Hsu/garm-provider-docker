@@ -99,6 +99,8 @@ Entrypoint tuning, not part of the provider's contract:
 2. **Root preparation.** Raise the open-file soft limit to 65536 or the hard limit, whichever is lower (best
    effort). Add the `runner` user to the DinD socket group. Create and chown the mounted cache and diagnostic
    directories, which a fresh named volume mounts as root-owned. Each step does nothing when its variable is unset.
+   When the provider mounted a dependency cache (`GARM_DEP_CACHE_DIR`), hand that directory to the runner user
+   only if it is a mount point and not a symlink; otherwise print a warning and go on.
 3. **Install credentials.**
    - With JIT, link `/actions-runner/.runner`, `.credentials` and `.credentials_rsaparams` to the tmpfs files. Run
      no `config.sh`.
@@ -171,6 +173,12 @@ image's own Node through a small `/usr/local/bin/pnpm` wrapper. The pnpm **major
 provider's `[cache].pnpm_major` (default `9`), because the store layout is tied to it. When you change one,
 change the other.
 
+**Dependency cache (experimental).** Both images carry the label `garm.docker/dep-cache=1`, which tells the
+provider the image can take a per-repository dependency cache, and create `/opt/dep-cache` owned by the runner
+user as its default mount point. A derived image keeps both. An image without the label never gets the cache: the
+provider logs `reason=image_label` and starts the runner without it
+([config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
+
 ## Job-started hook
 
 A job can leave a directory that the provider persists (the pnpm store, the toolcache) in a state that makes
@@ -197,7 +205,8 @@ The shipped check is `10-pnpm-store.sh`. It reads the store from `pnpm_config_st
 An unknown value acts as `fail` and prints a warning that names the value, so a typo cannot switch the checks off quietly. An image built on these, or a runner started without the provider, can set `GARM_JOB_HOOKS` itself (for example with an `ENV` line) and gets the same behaviour. `extra_env` cannot set it, because the `GARM_` prefix is reserved.
 
 **The drop-in contract.** A check is a file named `NN-name.sh` in `job-started.d/`, run as
-`bash --noprofile --norc <file>` as the runner user, with the job's environment.
+`bash --noprofile --norc <file>` as the runner user, with the job's environment minus `GITHUB_ENV` and
+`GITHUB_PATH`, so a check cannot change later steps' environment.
 
 | Exit status | Meaning |
 |---|---|
@@ -220,6 +229,17 @@ a trusted ref, and writes a signed attestation that the provider reads at teardo
 ([ADR-006](../docs/adr/ADR-006-dind-image-cache.md#amendments)). It needs `openssl` or `python3` to sign, and `jq`
 or `python3` to read the event payload. It prints one plain line and never fails the job. An image without it
 never attests, so the slot is wiped before every job. This is defense in depth, not a boundary.
+
+**The dependency cache pre-check (experimental).** `dep-cache.sh` also sits next to the dispatcher, and the
+dispatcher runs it after `slot-trust.sh`, before any check and whatever `GARM_JOB_HOOKS` says, under a 10 second
+timeout. It does nothing unless the provider mounted a dependency cache (`GARM_DEP_CACHE_DIR` and
+`GARM_DEP_CACHE_TOOLS` set; [config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
+For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory or not owned by
+the runner user, it points that job's `GOMODCACHE` or `GOCACHE` at `$RUNNER_TEMP/garm-dep-cache/go/` through
+`$GITHUB_ENV`, and the dispatcher prints one fixed warning annotation. It is the only hook code that receives
+`GITHUB_ENV`, and it writes only those two names, each to a directory under `$RUNNER_TEMP`; a unit test pins this.
+It never fails the job. On a timeout the dispatcher prints `Dependency cache: pre-check timed out; tools run on the
+volume unchecked`.
 
 **Adding a check in a derived image.** Copy a file into the directory, root-owned and not writable by the runner
 user, and leave the rest of the hook in place:

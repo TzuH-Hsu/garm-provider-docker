@@ -95,6 +95,54 @@ their slot wipe it. See
 [ADR-003](adr/ADR-003-cache-keying-and-lifecycle.md) and
 [package store installs](package-store-installs.md).
 
+### Dependency cache (experimental)
+
+Off by default. With the [`[dep_cache]`](config-reference.md#dep_cache-dependency-cache-experimental)
+ceiling on and `{"dep_cache": ["go"]}` in a pool's `extra_specs`, the runner
+gets a per-repository `deps` volume at `/opt/dep-cache` (by default), and the
+provider sets `GOMODCACHE` and `GOCACHE` under it before the runner starts.
+Only Go is implemented in this release.
+
+- **Keying.** Repository, runner image OS release, `generation`, `rotate_days`
+  and a rotation epoch taken from the Docker daemon's clock, offset per
+  repository. Each period starts an empty volume; the host GC round (`act`)
+  empties the superseded ones.
+- **Runner side.** The image's entrypoint hands the mounted directory to the
+  runner user. Before the first step, the fixed `dep-cache.sh` pre-check of the
+  job-started hook creates `go/mod` and `go/build`; if one is damaged (a
+  symlink, not a directory, or owned by someone else), it points that job's
+  `GOMODCACHE`/`GOCACHE` at `$RUNNER_TEMP` through `$GITHUB_ENV` and the job
+  shows a warning annotation. It is the only hook code that may write
+  `$GITHUB_ENV`; `job-started.d` drop-ins run without `GITHUB_ENV` and
+  `GITHUB_PATH` in their environment.
+- **Trust.** Every job of the repository shares one cache. Do not opt in a pool
+  that runs fork pull requests, `pull_request_target`, `issue_comment` or any
+  other trigger a non-collaborator controls.
+
+**Workflow inputs.** A `setup-*` action cannot tell that its cache directory is
+already persistent, and the provider cannot change a workflow. Every workflow
+that runs on a `dep_cache` pool needs:
+
+| Action | Required |
+|---|---|
+| `actions/setup-go` | `cache: false` |
+| `actions/cache` | no step whose `path` is inside the dependency cache or names `GOMODCACHE` or `GOCACHE` |
+| any step | no `go clean -modcache` or `go clean -cache` |
+
+A workflow that misses one still passes, but downloads the archive it does not
+need and may upload the whole persistent cache to GitHub. The provider cannot
+see step inputs, so the check is on the result. With a token that has
+`actions:read`:
+
+```sh
+gh cache list --repo <owner>/<repo>
+```
+
+A `setup-go-` key that contains `-undefined-` was written from a self-hosted
+runner: `setup-go` embeds `ImageOS` in its key, GitHub-hosted images set it,
+and this project's images do not. Jobs of the same repository on GitHub-hosted
+runners or other pools write keys with the same prefix legitimately.
+
 ## Credentials
 
 The instance token stays with the provider and never enters the container. The

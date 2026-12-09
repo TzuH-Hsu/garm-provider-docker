@@ -261,6 +261,34 @@ prepare_cache_dirs() {
   done
 }
 
+# prepare_dep_cache owns the dependency cache mount point (GARM_DEP_CACHE_DIR, set
+# by the provider ONLY when a deps volume is mounted, ADR-008) as the runner user.
+# Unlike the caches above, every job of the repository can write this volume, so
+# root touches only the mount root: it checks that the path is a directory and a
+# mount point and chowns that one directory, not recursively and not following a
+# symlink. It never creates, follows or repairs anything inside the volume; the
+# job-started pre-check (hooks/dep-cache.sh) creates the tool directories as the
+# runner user and redirects a tool whose directory is damaged. A path that fails a
+# check is left alone and logged, and the runner still starts: the pre-check then
+# redirects the tools. No-op when GARM_DEP_CACHE_DIR is unset.
+prepare_dep_cache() {
+  local dir="${GARM_DEP_CACHE_DIR:-}"
+  [[ -z "${dir}" ]] && return 0
+  if [[ -L "${dir}" || ! -d "${dir}" ]]; then
+    log "WARNING: dependency cache ${dir} is not a directory; leaving it alone"
+    return 0
+  fi
+  if ! command -v mountpoint >/dev/null 2>&1 || ! mountpoint -q -- "${dir}"; then
+    log "WARNING: dependency cache ${dir} is not a mount point; leaving it alone"
+    return 0
+  fi
+  if ! chown -h -- "${RUNNER_USER}:${RUNNER_USER}" "${dir}"; then
+    log "WARNING: could not own dependency cache ${dir} as ${RUNNER_USER}; leaving it alone"
+    return 0
+  fi
+  log "prepared dependency cache ${dir} (owned by ${RUNNER_USER})"
+}
+
 # raise_nofile_soft_limit lifts the open-file soft limit (RLIMIT_NOFILE) toward
 # NOFILE_SOFT_TARGET while still root. Docker starts containers with a 1024 soft
 # limit (the hard limit is typically 524288), far below the ~65536 a GitHub-hosted
@@ -597,6 +625,9 @@ main() {
   # runner can write into a fresh, root-owned persistent-cache volume (ADR-003;
   # no-op when the corresponding env is unset).
   prepare_cache_dirs
+
+  # Own the dependency cache mount point (if any); nothing inside it (ADR-008).
+  prepare_dep_cache
 
   if [[ "${JIT_CONFIG_ENABLED:-false}" == "true" ]]; then
     install_jit_credentials

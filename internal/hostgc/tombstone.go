@@ -53,15 +53,15 @@ func IsTombstone(labels map[string]string) bool {
 
 // TombstoneReleasable reports whether a round may remove a tombstone of kind created
 // at created, at the daemon time now. Nothing is released while the wipe helper may
-// still exist. A toolcache or pnpm tombstone goes as soon as the helper is gone, since
-// every partial state of those volumes is valid. An externals tombstone, or one of an
+// still exist. A toolcache, pnpm or deps tombstone goes as soon as the helper is gone,
+// since every partial state of those volumes is valid. An externals tombstone, or one of an
 // unknown kind, is kept for timing.TombstoneHold.
 func TombstoneReleasable(kind spec.CacheKind, created, now time.Time, helperExists bool) bool {
 	if helperExists {
 		return false
 	}
 	switch kind {
-	case spec.CacheKindToolcache, spec.CacheKindPnpm:
+	case spec.CacheKindToolcache, spec.CacheKindPnpm, spec.CacheKindDeps:
 		return true
 	default:
 		return now.Sub(created) >= timing.TombstoneHold
@@ -71,5 +71,5 @@ func TombstoneReleasable(kind spec.CacheKind, created, now time.Time, helperExis
 // ReleasesAtOnce reports whether a wipe of kind releases its tombstone as soon as its
 // helper is gone, rather than holding it.
 func ReleasesAtOnce(kind spec.CacheKind) bool {
-	return kind == spec.CacheKindToolcache || kind == spec.CacheKindPnpm
+	return kind == spec.CacheKindToolcache || kind == spec.CacheKindPnpm || kind == spec.CacheKindDeps
 }

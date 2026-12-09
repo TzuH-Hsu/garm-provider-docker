@@ -19,11 +19,15 @@ FROM myoung34/github-runner:ubuntu-resolute@sha256:68259be6cff0e40b231ba0f0793de
 # garm.docker/os-release is read by the provider at create time and keys the
 # persistent toolcache and pnpm store volumes: contents built on one Ubuntu
 # release must never be reused on another. Change it only together with the
-# FROM line's Ubuntu release.
+# FROM line's Ubuntu release. garm.docker/dep-cache=1 tells the provider that the
+# image prepares a dependency cache (ADR-008): the /opt/dep-cache mount point, the
+# entrypoint step and the job-started pre-check below. An image without it gets
+# no dependency cache volume.
 LABEL org.opencontainers.image.source="https://github.com/TzuH-Hsu/garm-provider-docker" \
       org.opencontainers.image.description="GARM external Docker provider runner image (Ubuntu 26.04 Resolute base, ADR-002 JIT-aware entrypoint)" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      garm.docker/os-release="ubuntu-26.04"
+      garm.docker/os-release="ubuntu-26.04" \
+      garm.docker/dep-cache="1"
 
 # LLVM release for clang-format/clang-tidy. The unversioned packages point at
 # LLVM 21, but the archive also ships 22, and repositories that format against
@@ -109,6 +113,10 @@ RUN set -eux; \
 # [cache].pnpm_store_path.
 RUN mkdir -p /opt/pnpm-store && chown 1001:1001 /opt/pnpm-store
 
+# The dependency cache mount point (ADR-008), owned by the runner user for the
+# same reason. It stays empty, so a wiped volume's copy-up copies nothing.
+RUN mkdir -p /opt/dep-cache && chown 1001:1001 /opt/dep-cache
+
 # Let the runner user install tools into /usr/local/bin and /usr/local/lib
 # without sudo, as CI scripts written for GitHub-hosted runners expect. Only
 # the two directories change owner, not their contents.
@@ -139,6 +147,9 @@ COPY --chmod=0755 common/hooks/job-started.d/ /opt/garm/hooks/job-started.d/
 # The DinD image cache's trust attestation (ADR-006), run by the dispatcher on a
 # runner whose sidecar uses a cached slot. It writes /var/tmp/garm-slot-trust.
 COPY --chmod=0755 common/hooks/slot-trust.sh /opt/garm/hooks/slot-trust.sh
+# The dependency cache pre-check (ADR-008), run by the dispatcher on a runner with
+# a dependency cache volume. The only hook allowed to write $GITHUB_ENV.
+COPY --chmod=0755 common/hooks/dep-cache.sh /opt/garm/hooks/dep-cache.sh
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh
 
 ENTRYPOINT ["/entrypoint.sh"]

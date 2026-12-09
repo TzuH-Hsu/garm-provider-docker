@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,18 @@ type Protection struct {
 	AllowUnpinnedDind   bool             `json:"allow_unpinned_dind_image,omitempty"`
 	Images              []ProtectedImage `json:"images"`
 	Incomplete          bool             `json:"incomplete,omitempty"`
+	// DepCache is the entry's dependency cache pair, set only when [dep_cache] is
+	// enabled (ADR-008, Rotation and reclaim). A record without it protects no deps
+	// volume.
+	DepCache *DepCachePair `json:"dep_cache,omitempty"`
+}
+
+// DepCachePair is one entry's dependency cache generation and effective rotation. The
+// set keeps pairs whole, so a deps volume is protected only by one entry's pair, never
+// by a generation from one entry and a rotation from another.
+type DepCachePair struct {
+	Generation string `json:"generation"`
+	RotateDays int    `json:"rotate_days"`
 }
 
 // Fingerprint identifies the record's contents, so a config edit under the same path
@@ -127,6 +140,8 @@ type ProtectionSet struct {
 	ImageIDs map[string]bool
 	// AllowUnpinned lists the controllers with a live record that relaxes pinning.
 	AllowUnpinned map[string]bool
+	// DepPairs are the dependency cache pairs of the live records.
+	DepPairs map[DepCachePair]bool
 }
 
 // MergeProtection builds the protection set at now from the listed records and the
@@ -139,6 +154,7 @@ func MergeProtection(records []ListedProtection, activeControllers []string, now
 		OSKeys:        map[string]bool{},
 		ImageIDs:      map[string]bool{},
 		AllowUnpinned: map[string]bool{},
+		DepPairs:      map[DepCachePair]bool{},
 	}
 	published := map[string]bool{}
 	stale, incomplete := false, false
@@ -181,6 +197,9 @@ func (s ProtectionSet) add(r ListedProtection) {
 	if p.PnpmMajor != "" {
 		s.PnpmMajors[p.PnpmMajor] = true
 	}
+	if p.DepCache != nil {
+		s.DepPairs[*p.DepCache] = true
+	}
 	if p.AllowUnpinnedRunner || p.AllowUnpinnedDind {
 		s.AllowUnpinned[r.ControllerID] = true
 	}
@@ -195,10 +214,11 @@ func (s ProtectionSet) add(r ListedProtection) {
 }
 
 // ProtectsVolume reports whether a cache volume's identity is still selected by some
-// live entry: a toolcache by its generation and OS key, a pnpm store by its major
-// and OS key, an externals volume by its image's content ID. Any other kind, or a
-// label set missing its identity, counts as protected, so it is never superseded.
-func (s ProtectionSet) ProtectsVolume(labels map[string]string) bool {
+// live entry at the daemon time now: a toolcache by its generation and OS key, a pnpm
+// store by its major and OS key, an externals volume by its image's content ID, a deps
+// volume by its pair, OS key and epoch (protectsDeps). Any other kind, or a label set
+// missing its identity, counts as protected, so it is never superseded.
+func (s ProtectionSet) ProtectsVolume(labels map[string]string, now time.Time) bool {
 	switch spec.CacheKind(labels[spec.LabelCacheKind]) {
 	case spec.CacheKindToolcache:
 		return s.bothKnown(s.Generations, labels[spec.LabelGeneration], labels[spec.LabelOSRelease])
@@ -207,6 +227,8 @@ func (s ProtectionSet) ProtectsVolume(labels map[string]string) bool {
 	case spec.CacheKindExternals:
 		d := labels[spec.LabelImageDigest]
 		return d == "" || s.ImageIDs["sha256:"+d]
+	case spec.CacheKindDeps:
+		return s.protectsDeps(labels, now)
 	default:
 		return true
 	}
@@ -219,6 +241,31 @@ func (s ProtectionSet) bothKnown(salts map[string]bool, salt, osKey string) bool
 		return true
 	}
 	return salts[salt] && s.OSKeys[osKey]
+}
+
+// protectsDeps reports whether a deps volume is still selected (ADR-008, Rotation and
+// reclaim): its generation and rotation are one live record's pair, its OS key is in
+// the set, and its epoch is the current one for its repository at now or the next.
+// With rotation off there is one epoch, which is always current. A label that is
+// missing or cannot be parsed cannot be matched, so the volume counts as protected.
+func (s ProtectionSet) protectsDeps(labels map[string]string, now time.Time) bool {
+	gen, osKey, digest := labels[spec.LabelDepGeneration], labels[spec.LabelOSRelease], labels[spec.LabelRepoURLDigest]
+	rotate, rerr := strconv.Atoi(labels[spec.LabelDepRotate])
+	epoch, eerr := strconv.ParseInt(labels[spec.LabelDepEpoch], 10, 64)
+	if gen == "" || osKey == "" || digest == "" || rerr != nil || eerr != nil || rotate < 0 {
+		return true
+	}
+	if !s.DepPairs[DepCachePair{Generation: gen, RotateDays: rotate}] || !s.OSKeys[osKey] {
+		return false
+	}
+	if rotate == 0 {
+		return true
+	}
+	current, err := spec.DepEpoch(now, digest, rotate)
+	if err != nil {
+		return true
+	}
+	return epoch == current || epoch == current+1
 }
 
 // OrphanProtections returns the records that are no longer live. A round removes them

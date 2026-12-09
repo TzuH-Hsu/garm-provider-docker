@@ -133,7 +133,7 @@ func TestTwoEntriesProtectEachOther(t *testing.T) {
 		vol(spec.CacheKindDiagLogs),
 	}
 	for i, l := range protected {
-		if !set.ProtectsVolume(l) {
+		if !set.ProtectsVolume(l, time.Time{}) {
 			t.Errorf("volume %d %v must be protected", i, l)
 		}
 	}
@@ -144,7 +144,7 @@ func TestTwoEntriesProtectEachOther(t *testing.T) {
 		vol(spec.CacheKindExternals, spec.LabelImageDigest, "cc"),
 	}
 	for i, l := range superseded {
-		if set.ProtectsVolume(l) {
+		if set.ProtectsVolume(l, time.Time{}) {
 			t.Errorf("volume %d %v must be superseded", i, l)
 		}
 	}
