@@ -74,6 +74,7 @@ type Config struct {
 	ExtraSpecs   ExtraSpecsPolicy `toml:"extra_specs"`
 	StatusReport StatusReport     `toml:"status_report"`
 	Logging      Logging          `toml:"logging"`
+	HostGC       HostGC           `toml:"host_gc"`
 }
 
 // Load reads the TOML config file at path, applies defaults and validates the
@@ -91,6 +92,7 @@ func Load(path string) (Config, error) {
 		},
 		Cache:     defaultCache(),
 		DindCache: defaultDindCache(),
+		HostGC:    defaultHostGC(),
 	}
 
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
@@ -149,6 +151,9 @@ func (c Config) Validate() error {
 	}
 	if err := c.StatusReport.validate(); err != nil {
 		return fmt.Errorf("[status_report]: %w", err)
+	}
+	if err := c.HostGC.validate(); err != nil {
+		return fmt.Errorf("[host_gc]: %w", err)
 	}
 	if err := c.Logging.validate(); err != nil {
 		return fmt.Errorf("[logging]: %w", err)

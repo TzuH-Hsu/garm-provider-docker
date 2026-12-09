@@ -91,8 +91,9 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 			"instance", instanceName, "error", err)
 	}
 
-	// Best-effort and, unlike the sweep above, throttled.
-	p.runCacheGCThrottled(ctx)
+	// Best-effort and, unlike the sweep above, throttled: with host GC on, it starts a
+	// detached round instead of running the housekeeping in this call (ADR-007).
+	p.housekeep(ctx, "CreateInstance")
 
 	// enable_job_network=false is reserved and not honored: the network is both the
 	// isolation boundary and the claim marker, so it is always created.

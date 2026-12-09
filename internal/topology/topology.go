@@ -12,6 +12,7 @@ import (
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/timing"
 )
 
 // The orphan sweep's grace windows (ADR-004, Orphan sweep).
@@ -23,13 +24,9 @@ import (
 //   - exitedRunnerGrace is measured from the runner's State.FinishedAt. It only has to
 //     avoid racing GARM's own DeleteInstance for a just-finished runner.
 const (
-	inflightCreateGrace = InflightCreateGrace
+	inflightCreateGrace = timing.InflightCreateGrace
 	exitedRunnerGrace   = 2 * time.Minute
 )
-
-// InflightCreateGrace is inflightCreateGrace, for create work that runs without making a
-// job-scoped resource and so has to finish within it on its own.
-const InflightCreateGrace = 20 * time.Minute
 
 // Manager orchestrates a job's networks and volumes on one Docker host. It holds no
 // state between calls: every ownership question is a Docker label filter (ADR-004).

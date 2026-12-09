@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/timing"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/topology"
 )
 
@@ -41,7 +42,7 @@ const (
 // in-flight grace the orphan sweep would take the allocation, slot lease included,
 // for an abandoned create (ADR-004, Orphan sweep).
 func lowFreeWipeDeadline(began time.Time) time.Time {
-	return began.Add(topology.InflightCreateGrace - lowFreeWipeMargin)
+	return began.Add(timing.InflightCreateGrace - lowFreeWipeMargin)
 }
 
 // lowFreeWipeCost is the longest the wipe helper can take, removal included.
@@ -85,21 +86,8 @@ func slotGCWipeReason(pr spec.DindSlotProbe, now time.Time, maxIdle time.Duratio
 // by the slot's lease name and that nothing else references, and only under the burst
 // guard. It never removes a slot volume and never fails the caller.
 func (p *Provider) runDindSlotGC(ctx context.Context) {
-	if !p.cfg.DindCache.Enabled || p.cfg.DindImage == "" {
-		return
-	}
-	if _, _, err := p.cli.ImageInspectWithRaw(ctx, p.cfg.DindImage); err != nil {
-		return // the helpers run from the dind image; a later round has it
-	}
-	if !p.claimStamp(ctx, p.dindSlotGCStamp(), p.cfg.DindImage) {
-		return
-	}
-	slots, err := p.topo.ListDindSlotVolumes(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "DinD slot GC: failed to list slots (continuing)", "error", err)
-		return
-	}
-	if len(slots) == 0 {
+	slots, ok := p.claimDindSlotGC(ctx)
+	if !ok {
 		return
 	}
 	guard := p.acquirePruneGuard(ctx)
@@ -108,7 +96,58 @@ func (p *Provider) runDindSlotGC(ctx context.Context) {
 		return
 	}
 	defer guard.release(ctx, p)
-	p.dindSlotGCRound(ctx, slots)
+	p.dindSlotGCRound(ctx, slots, nil)
+}
+
+// slotGCResult is what one slot GC round did, for the host GC round's summary.
+type slotGCResult struct {
+	ran           bool
+	probed, wiped int
+}
+
+// runDindSlotGCHeld is runDindSlotGC for a host GC round that already holds the burst
+// guard. canWipe, when non-nil, is asked before each wipe starts, so the round's time
+// budget bounds the slot GC too (ADR-007, Burst guard, time budget).
+func (p *Provider) runDindSlotGCHeld(ctx context.Context, canWipe func() bool) slotGCResult {
+	slots, ok := p.claimDindSlotGC(ctx)
+	if !ok {
+		return slotGCResult{}
+	}
+	probed, wiped := p.dindSlotGCRound(ctx, slots, canWipe)
+	return slotGCResult{ran: true, probed: probed, wiped: wiped}
+}
+
+// dindSlotGCDue reports, without claiming it, whether a slot GC round could run now:
+// the cache is on, the dind image is present and the stamp is due.
+func (p *Provider) dindSlotGCDue(ctx context.Context) bool {
+	if !p.cfg.DindCache.Enabled || p.cfg.DindImage == "" {
+		return false
+	}
+	if _, _, err := p.cli.ImageInspectWithRaw(ctx, p.cfg.DindImage); err != nil {
+		return false
+	}
+	return p.stampDue(ctx, p.dindSlotGCStamp())
+}
+
+// claimDindSlotGC claims a slot GC round and lists the slots. ok=false means no round:
+// the cache is off, the dind image is absent, the stamp is not due, or there are no
+// slots.
+func (p *Provider) claimDindSlotGC(ctx context.Context) ([]topology.DindSlotRef, bool) {
+	if !p.cfg.DindCache.Enabled || p.cfg.DindImage == "" {
+		return nil, false
+	}
+	if _, _, err := p.cli.ImageInspectWithRaw(ctx, p.cfg.DindImage); err != nil {
+		return nil, false // the helpers run from the dind image; a later round has it
+	}
+	if !p.claimStamp(ctx, p.dindSlotGCStamp(), p.cfg.DindImage) {
+		return nil, false
+	}
+	slots, err := p.topo.ListDindSlotVolumes(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "DinD slot GC: failed to list slots (continuing)", "error", err)
+		return nil, false
+	}
+	return slots, len(slots) > 0
 }
 
 // shuffledSlots returns slots in a random order, so the per-round caps reach every
@@ -120,10 +159,11 @@ func shuffledSlots(slots []topology.DindSlotRef) []topology.DindSlotRef {
 }
 
 // dindSlotGCRound probes and wipes up to the round's caps, visiting slots in a random
-// order. The caller holds the burst guard.
-func (p *Provider) dindSlotGCRound(ctx context.Context, slots []topology.DindSlotRef) {
+// order, and returns how many it probed and wiped. The caller holds the burst guard.
+// canWipe, when non-nil, must allow each wipe before it starts; once it refuses, the
+// round stops.
+func (p *Provider) dindSlotGCRound(ctx context.Context, slots []topology.DindSlotRef, canWipe func() bool) (probes, wipes int) {
 	maxIdle := time.Duration(p.cfg.DindCache.MaxIdleDays) * 24 * time.Hour
-	probes, wipes := 0, 0
 	for _, s := range shuffledSlots(slots) {
 		if probes >= dindSlotGCMaxProbes || wipes >= dindSlotGCMaxWipes {
 			break
@@ -134,6 +174,11 @@ func (p *Provider) dindSlotGCRound(ctx context.Context, slots []topology.DindSlo
 		}
 		probes++
 		if reason := slotGCWipeReason(pr, time.Now(), maxIdle); reason != "" {
+			if canWipe != nil && !canWipe() {
+				p.releaseLease(ctx, claimID, s.Name)
+				slog.InfoContext(ctx, "DinD slot GC: the round's time budget for wipes is spent; remaining slots wait for a later round")
+				break
+			}
 			if p.gcWipeSlot(ctx, s, claimID, reason) {
 				wipes++
 			}
@@ -141,6 +186,7 @@ func (p *Provider) dindSlotGCRound(ctx context.Context, slots []topology.DindSlo
 		}
 		p.releaseLease(ctx, claimID, s.Name)
 	}
+	return probes, wipes
 }
 
 // claimAndProbeSlot claims an idle slot by its lease name, checks that the claim is its

@@ -35,6 +35,13 @@ type FakeClient struct {
 	mu     sync.Mutex
 	nextID int
 
+	// Now is the daemon's clock: container Created, volume CreatedAt, network Created
+	// and Info's SystemTime. Nil means time.Now. It runs under the fake's lock.
+	Now func() time.Time
+
+	// hostGCFakeState holds the image, Info and build-cache doubles (fake_hostgc.go).
+	hostGCFakeState
+
 	// containers and networks are keyed by ID and also resolve by name. Volumes are
 	// keyed by name, which is their only identifier.
 	containers map[string]*fakeContainer
@@ -229,11 +236,12 @@ type CreatedContainer struct {
 }
 
 type fakeContainer struct {
-	id     string
-	name   string
-	image  string
-	labels map[string]string
-	env    []string
+	id      string
+	name    string
+	image   string
+	labels  map[string]string
+	env     []string
+	created time.Time
 
 	// tmpfs is the credential tmpfs contents by file name. Only ExecStream writes it.
 	tmpfs map[string]string
@@ -294,14 +302,21 @@ type fakeContainer struct {
 }
 
 type fakeNetwork struct {
-	id     string
-	name   string
-	labels map[string]string
+	id      string
+	name    string
+	labels  map[string]string
+	created time.Time
 }
 
 type fakeVolume struct {
-	name   string
-	labels map[string]string
+	name    string
+	labels  map[string]string
+	created time.Time
+}
+
+// volume returns v as the daemon reports it.
+func (v *fakeVolume) volume() volume.Volume {
+	return volume.Volume{Name: v.name, Labels: cloneLabels(v.labels), CreatedAt: v.created.UTC().Format(time.RFC3339)}
 }
 
 // NewFakeClient constructs an empty FakeClient.
@@ -373,7 +388,7 @@ func (f *FakeClient) ImageInspectWithRaw(_ context.Context, imageID string) (ima
 	if !f.PresentImages[imageID] {
 		return image.InspectResponse{}, nil, notFoundf("image %s not found", imageID)
 	}
-	insp := image.InspectResponse{ID: fakeImageID(imageID)}
+	insp := image.InspectResponse{ID: f.imageID(imageID)}
 	if labels, ok := f.ImageLabels[imageID]; ok {
 		insp.Config = &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{Labels: maps.Clone(labels)}}
 	}
@@ -643,10 +658,11 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 	}
 
 	c := &fakeContainer{
-		id:     id,
-		name:   name,
-		labels: map[string]string{},
-		state:  "created",
+		id:      id,
+		name:    name,
+		labels:  map[string]string{},
+		state:   "created",
+		created: f.now(),
 	}
 	if cfg != nil {
 		c.image = cfg.Image
@@ -684,7 +700,7 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 	for _, m := range c.mounts {
 		if m.Type == mount.TypeVolume && m.Source != "" {
 			if _, ok := f.volumes[m.Source]; !ok {
-				f.volumes[m.Source] = &fakeVolume{name: m.Source, labels: map[string]string{}}
+				f.volumes[m.Source] = &fakeVolume{name: m.Source, labels: map[string]string{}, created: f.now()}
 			}
 		}
 	}
@@ -855,6 +871,9 @@ func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, opti
 func (f *FakeClient) ContainerList(_ context.Context, options container.ListOptions) ([]container.Summary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.ContainerListErr != nil {
+		return nil, f.ContainerListErr
+	}
 
 	var out []container.Summary
 	for _, c := range f.containers {
@@ -978,7 +997,7 @@ func (f *FakeClient) NetworkCreate(_ context.Context, name string, options netwo
 
 	f.nextID++
 	id := "fake-net-" + strconv.Itoa(f.nextID)
-	f.networks[id] = &fakeNetwork{id: id, name: name, labels: cloneLabels(options.Labels)}
+	f.networks[id] = &fakeNetwork{id: id, name: name, labels: cloneLabels(options.Labels), created: f.now()}
 
 	// Ambiguous failure: the network is recorded yet an error is reported.
 	if f.NetworkCreateErr != nil {
@@ -1022,7 +1041,7 @@ func (f *FakeClient) NetworkList(_ context.Context, options network.ListOptions)
 		if !options.Filters.MatchKVList("label", n.labels) {
 			continue
 		}
-		out = append(out, network.Summary{ID: n.id, Name: n.name, Labels: cloneLabels(n.labels)})
+		out = append(out, network.Summary{ID: n.id, Name: n.name, Labels: cloneLabels(n.labels), Created: n.created})
 	}
 	return out, nil
 }
@@ -1047,12 +1066,12 @@ func (f *FakeClient) VolumeCreate(_ context.Context, options volume.CreateOption
 
 	if existing, ok := f.volumes[name]; ok {
 		// The original volume's labels win.
-		return volume.Volume{Name: existing.name, Labels: cloneLabels(existing.labels)}, nil
+		return existing.volume(), nil
 	}
 
-	v := &fakeVolume{name: name, labels: cloneLabels(options.Labels)}
+	v := &fakeVolume{name: name, labels: cloneLabels(options.Labels), created: f.now()}
 	f.volumes[name] = v
-	return volume.Volume{Name: v.name, Labels: cloneLabels(v.labels)}, nil
+	return v.volume(), nil
 }
 
 // VolumeInspect returns one volume with its labels, or NotFound. VolumeInspectHook
@@ -1075,7 +1094,7 @@ func (f *FakeClient) VolumeInspect(_ context.Context, volumeID string) (volume.V
 	if !ok {
 		return volume.Volume{}, notFoundf("volume %s not found", volumeID)
 	}
-	return volume.Volume{Name: v.name, Labels: cloneLabels(v.labels)}, nil
+	return v.volume(), nil
 }
 
 // VolumeRemove deletes a volume by name. Like the daemon it fails with Conflict
@@ -1121,7 +1140,8 @@ func (f *FakeClient) VolumeList(_ context.Context, options volume.ListOptions) (
 		if !options.Filters.MatchKVList("label", v.labels) {
 			continue
 		}
-		out = append(out, &volume.Volume{Name: v.name, Labels: cloneLabels(v.labels)})
+		vol := v.volume()
+		out = append(out, &vol)
 	}
 	return volume.ListResponse{Volumes: out}, nil
 }
@@ -1139,9 +1159,10 @@ func (c *fakeContainer) toContainerJSON() container.InspectResponse {
 		state.FinishedAt = c.finishedAt.UTC().Format(time.RFC3339Nano)
 	}
 	base := &container.ContainerJSONBase{
-		ID:    c.id,
-		Name:  "/" + c.name,
-		State: state,
+		ID:      c.id,
+		Name:    "/" + c.name,
+		Created: c.created.UTC().Format(time.RFC3339Nano),
+		State:   state,
 		HostConfig: &container.HostConfig{
 			Tmpfs:      cloneLabels(c.tmpfsMounts),
 			Privileged: c.privileged,
@@ -1242,13 +1263,14 @@ func joinedNetnsOwner(mode string) (string, bool) {
 
 func (c *fakeContainer) toContainerSummary() container.Summary {
 	return container.Summary{
-		ID:     c.id,
-		Names:  []string{"/" + c.name},
-		Image:  c.image,
-		Labels: cloneLabels(c.labels),
-		Status: c.state,
-		State:  c.state,
-		Mounts: c.mountPoints(),
+		ID:      c.id,
+		Names:   []string{"/" + c.name},
+		Image:   c.image,
+		Created: c.created.Unix(),
+		Labels:  cloneLabels(c.labels),
+		Status:  c.state,
+		State:   c.state,
+		Mounts:  c.mountPoints(),
 	}
 }
 

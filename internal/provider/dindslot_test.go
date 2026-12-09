@@ -17,7 +17,7 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
-	"github.com/TzuH-Hsu/garm-provider-docker/internal/topology"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/timing"
 )
 
 const okSlotSummary = `garm-slot-summary {"mode":"scrub","engine":"27.3","attempts":0,"actions":"","images_before":100,"build_cache_before":5,"images_after":90,"build_cache_after":0,"free_bytes":1000,"low_free":0}`
@@ -560,10 +560,10 @@ func TestWipeLargestIdleSlotSkipsWhenTheCreateDeadlineIsNear(t *testing.T) {
 func TestLowFreeWipeDeadlineStaysInsideTheInflightGrace(t *testing.T) {
 	began := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	got := lowFreeWipeDeadline(began)
-	if want := began.Add(topology.InflightCreateGrace - lowFreeWipeMargin); !got.Equal(want) {
+	if want := began.Add(timing.InflightCreateGrace - lowFreeWipeMargin); !got.Equal(want) {
 		t.Fatalf("deadline = %v, want %v", got, want)
 	}
-	if !got.Before(began.Add(topology.InflightCreateGrace)) {
+	if !got.Before(began.Add(timing.InflightCreateGrace)) {
 		t.Errorf("deadline %v is not before the in-flight grace ends", got)
 	}
 }
@@ -605,7 +605,7 @@ func TestDindSlotGCSkipsAVolumeReplacedSinceTheListing(t *testing.T) {
 			}
 			replaceVolume(t, fake, refs[0].Name, replacement(p, req))
 
-			p.dindSlotGCRound(context.Background(), refs)
+			p.dindSlotGCRound(context.Background(), refs, nil)
 			if len(h.ran()) != 0 {
 				t.Error("the GC wiped a volume that replaced the listed slot")
 			}
@@ -626,7 +626,7 @@ func TestDindSlotGCStillWipesAnUnchangedSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.dindSlotGCRound(context.Background(), refs)
+	p.dindSlotGCRound(context.Background(), refs, nil)
 	if len(h.ran()) != 1 {
 		t.Errorf("helper runs = %v, want one wipe of the unchanged slot", h.ran())
 	}
@@ -649,7 +649,7 @@ func TestDindSlotGCVisitsEverySlotAcrossRounds(t *testing.T) {
 	visited := map[string]bool{}
 	seen := 0
 	for round := 0; round < 40 && len(visited) < slots; round++ {
-		p.dindSlotGCRound(context.Background(), refs)
+		p.dindSlotGCRound(context.Background(), refs, nil)
 		claims := createdNamed(fake, "garm-dind-lease-")
 		if n := len(claims) - seen; n > dindSlotGCMaxProbes {
 			t.Fatalf("round %d probed %d slots, over the cap of %d", round, n, dindSlotGCMaxProbes)

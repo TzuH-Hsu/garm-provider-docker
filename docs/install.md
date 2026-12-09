@@ -70,6 +70,9 @@ process that PID 1 must reap, and GARM's own image runs `/bin/garm` as PID 1,
 which does not reap it. Without an init, the provider detects this and waits for
 the runner inside `CreateInstance`, which makes creates slower. See
 [`[status_report]`](config-reference.md#status_report-runner-status-reported-to-garm).
+Host GC rounds are detached the same way: without an init, the calls keep their
+housekeeping inline and the host gets no disk probe. See
+[`[host_gc]`](config-reference.md#host_gc-host-space-management).
 
 ## Pinning images
 

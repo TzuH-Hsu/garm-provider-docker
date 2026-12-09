@@ -31,6 +31,10 @@ type Provider struct {
 	// startStatusWatcher; WithInProcessStatusWatcher replaces it.
 	spawnStatusWatcher statusWatcherFunc
 
+	// configPath is the absolute path of the provider config. A call needs it to start a
+	// detached host GC round (ADR-007); without it, housekeeping runs inline.
+	configPath string
+
 	// hostArch caches the daemon's arch after the first successful dockerHostArch.
 	// A failed query is not cached.
 	hostArchMu sync.Mutex

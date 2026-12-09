@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	execcommon "github.com/cloudbase/garm-provider-common/execution/common"
 
@@ -31,6 +32,17 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == provider.StatusWatcherArg {
 		slog.SetDefault(logging.New())
 		os.Exit(provider.RunStatusWatcher(os.Stdin))
+	}
+	// A detached host GC round is the same kind of re-execution (ADR-007).
+	if len(os.Args) == 2 && os.Args[1] == provider.HostGCRoundArg {
+		slog.SetDefault(logging.New())
+		os.Exit(provider.RunHostGCRound(os.Stdin))
+	}
+	// Operator subcommands: `host-gc status` and `host-gc run`. GARM itself never
+	// passes arguments.
+	if len(os.Args) >= 2 && os.Args[1] == provider.HostGCCommand {
+		slog.SetDefault(logging.New())
+		os.Exit(provider.RunHostGCCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	os.Exit(run())
 }
@@ -67,7 +79,7 @@ func run() int {
 		return 1
 	}
 
-	prov, err := provider.New(cli, cfg, env.ControllerID)
+	prov, err := provider.New(cli, cfg, env.ControllerID, providerOptions(ctx, env.ProviderConfigFile)...)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to construct provider", "command", command, "error", err)
 		return 1
@@ -91,4 +103,15 @@ func run() int {
 	}
 	slog.InfoContext(ctx, "command completed", "command", command, "exit_code", 0)
 	return 0
+}
+
+// providerOptions returns the options of a GARM call. Host GC needs the config file's
+// absolute path; without it the call keeps its housekeeping inline.
+func providerOptions(ctx context.Context, configFile string) []provider.Option {
+	abs, err := filepath.Abs(configFile)
+	if err != nil {
+		slog.WarnContext(ctx, "cannot resolve the provider config path; host GC housekeeping runs inline", "error", err)
+		return nil
+	}
+	return []provider.Option{provider.WithConfigPath(abs)}
 }
