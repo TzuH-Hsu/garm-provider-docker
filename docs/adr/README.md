@@ -12,8 +12,8 @@ amendment it carries.
 | [ADR-003](ADR-003-cache-keying-and-lifecycle.md) | Cache volumes: how they are keyed and why they are never deleted automatically | Accepted |
 | [ADR-004](ADR-004-teardown-and-orphan-cleanup.md) | Label-based ownership, teardown and the orphan sweep | Accepted |
 | [ADR-005](ADR-005-config-and-extra-specs-schema.md) | The provider config and the `extra_specs` schema, and their trust tiers | Accepted |
-| [ADR-006](ADR-006-dind-image-cache.md) | A cross-job image cache for DinD runners | Proposed, not implemented |
-| [ADR-007](ADR-007-host-cleanup.md) | Automatic Docker host space management | Proposed, not implemented |
+| [ADR-006](ADR-006-dind-image-cache.md) | A cross-job image cache for DinD runners | Accepted |
+| [ADR-007](ADR-007-host-cleanup.md) | Automatic Docker host space management | Accepted; rollout phase 1 (log only) implemented |
 
 An ADR-008 for per-repository language dependency caches is proposed in
 pull request [#112](https://github.com/TzuH-Hsu/garm-provider-docker/pull/112)
