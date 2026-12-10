@@ -10,6 +10,12 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Fixed
+
+- The `teardown: DinD sidecar IO` line no longer reports the measurement as
+  unavailable when the sidecar's `io.stat` lists a device with no counters,
+  such as `251:0` alone; that device counts as zero bytes written.
+
 ## [0.2.16] - 2026-12-10
 
 ### Security
