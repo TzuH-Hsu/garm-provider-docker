@@ -32,7 +32,8 @@ store. Every "what do I own" question is a Docker label filter. Every resource c
 - `garm.docker/managed=true`, the master switch that all cleanup filters on;
 - `garm.docker/controller-id`, so several controllers can share one host;
 - on job-scoped resources only, `pool-id` and `instance-name`;
-- `role=runner|dind` on containers and `resource=job-network|workspace|socket|dind-state` on networks and
+- `role=runner|dind|dind-slot-lease` on containers (plus `cache-helper` for a DinD slot's scrub helper,
+  [ADR-006](ADR-006-dind-image-cache.md)) and `resource=job-network|workspace|socket|dind-state` on networks and
   volumes;
 - `created-at` (RFC3339) and `create-nonce` (one random value per `CreateInstance` attempt).
 
@@ -92,7 +93,10 @@ name is a directory name, which Linux filesystems cap at 255 bytes.
 
 ### Teardown order
 
-Runner, then sidecar, then volumes, then the network last. The daemon rejects removing a network with active
+Runner, then sidecar, then other containers, then a DinD slot lease, then volumes, then the network last. A
+slot lease is kept, with a warning, while the allocation's sidecar or slot helper could not be removed, so a slot
+is never released while a daemon may still run on it ([ADR-006](ADR-006-dind-image-cache.md)). Teardown, the
+nonce-keyed rollback and `RemoveAllInstances` share this rule. The daemon rejects removing a network with active
 endpoints and a volume that a container references, so containers go first. The network goes last because it is
 the claim marker: while it exists, a concurrent same-name `CreateInstance` cannot claim a new generation and
 create volumes that this still-running teardown would delete. Teardown lists once per resource kind and removes

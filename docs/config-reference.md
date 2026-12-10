@@ -27,7 +27,7 @@ the command line yourself. On GARM <= v0.2.1 register the provider with
 `interface_version = "v0.1.0"` (GARM v0.2.1's v0.1.1 `ListInstances` wrapper
 misreports every successful list as an error; fixed upstream by
 [cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878), released in
-GARM v0.2.2; see the README's "Register with GARM" section).
+GARM v0.2.2; see the README's [Compatibility](../README.md#compatibility) section).
 
 ```sh
 # The extra_specs JSON Schema (draft-07)
@@ -65,6 +65,7 @@ and the `privileged` flag out of this channel: they have no field at all.
 | `job_hooks` | `fail` \| `warn` \| `off` | What the runner image's job-started hook does when a check finds damage. Overrides the configured `job_hooks` for this pool. No ceiling: turning a check off grants no privilege. See [Job hooks](#job-hooks-job_hooks). |
 | `runner_labels` | array of strings | Appended to the runner's labels. **Non-JIT mode only.** With JIT, GARM bakes the label set server-side, so these are inert. |
 | `extra_env` | object of string→string | Extra runner-container env. Governed by an **operator allowlist** and a **hard-reserved** set (see below). |
+| `dind_cache` | boolean | Opts the pool into the DinD image cache. Needs the `[dind_cache]` ceiling and an effective `dind_mode` of `privileged-sidecar`; otherwise `ValidatePoolInfo` rejects it. See [`[dind_cache]`](#dind_cache-dind-image-cache). |
 
 ### GARM-reserved keys (accepted and ignored)
 
@@ -85,7 +86,7 @@ they are rejected rather than silently ignored.
 
 - **`allowed_dind_modes` ceiling, fail-closed by default.** The operator's `allowed_dind_modes` is the final word on `dind_mode`, and it **defaults to `["none"]`**: DinD is unavailable on a host whose config never mentions it, so no pool's `extra_specs.dind_mode` can obtain a privileged sidecar by omission. To enable DinD you must widen the ceiling *and* set `dind_image`, for example `allowed_dind_modes = ["none", "privileged-sidecar"]`. Read ADR-001's "Residual risk" section first: a privileged sidecar is root-equivalent on the host for the jobs that run in it. `dind_mode` itself must be a member of this list, so widening the ceiling is also what makes a non-`none` `dind_mode` load at all. No pool's `extra_specs.dind_mode` can escalate past it.
 - **A DinD mode with no `dind_image` is rejected before any Docker work.** Config load already requires `dind_image` when the *config's own* `dind_mode` is non-`none`, but that cannot see a pool's `extra_specs`. If a pool selects a DinD mode within a widened ceiling on a host that has no `dind_image` set, `CreateInstance` rejects it up front, before the orphan sweep, the claim network, the volumes or the credential fetch, rather than failing at the sidecar image pull with a partial allocation to roll back.
-- **Registry mirrors for the sidecar are provider config only.** Every DinD job starts with an empty image store. The operator sets `registry_mirrors` and `insecure_registries` in the provider config (see [Registry mirrors for the sidecar](#registry-mirrors-for-the-sidecar)); no `extra_specs` key carries them, so a pool admin cannot redirect a sidecar's pulls.
+- **Registry mirrors for the sidecar are provider config only.** Unless its pool uses the [DinD image cache](#dind_cache-dind-image-cache), every DinD job starts with an empty image store. The operator sets `registry_mirrors` and `insecure_registries` in the provider config (see [Registry mirrors for the sidecar](#registry-mirrors-for-the-sidecar)); no `extra_specs` key carries them, so a pool admin cannot redirect a sidecar's pulls.
 - **Memory is positive only and rejected, not clamped.** A `runner_memory`/`dind_memory` over the configured (or flavor-resolved) ceiling is rejected with a clear error; it is never silently reduced. A request at or below the ceiling is accepted, and an unset ceiling (unlimited) accepts any finite request. A **zero** value in any representation (`"0"`, `"0GiB"`, `"0 B"`) is rejected, because Docker treats a 0 memory limit as unset (unlimited), so accepting it would remove the operator's ceiling.
 - **`extra_env` is fail-closed through an operator allowlist.** The operator lists the variable names a pool may set in `[extra_specs].allowed_env`, which is **empty** by default. A name not on the list is **rejected**, so by default a pool can inject no extra environment at all.
 - **`extra_env` names must match `^[A-Za-z_][A-Za-z0-9_]*$`.** A key containing `=`, whitespace, non-ASCII characters or a leading digit is rejected. Otherwise the key `JIT_CONFIG_ENABLED=false` would reach Docker as `JIT_CONFIG_ENABLED=false=<value>` and set a reserved variable.
@@ -134,6 +135,7 @@ This is the exact schema the binary validates against (`internal/extraspecs/sche
     "storage_driver": { "type": "string", "enum": ["overlay2", "vfs"] },
     "job_hooks": { "type": "string", "enum": ["fail", "warn", "off"] },
     "runner_labels": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "dind_cache": { "type": "boolean" },
     "extra_env": {
       "type": "object",
       "additionalProperties": { "type": "string" },
@@ -179,16 +181,67 @@ Rejected examples (each fails closed, before any container is created):
 { "extra_env": { "JIT_CONFIG_ENABLED=false": "x" } } // '=' in the key
 ```
 
+## Environment variables
+
+The provider reads its settings from the config file, not from the
+environment, with the exceptions below. GARM does not hand its own environment
+to a provider. It starts the provider with the `GARM_*` variables it sets for
+every call ([garm-contract.md](garm-contract.md#invocation)), plus the
+variables of its own process whose names start with an entry in the
+`[provider.external]` `environment_variables` list (exact names or prefixes;
+see GARM's [provider documentation](https://github.com/cloudbase/garm/blob/main/doc/providers.md)).
+Two rules of GARM's apply, checked in the source of GARM v0.2.1 and v0.2.2 on
+2026-12-06:
+
+- GARM never passes a variable whose name starts with `GARM` this way, even
+  when it is listed.
+- GARM v0.2.2 also passes the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+  `NO_PROXY`, either case) without being asked. GARM v0.2.1 passes them only
+  when they are listed.
+
+```toml
+[[provider]]
+  name = "docker_local"
+  provider_type = "external"
+  [provider.external]
+    provider_executable = "/opt/garm/providers.d/garm-provider-docker"
+    config_file = "/etc/garm/garm-provider-docker.toml"
+    interface_version = "v0.1.0"
+    environment_variables = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+```
+
+| Variable | Effect |
+|---|---|
+| `GARM_PROVIDER_DOCKER_LOG_LEVEL` | Log level for stderr and the [`[logging]` file](#logging-persistent-log-file): `debug`, `info`, `warn` or `warning`, `error`, in any case. When set to one of these it overrides [`[logging] level`](#logging-persistent-log-file); unset, blank or any other value leaves the configured level, which defaults to `info`. The detached status watcher logs at the level of the call that started it. Because the name starts with `GARM`, GARM's `environment_variables` cannot pass it; it takes effect when you run the binary yourself, or through a wrapper script (below). |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (either case) | Go's standard proxy settings. They apply to the provider's requests to GARM's metadata and callback URLs, and to a `tcp://` `docker_host`; a `unix://` socket never goes through a proxy. They are passed on to the status watcher (see [`[status_report]`](#status_report-runner-status-reported-to-garm)). They do not reach runner containers. |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Go's system root CA locations on Linux, used to check GARM's metadata and callback URLs over HTTPS together with the `ca-cert-bundle` GARM sends. Passed on to the status watcher. |
+| `GODEBUG` | Go runtime settings. Passed on to the status watcher. |
+
+To change the level of every GARM call, set [`[logging] level`](#logging-persistent-log-file).
+When the variable is needed instead, point `provider_executable` at a small
+wrapper that sets it and replaces itself with the provider:
+
+```sh
+#!/bin/sh
+GARM_PROVIDER_DOCKER_LOG_LEVEL=debug exec /opt/garm/providers.d/garm-provider-docker "$@"
+```
+
+The Docker client does not read `DOCKER_HOST`, `DOCKER_CERT_PATH` or any other
+`DOCKER_*` variable: it is built from `docker_host` alone. Runner containers
+never inherit the provider's environment; what they get is set by the provider
+and, within the [`allowed_env`](#extra_specs-the-extra_env-allowlist) allowlist, by
+`extra_specs.extra_env`.
+
 ## Provider config (TOML)
 
-[`examples/config.full.toml`](../examples/config.full.toml) lists every key with its default, and
+[`examples/config.full.toml`](../examples/config.full.toml) lists every key, with its default or, for the few keys its header names, an illustrative value, and
 [`examples/config.minimal.toml`](../examples/config.minimal.toml) is the smallest valid file (only
 `runner_image`). A test loads both. The loader ignores unknown keys, so a misspelled key is silently ignored
 in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 
 | Key | Default | Notes |
 |---|---|---|
-| `docker_host` | `unix:///var/run/docker.sock` | The provider's own connection to the Docker host. Not settable from `extra_specs`. |
+| `docker_host` | `unix:///var/run/docker.sock` | The provider's own connection to the Docker host. Not settable from `extra_specs`. Use a local `unix://` socket. A `tcp://` address is accepted, but the provider has no TLS client settings, so it would talk plain, unauthenticated HTTP to a daemon listening on TCP, which [hosts.md](hosts.md#docker-daemon) rules out. |
 | `runner_image` | required | Must be pinned by a `sha256` digest. |
 | `allow_unpinned_runner_image`, `allow_unpinned_dind_image` | `false` | Development only. Each relaxes the digest rule for one image. |
 | `dind_mode` | `none` | `none`, `privileged-sidecar` or `sysbox-runc`. Must be in `allowed_dind_modes`. |
@@ -208,7 +261,10 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `[cache]` `diagnostic_log_retention_days` | `7` | Runner diagnostic logs older than this are deleted by the provider. `0` deletes every file as soon as a prune round runs. |
 | `[extra_specs]` `allowed_env` | empty | See above. |
 | `[status_report]` `timeout_seconds` | `90` | `0` to `600`. |
+| `[dind_cache]` | off | The DinD image cache. See below. |
+| `[host_gc]` | `mode = "log"` | Host space management. See below. |
 | `[logging]` `file` | unset | See below. |
+| `[logging]` `level` | `info` | `debug`, `info`, `warn` (or `warning`), `error`. `GARM_PROVIDER_DOCKER_LOG_LEVEL` overrides it. See below. |
 | `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`. Unset fields use the top-level value. |
 
 ### Registry mirrors for the sidecar
@@ -435,6 +491,289 @@ no redirect is followed. The runner container is unchanged: it never sees the
 instance token or the callback URL, and `docker inspect` shows neither. This
 key is config-only; `extra_specs` cannot change it.
 
+### `[dind_cache]` (DinD image cache)
+
+A pool that builds or pulls the same images in every job can keep the sidecar's
+images and build cache between jobs. The provider then mounts a persistent,
+per-pool **slot** as the sidecar's `/var/lib/docker` instead of a fresh per-job
+volume, and scrubs the slot before each job: containers, volumes, networks and
+the daemon's configuration state go, image layers and (by default) only pulled
+images stay. The design, the scrub table and the failure handling are in
+[ADR-006](adr/ADR-006-dind-image-cache.md). It is **off by default** and takes
+two switches: the operator ceiling below, and `{"dind_cache": true}` in a pool's
+`extra_specs`.
+
+```toml
+[dind_cache]
+enabled = true          # operator ceiling; default false
+slots_per_pool = 2      # 1-8; one slot is one concurrent job's data root
+max_size_gib = 20       # images + build cache per slot before the scrub trims it
+min_free_gib = 10       # below this free space, the scrub wipes the slot and the largest idle one
+max_idle_days = 14      # slots unused this long are wiped by the GC round; 0 = never
+retain = "pulled"       # "pulled" (default) or "all"
+scrub_timeout_seconds = 300 # 30-600
+untrusted = "wipe"      # "wipe" (default) or "keep"; see "Trusted refs" below
+trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group"]
+untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
+```
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | bool | `false` | The ceiling. With it off, `ValidatePoolInfo` rejects `dind_cache`, and a pool that still has it gets a per-job data root. |
+| `slots_per_pool` | integer | `1` | `1`–`8`. A job that finds every slot leased falls back to a per-job data root. |
+| `max_size_gib` | integer | `20` | `>= 1`. Images and build cache above this are pruned at the scrub. |
+| `min_free_gib` | integer | `10` | `>= 0`. When free space on the host's Docker data root is below this after the scrub, the leased slot is wiped and so is the largest idle slot of this provider that holds data (by recorded usage, then the oldest lease), unless the create is too close to the orphan sweep's in-flight deadline to finish that wipe, when it is skipped and logged as `low_free_idle_wipe_skipped_deadline`. `0` turns the check off. |
+| `max_idle_days` | integer | `14` | `>= 0`. `0` turns the idle wipe off. A slot volume is never removed by the provider, only emptied. |
+| `retain` | string | `"pulled"` | `pulled` keeps only images whose digest came from a registry. `all` also keeps the build cache of images the jobs built. Every tag is removed either way: a pulled image stays under a `garm-slot-hold-<image ID>` tag, and a job's `docker pull` resolves its usual tag again and reuses the image. |
+| `scrub_timeout_seconds` | integer | `300` | `30`–`600`. The scrub helper is killed after this, and the job falls back to a per-job data root. |
+| `untrusted` | string | `"wipe"` | `wipe`: a slot's state carries forward only from a job that attested a trusted ref; any other job's slot is wiped before the next job. `keep`: no trust check, every job's state carries forward. |
+| `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group"]` | GitHub Actions event names whose jobs may attest a trusted ref. At most 32, each `^[a-z][a-z_]{0,63}$`. |
+| `untrusted_actors` | array of strings | `["dependabot[bot]", "renovate[bot]"]` | Logins whose jobs never attest a trusted ref, matched against both the actor and the triggering actor. At most 32 GitHub logins, optionally with `[bot]`. |
+
+The table is validated only when `enabled = true`, and none of its keys can be
+set from `extra_specs`.
+
+Who may use it:
+
+- **Only `privileged-sidecar` pools of a repository-scoped entity.** The
+  slot is keyed on the repository, the pool, the storage driver and the DinD
+  mode. `sysbox-runc`, `none`, and organization or enterprise pools always get
+  a per-job data root.
+- **Only pools whose jobs are all trusted.** A privileged sidecar is
+  host-root-equivalent, and a job can leave an image under a tag that a later
+  job of the same pool runs. The scrub removes every tag, so a job pulls its
+  tags again through the registry, but it cannot judge content. Do not enable it on
+  a pool that runs public-repository or fork pull-request jobs.
+- **Route dependency-update and fork pull-request jobs elsewhere.** Give them
+  a second pool without `dind_cache` and pick the label in the workflow:
+
+  ```yaml
+  runs-on: ${{ (github.actor == 'dependabot[bot]' || github.actor == 'renovate[bot]' || github.event_name == 'pull_request_target' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'docker-ephemeral' || 'docker-cached' }}
+  ```
+
+  The labels are examples; use the labels of your two pools.
+- **Keep `retain = "pulled"`** unless the jobs rebuild the same images, so the
+  next job's build finds its layers in the build cache. With `all`, the build
+  cache stays until the size cap or the idle wipe removes it. A built image does
+  not stay under its name: the scrub removes its tags, Docker then deletes it,
+  and the next build of it reuses the cached layers.
+
+**Trusted refs (`untrusted = "wipe"`).** This is defense in depth, not a
+security boundary: it narrows which jobs can leave state for later jobs of the
+pool, but routing untrusted jobs to a pool without `dind_cache` stays the
+primary control. It follows the cache scoping that hosted CI systems use: a
+cache written by a pull-request or feature-branch job is not restored on the
+default branch, and protected branches keep a cache of their own.
+
+- At the lease, the provider marks the slot untrusted with a fresh per-job key
+  and delivers a request (the key, the instance, its create nonce and the two
+  lists) to the runner's filesystem.
+- Before the first step, the runner image's `slot-trust.sh` hook reads the
+  request, deletes it, and writes an attestation signed with the key
+  (HMAC-SHA256 over the instance, the nonce and the verdict). A job is trusted
+  when its event is in `trusted_events`, neither its actor nor its triggering
+  actor is in `untrusted_actors`, and its ref is the repository's default
+  branch (the merge queue's base for `merge_group`).
+- At teardown the provider reads both files. Only when the request is gone
+  and the attestation says trusted with a valid signature does it replace the
+  slot's mark with a trusted record, a never-started `garm-dind-trusted-*`
+  container. A request still present (the hook never ran), a missing,
+  malformed or forged attestation, or a runner already gone leaves no record.
+- At the next lease, the slot keeps its state only when it has a trusted
+  record and no mark; the lease removes the record, so every job must earn it
+  again. Anything else (no record, a mark, a container the provider does not
+  own under either name, a mark that cannot be looked up) wipes the slot
+  first, and a record that cannot be looked up or removed makes the job use a
+  per-job data root instead of the slot. Removing the
+  mark or the record by hand, for example with `docker container prune`, only
+  causes a wipe. A fresh or emptied slot has nothing to wipe.
+
+The hook needs `openssl` or `python3` in the runner image, and `jq` or
+`python3` to read the event payload; the shipped images have them. An image
+without the hook never attests, so its slot is wiped before every job and the
+cache does nothing: set `untrusted = "keep"` for such images only if every job
+of the pool is trusted. Privileged job code can still defeat the check, for
+example by reading the request before the hook runs.
+
+What you see:
+
+- Every DinD create logs one `CreateInstance: DinD data root` line with
+  `dind_state=slot` or `dind_state=ephemeral`, the fallback reason, the slot,
+  the scrub duration, image and build-cache usage before and after, the actions
+  taken and the free space. With the trust check on, the actions include
+  `trusted_record_consumed` (the last job attested) or `no_trusted_record`
+  (it did not, so a slot holding data shows `wipe:untrusted`). A record that
+  cannot be looked up or removed falls back with
+  `fallback_reason=trust_record_not_cleared`.
+- The sidecar carries the labels `garm.docker/dind-state` (`slot` or
+  `ephemeral`) and, on a slot, `garm.docker/dind-slot` (the slot volume).
+- At teardown, one `teardown: DinD slot trust` line per slot with
+  `slot_trust` and `slot_trust_reason` (for example `hook_not_run`,
+  `no_attestation`, `signature_mismatch`, or the hook's own reason such as
+  `event_not_trusted`).
+- A slot whose job failed to start, or was rolled back, is wiped before the next
+  job. A slot that fails twice in a row is skipped until the idle GC round or an
+  operator clears it.
+
+**Downgrading.** Remove `dind_cache` from every pool's `extra_specs` first, then
+install a release without this feature: an older release rejects the unknown
+`extra_specs` key, and every create of such a pool would fail. The slot volumes
+(`garm-dind-slot-*`) stay behind; remove them with `docker volume rm` once no
+sidecar uses them, and the trust check's `garm-dind-untrusted-*` and
+`garm-dind-trusted-*` containers with `docker rm`.
+
+### `[host_gc]` (host space management)
+
+The provider keeps cache volumes and pulls runner and DinD images, and it never
+reclaims them by itself. Host GC adds a **round** that measures the Docker
+host's space and decides what the provider could reclaim: cache volumes that no
+provider config still uses, and runner and DinD images that a config change
+retired. The design is [ADR-007](adr/ADR-007-host-cleanup.md). This release
+ships its first phase, **log only**: a round computes and logs every decision
+and writes only its own records. It deletes no cache volume and no image.
+
+```toml
+[host_gc]
+mode = "log"                    # "log" (default) or "off"; "act" is not available yet
+volume_grace_minutes = 30       # 25-1440
+image_grace_hours = 24          # 1-720
+evidenced_image_grace_days = 7  # 1-90
+keep_previous_images = 1        # 0-3 per lineage
+probe_interval_minutes = 15     # 5-1440, or 0 to turn the disk probe off
+soft_free_percent = 20          # soft: free < min(20% of the filesystem, soft_free_cap_gib)
+soft_free_cap_gib = 50
+hard_free_percent = 10          # hard: free < min(10%, hard_free_cap_gib)
+hard_free_cap_gib = 20
+soft_free_inodes_percent = 10
+hard_free_inodes_percent = 5
+job_reserve_gib = 2             # added per allocation created since the last probe
+layer_filesystem = "advisory"   # "advisory", "use" or "ignore"
+hard_pressure_action = "log"    # only "log" in this release
+evict_current_caches = "never"  # only "never" in this release
+```
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `mode` | string | `log` | `log` runs the rounds described below. `off` runs none: `ListInstances` and `CreateInstance` run the housekeeping inline as before, with no probe and no records. `act` (wipes and removals) is rejected until a later release. With `off`, the other keys are not checked. |
+| `volume_grace_minutes` | integer | `30` | `25`–`1440`. How long a cache volume must stay superseded, from its first record, before it counts as eligible. |
+| `image_grace_hours` | integer | `24` | `1`–`720`. How long a retired image is kept, from its retirement. |
+| `evidenced_image_grace_days` | integer | `7` | `1`–`90`. The grace of an image that only an externals volume of this controller proves it ran. |
+| `keep_previous_images` | integer | `1` | `0`–`3`. Retired images kept per lineage (the top-level runner image, each flavor's, the DinD image) for a rollback. |
+| `probe_interval_minutes` | integer | `15` | `5`–`1440`, or `0` to turn the disk probe and every pressure level off. Under soft or hard pressure the round probes every time. |
+| `soft_free_percent`, `soft_free_cap_gib` | integer | `20`, `50` | Soft pressure is free space under the smaller of the two, so a large disk is not held to a large percentage. Percentages are `1`–`90`. |
+| `hard_free_percent`, `hard_free_cap_gib` | integer | `10`, `20` | The same for hard pressure. Each may not exceed its soft value. |
+| `soft_free_inodes_percent`, `hard_free_inodes_percent` | integer | `10`, `5` | Free inodes under this percentage is pressure too. The hard value may not exceed the soft one. |
+| `job_reserve_gib` | integer | `2` | `0`–`1024`. Added to each threshold for every allocation created since the last probe. |
+| `layer_filesystem` | string | `advisory` | How a `/` reading on a different filesystem from the volumes counts: `advisory` logs it and warns when it would be under pressure, but sets no level; `use` counts it; `ignore` does not read it. Use `use` only where layers live on their own filesystem without a per-container `size` quota. |
+| `hard_pressure_action` | string | `log` | Only `log` is accepted in this release. |
+| `evict_current_caches` | string | `never` | Only `never` is accepted in this release. |
+
+**What a round does.** At most once per controller every 5 minutes:
+
+- `ListInstances` and `CreateInstance` no longer run the housekeeping
+  themselves. Within 5 seconds a call publishes its provider entry's
+  protection record when due (a never-started `garm-gcprot-*` container listing
+  the images and cache salts this config file uses), claims the window's round
+  (a never-started `garm-hostgc-*` container; a peer gets a conflict and does
+  nothing), and starts the round as a detached process of the provider binary,
+  released like the status watcher. A call never waits for the round, and past
+  5 seconds it abandons the rest of its observation.
+- The round runs the housekeeping the calls used to run (the leaked-helper
+  reaper, the stale-cache and cruft reports, the diagnostic-log prune and the
+  `[dind_cache]` idle-slot GC), each on its own interval as before. It then
+  merges every controller's protection records, decides which cache volumes
+  are superseded and which images are retired, writes the records that hold
+  those times (empty `garm-gcrecord-*` volumes, never mounted), probes the
+  disk, and stores its summary on a result container. It stops itself 12
+  minutes after it starts.
+- The orphan sweep and the create-path slot scrub stay in the calls.
+- Volume decisions are made only when every read succeeded and every active
+  controller (one with a managed container created in the last 24 hours) has a
+  fresh, complete protection record; otherwise the round says why
+  (`protection = stale`, `incomplete` or `unpublished`) and records nothing for
+  volumes. A removed provider entry, or a controller on an older provider
+  version, therefore keeps volume decisions log-only for up to 24 hours, or
+  until it is upgraded. A protection record is fresh for 15 minutes, so a host
+  whose calls are rare keeps them log-only between calls; a timer (below)
+  closes that gap.
+
+**Requirements.**
+
+- **An init where the provider runs.** The round is a detached process, as the
+  status watcher is. When GARM runs in a container, start it with an init
+  (`docker run --init`, or `init: true` in Compose). Without one, calls keep the
+  housekeeping inline as before, the host gets no disk probe, and the newest
+  result carries the `no_reaper` notice. The same fallback applies when the
+  round cannot be started (`start_failed`) or the runner image is not present
+  locally. A call records either notice at most once a day.
+- **A `[logging]` file.** Recommended whenever `mode` is not `off`: a round's
+  lines, including per-volume and per-image detail at `debug`, reach only that
+  file. Without it the round still stores its summary, and the result carries
+  the `no_log_file` notice.
+
+**Disk probe.** When due, the round runs one short helper from the runner
+image with no network. It mounts a probe volume (`garm-gc-probe-*`) read-only,
+reads `stat -f` for `/` and for that volume, and stores the reading on a
+`garm-gcprobe-*` container. Free space is compared with each threshold plus the
+job reserve; a level ends only when free space is 5% of the filesystem above its
+threshold, so it does not flap. A helper that cannot be created because the
+daemon reports no space left is hard pressure; any other failure keeps the
+previous level for one more interval and then reports `unknown`. Each probe also
+reports the size of the daemon's build cache; under pressure, the round names
+the build cache when it holds more than a quarter of the used space (see
+[Disk space and the build cache](hosts.md#disk-space-and-the-build-cache)). The
+round warns when `[dind_cache].min_free_gib` lies above the hard threshold.
+
+**Where to read it.**
+
+- One `host GC round` line per round, at `info`, `warn` under soft pressure and
+  `error` under hard pressure, with the summary fields below. It goes to the
+  `[logging]` file.
+- The newest result container of each controller,
+  `garm-gcresult-<hash>-<window>`, holds the same fields as
+  `garm.docker/gc.<field>` labels, and the notices of the last 7 days
+  (`pressure_soft`, `pressure_hard`, `pressure_unknown`, `no_reaper`,
+  `start_failed`, `deadline_hit`, `guard_recovered`, `untouched_images`,
+  `inactive_controller`, `no_log_file`) with their first and last times.
+- `garm-provider-docker host-gc status --config <file> [--controller <id>]`
+  prints it. It only reads.
+
+The summary fields: `mode`, `window`, `duration_ms`, `delete_ms`,
+`deadline_hit`, `guard` (`held`, `busy`, `not_needed`, `recovered`),
+`active_controllers`, `provider_entries`, `protection` (`ok`, `stale`,
+`incomplete`, `unpublished`, `unknown`), `reads` (`ok` or the failed reads),
+`pressure` (`none`, `soft`, `hard`, `unknown`, `off`), `probe` (`fresh`,
+`cached`, `none`, `off`, `failed:<reason>`); per filesystem, keyed by what it
+holds (`volumes`, `layers` or `both`), `<fs>.fsid`, `<fs>.free_bytes`,
+`<fs>.total_bytes`, `<fs>.free_inodes`, `<fs>.total_inodes`, `<fs>.counts`
+(`yes` or `advisory`) and `<fs>.level`; `build_cache_bytes`,
+`new_allocations`; for volumes `volumes` (`decided` or `log_only`),
+`superseded`, `in_grace`, `eligible`, `wiped` (always `0` in this release),
+`shells`, `volume_records_written`, `stale_caches`, `cruft`,
+`inactive_controller`; for images `images` (`decided` or `log_only`),
+`images_recorded`, `images_evidenced`, `images_retired`, `images_kept`,
+`images_eligible`, `images_removed` (always `0`), `images_untouched` (of
+unknown origin, never removed), `images_blocked`; and `records`,
+`orphans_removed`, `slots_probed`, `slots_wiped`, `housekeeping`.
+
+**Running rounds from a timer.** Rounds start from calls, so a host with few
+calls gets few rounds. `garm-provider-docker host-gc run --config <file>
+--controller <id>` runs one round in the foreground through the same code: it
+claims the same window first, and when another process already owns it, it
+says so and exits 0. It is optional;
+[hosts](hosts.md#running-rounds-from-a-timer-optional) has a systemd timer and
+a cron line, and says where to find the controller ID.
+
+**What it leaves.** Per controller, one round stamp, one result container, one
+probe result container and one probe volume; per provider entry, one
+protection container; and record volumes, which grow with config changes and
+image upgrades. The round never removes a record volume. To drop them all
+(graces then restart from the next round):
+`docker volume prune -a --filter label=garm.docker/resource=gc-record`.
+
+**Rollback.** Set `mode = "off"`. Calls run the housekeeping inline again; the
+round's containers and volumes stay until removed by hand.
+
 ### `[logging]` (persistent log file)
 
 The provider logs to stderr, and GARM keeps a provider's stderr only when the
@@ -454,12 +793,30 @@ file = "/var/log/garm-provider-docker/provider.log"
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `file` | string | unset | Absolute path; the directory must already exist and be writable by the user GARM runs the provider as |
+| `level` | string | `info` | `debug`, `info`, `warn` (or its alias `warning`) or `error`, in lower case. Applies to stderr and `file` alike. Any other value fails every call when the config loads |
+
+**Log level.** `level` takes the values of GARM's own `[logging] log_level`, so
+both can be read the same way:
+
+```toml
+[logging]
+level = "debug"
+```
+
+The environment variable `GARM_PROVIDER_DOCKER_LOG_LEVEL`, when set to one of
+these levels in any case, overrides `level` (the environment overrides the
+file). An empty, blank or unknown value counts as unset, so a typo there never
+replaces the configured level. It is also the only
+setting for the few lines logged before the config loads, which otherwise use
+`info`. GARM never passes a variable whose name starts with `GARM` to an external
+provider, even when it is listed in `[provider.external] environment_variables`,
+so for GARM's calls `level` is the supported setting; the variable is for running
+the binary by hand or from a wrapper script.
 
 How it behaves:
 
 - **Same lines as stderr.** The file gets the same slog text format, the same
-  level (`GARM_PROVIDER_DOCKER_LOG_LEVEL`, default `info`; GARM passes it on only
-  if it is listed in `[provider.external] environment_variables`) and the same
+  level (see **Log level** above) and the same
   redaction as stderr; stderr keeps receiving every line too. Each line starts
   with a `time=` field.
 - **Opened per call.** The provider is exec'd once per GARM call, so it opens the
@@ -484,6 +841,9 @@ How it behaves:
   instance token or the callback URL. If the file cannot be opened the watcher
   carries on without logging, and its results still appear in GARM's instance
   events. With `file` unset its output stays on `/dev/null`.
+- **Host GC rounds log here too.** A detached round (see `[host_gc]`) gets
+  the `file` path and the level from the call that started it, the same way,
+  and `host-gc run` reads them from this config.
 - **Concurrent calls.** GARM may run several provider processes at once. Each
   record is written with a single `write(2)` on an `O_APPEND` descriptor, which
   local Linux filesystems apply atomically, so lines from different processes do

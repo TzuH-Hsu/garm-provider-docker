@@ -6,9 +6,11 @@ import (
 	"context"
 	"io"
 
+	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/api/types/system"
 	"github.com/docker/docker/api/types/volume"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -19,6 +21,12 @@ import (
 // takes a container, network or volume ID or name returns a cerrdefs.IsNotFound error
 // when nothing matches, except where noted.
 type Client interface {
+	// ServerVersion returns the daemon's version information. Its Arch is the daemon's
+	// GOARCH (amd64, arm64), which is the platform a multi-arch image resolves to,
+	// since no call here passes a platform. CreateInstance compares it with the pool's
+	// arch.
+	ServerVersion(ctx context.Context) (types.Version, error)
+
 	// ImagePull pulls refStr, honoring options such as registry auth. The caller must
 	// read the returned stream to the end and close it for the pull to finish.
 	ImagePull(ctx context.Context, refStr string, options image.PullOptions) (io.ReadCloser, error)
@@ -89,6 +97,13 @@ type Client interface {
 	// readiness when the logs cannot be read.
 	ContainerTop(ctx context.Context, containerID string, arguments []string) (container.TopResponse, error)
 
+	// CopyFromContainer reads srcPath from a container's filesystem as a tar stream,
+	// as `docker cp` does. Unlike an exec it works on a stopped container, but it
+	// cannot see a user tmpfs. Teardown reads the DinD slot trust attestation with it
+	// after the ephemeral runner has exited (ADR-006). The caller must close the
+	// reader.
+	CopyFromContainer(ctx context.Context, containerID, srcPath string) (io.ReadCloser, container.PathStat, error)
+
 	// NetworkCreate creates a labeled bridge network. It returns a cerrdefs.IsConflict
 	// error when the name is in use: since API 1.44 the daemon always rejects a duplicate
 	// network name. ADR-004 uses the first network created for an allocation as its
@@ -120,4 +135,18 @@ type Client interface {
 
 	// VolumeList lists volumes matching options.Filters, like ContainerList.
 	VolumeList(ctx context.Context, options volume.ListOptions) (volume.ListResponse, error)
+
+	// Info returns the daemon's system information. Host GC reads SystemTime from it:
+	// every age it compares is a daemon time, never the provider's clock (ADR-007).
+	Info(ctx context.Context) (system.Info, error)
+
+	// ImageList lists local images. Host GC lists every image to count what it could
+	// prove it pulled.
+	ImageList(ctx context.Context, options image.ListOptions) ([]image.Summary, error)
+
+	// BuildCacheUsage returns the bytes the daemon's build cache holds, from
+	// /system/df?type=build-cache, which skips sizing volumes. known is false when the
+	// negotiated API is older than 1.42, where the daemon would ignore the type filter
+	// and size every volume; the call is then not made.
+	BuildCacheUsage(ctx context.Context) (bytes int64, known bool, err error)
 }

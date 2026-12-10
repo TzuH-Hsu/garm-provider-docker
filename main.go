@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	execcommon "github.com/cloudbase/garm-provider-common/execution/common"
 
@@ -15,14 +16,33 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/garmenv"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/logging"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/provider"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/version"
 )
 
+// Version is empty unless the build stamps it with -X main.Version, as the
+// GARM container image does for every provider it bundles. Release builds
+// stamp internal/version.Version instead.
+var Version string
+
 func main() {
+	version.UseMainStamp(Version)
+
 	// The detached status watcher is this binary re-executed with a hidden
 	// argument. It reads its request from stdin, not GARM's environment.
 	if len(os.Args) == 2 && os.Args[1] == provider.StatusWatcherArg {
 		slog.SetDefault(logging.New())
 		os.Exit(provider.RunStatusWatcher(os.Stdin))
+	}
+	// A detached host GC round is the same kind of re-execution (ADR-007).
+	if len(os.Args) == 2 && os.Args[1] == provider.HostGCRoundArg {
+		slog.SetDefault(logging.New())
+		os.Exit(provider.RunHostGCRound(os.Stdin))
+	}
+	// Operator subcommands: `host-gc status` and `host-gc run`. GARM itself never
+	// passes arguments.
+	if len(os.Args) >= 2 && os.Args[1] == provider.HostGCCommand {
+		slog.SetDefault(logging.New())
+		os.Exit(provider.RunHostGCCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	os.Exit(run())
 }
@@ -47,13 +67,11 @@ func run() int {
 		return 1
 	}
 
-	// The log file path lives in the config, so everything logged above went to
-	// stderr only.
-	if cfg.Logging.File != "" {
-		logger, closer := logging.NewWithFile(cfg.Logging.File)
-		defer closer.Close()
-		slog.SetDefault(logger)
-	}
+	// The log file path and the configured level live in the config, so
+	// everything logged above went to stderr only, at the environment's level.
+	logger, closer := logging.NewConfigured(cfg.Logging.File, logging.ResolveLevel(cfg.Logging.Level))
+	defer closer.Close()
+	slog.SetDefault(logger)
 
 	cli, err := docker.NewMobyClient(cfg.DockerHost)
 	if err != nil {
@@ -61,7 +79,7 @@ func run() int {
 		return 1
 	}
 
-	prov, err := provider.New(cli, cfg, env.ControllerID)
+	prov, err := provider.New(cli, cfg, env.ControllerID, providerOptions(ctx, env.ProviderConfigFile)...)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to construct provider", "command", command, "error", err)
 		return 1
@@ -85,4 +103,15 @@ func run() int {
 	}
 	slog.InfoContext(ctx, "command completed", "command", command, "exit_code", 0)
 	return 0
+}
+
+// providerOptions returns the options of a GARM call. Host GC needs the config file's
+// absolute path; without it the call keeps its housekeeping inline.
+func providerOptions(ctx context.Context, configFile string) []provider.Option {
+	abs, err := filepath.Abs(configFile)
+	if err != nil {
+		slog.WarnContext(ctx, "cannot resolve the provider config path; host GC housekeeping runs inline", "error", err)
+		return nil
+	}
+	return []provider.Option{provider.WithConfigPath(abs)}
 }

@@ -59,6 +59,22 @@ const (
 	// generation's volume, and teardown checks it before removing the stable-named
 	// network. It is not part of the ownership predicate.
 	LabelCreateNonce = "garm.docker/create-nonce"
+
+	// DinD slot labels (ADR-006). A slot volume carries the cache labels above plus
+	// LabelPoolKey, LabelStorageDriver, LabelDindMode and LabelSlot, its identity. A
+	// sidecar carries LabelDindState ("slot" or "ephemeral") and, on a slot,
+	// LabelDindSlot naming the slot volume; a lease carries LabelDindSlot too.
+	LabelPoolKey       = "garm.docker/pool-key"
+	LabelStorageDriver = "garm.docker/storage-driver"
+	LabelDindMode      = "garm.docker/dind-mode"
+	LabelSlot          = "garm.docker/slot"
+	LabelDindState     = "garm.docker/dind-state"
+	LabelDindSlot      = "garm.docker/dind-slot"
+
+	// LabelSlotTrustKey is the HMAC key an untrusted marker's job must sign a trusted
+	// attestation with (ADR-006, Amendments, trusted refs). It is on a host-side
+	// container, which only someone with the host's Docker socket can read.
+	LabelSlotTrustKey = "garm.docker/slot-trust-key"
 )
 
 // Role values for LabelRole. Containers only.
@@ -79,6 +95,28 @@ const (
 	// RoleThrottleStamp marks the never-started per-controller containers that throttle
 	// the orphan sweep and the cache GC (ThrottleStampName), labelled like RoleDiagPruneStamp.
 	RoleThrottleStamp = "throttle-stamp"
+
+	// RoleDindSlotLease marks a DinD slot lease (ADR-006): a small running container
+	// that holds a slot exclusively by its name. It carries the allocation's
+	// job-scoped labels, so every teardown path releases it, after the sidecar.
+	RoleDindSlotLease = "dind-slot-lease"
+
+	// RoleDindSlotPrune marks the host-wide burst-guard claim that serialises large
+	// deletes in DinD slots (DindSlotPruneClaimName). It is never started.
+	RoleDindSlotPrune = "dind-slot-prune"
+
+	// RoleDindSlotUntrusted marks a slot untrusted until its job attests a trusted ref
+	// (DindSlotUntrustedName). It is never started, carries no instance-name, so no
+	// teardown or sweep matches it, and the next lease of the slot wipes the slot and
+	// removes it.
+	RoleDindSlotUntrusted = "dind-slot-untrusted"
+
+	// RoleDindSlotTrusted records that the last job on a slot attested a trusted ref
+	// (DindSlotTrustedName). It is never started and carries no instance-name, so no
+	// teardown or sweep matches it. With the trust check on, a lease keeps the slot's
+	// state only when it finds this record, and removes it so the next job must earn
+	// it again; a missing record means a wipe.
+	RoleDindSlotTrusted = "dind-slot-trusted"
 )
 
 // Resource kind values for LabelResource. Networks and volumes only.

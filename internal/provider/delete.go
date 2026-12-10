@@ -23,6 +23,9 @@ func (p *Provider) DeleteInstance(ctx context.Context, instanceID string) error 
 		return notFoundError(instanceID)
 	}
 
+	// Before anything is removed: the attestation is on the runner's filesystem.
+	p.settleSlotTrust(ctx, instanceName)
+
 	torn, err := p.topo.TeardownAllocationReportingIO(ctx, instanceName)
 	if err != nil {
 		return fmt.Errorf("failed to delete instance %q: %w", instanceID, err)

@@ -144,6 +144,10 @@ var cacheIdentityLabelKeys = []string{
 	LabelGeneration,
 	LabelPnpmMajor,
 	LabelOSRelease,
+	LabelPoolKey,
+	LabelStorageDriver,
+	LabelDindMode,
+	LabelSlot,
 }
 
 // ValidateAdoptedCacheVolume returns an error unless an existing volume (labels got)
@@ -181,6 +185,8 @@ func requiredCacheIdentityKeys(kind CacheKind) []string {
 		return []string{LabelRepo, LabelRepoURLDigest}
 	case CacheKindExternals:
 		return []string{LabelImageDigest}
+	case CacheKindDindState:
+		return []string{LabelRepo, LabelRepoURLDigest, LabelPoolKey, LabelStorageDriver, LabelDindMode, LabelSlot}
 	default:
 		return nil
 	}
@@ -282,6 +288,10 @@ const (
 
 	// CacheKindDiagLogs persists the runner's diagnostic logs per repository (diag.go).
 	CacheKindDiagLogs CacheKind = "diag-logs"
+
+	// CacheKindDindState is a persistent DinD data root, one slot of a (repository,
+	// pool, storage driver, DinD mode) key (dindslot.go, ADR-006).
+	CacheKindDindState CacheKind = "dind-state"
 )
 
 // ToolcacheVolumeName returns garm-cache-toolcache-<repokey>-<oskey>-<generation>.

@@ -811,6 +811,7 @@ func TestDockerfilesInstallTheHooks(t *testing.T) {
 			for _, want := range []string{
 				"COPY --chmod=0755 common/hooks/job-started.sh /opt/garm/hooks/job-started.sh",
 				"COPY --chmod=0755 common/hooks/job-started.d/ /opt/garm/hooks/job-started.d/",
+				"COPY --chmod=0755 common/hooks/slot-trust.sh /opt/garm/hooks/slot-trust.sh",
 				"ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh",
 			} {
 				if !strings.Contains(df, want) {

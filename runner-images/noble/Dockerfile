@@ -130,6 +130,9 @@ COPY --chmod=0755 common/entrypoint.sh /entrypoint.sh
 # off) from its job_hooks setting (runner-images/README.md).
 COPY --chmod=0755 common/hooks/job-started.sh /opt/garm/hooks/job-started.sh
 COPY --chmod=0755 common/hooks/job-started.d/ /opt/garm/hooks/job-started.d/
+# The DinD image cache's trust attestation (ADR-006), run by the dispatcher on a
+# runner whose sidecar uses a cached slot. It writes /var/tmp/garm-slot-trust.
+COPY --chmod=0755 common/hooks/slot-trust.sh /opt/garm/hooks/slot-trust.sh
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh
 
 ENTRYPOINT ["/entrypoint.sh"]

@@ -10,6 +10,120 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-10
+
+### Security
+
+- Release binaries and the provider image are now built with Go 1.27.5, which
+  includes security fixes to the `encoding/json`, `encoding/json/v2`, `mime`,
+  `mime/multipart` and `net/http` packages. `govulncheck` reports none of them
+  as called from this code.
+
+## [0.2.15] - 2026-12-09
+
+### Added
+
+- Host space management, first phase: log only
+  ([ADR-007](docs/adr/ADR-007-host-cleanup.md)). With `[host_gc]` at its
+  default `mode = "log"`, `ListInstances` and `CreateInstance` no longer run
+  the housekeeping themselves: within a 5 second bound they publish their
+  provider entry's protection record and start a detached round, at most once
+  per controller every 5 minutes. The round runs the moved housekeeping
+  (leaked-helper reaper, stale-cache and cruft reports, diagnostic-log prune,
+  idle-slot GC), probes the disk (`soft`, `hard` or `unknown` pressure, and the
+  build cache's size), decides which cache volumes are superseded and which
+  images are retired, and writes the records that hold those times. It deletes
+  no cache volume and no image. Its summary and 7-day notices are stored on a
+  result container and in one `host GC round` log line. `mode = "off"` keeps
+  the earlier inline housekeeping. Rounds need an init where the provider runs
+  (`docker run --init`); without one, calls keep the housekeeping inline and the
+  result carries a `no_reaper` notice. Set a `[logging]` file to keep the
+  round's lines.
+- `garm-provider-docker host-gc status` prints the newest round result of each
+  controller, and `garm-provider-docker host-gc run --config <file>
+  --controller <id>` runs one round in the foreground, for hosts that want
+  rounds from a timer (see
+  [hosts](docs/hosts.md#running-rounds-from-a-timer-optional)).
+- The DinD burst guard taken by a round carries its deadline, so a guard left
+  by a killed round is removed once the deadline passes instead of after 45
+  minutes.
+- **Upgrading:** rounds start on the first call after the upgrade, because
+  `mode = "log"` is the default. Set `mode = "off"` to keep the earlier inline
+  housekeeping.
+- **Downgrading:** an older release ignores `[host_gc]` and runs the
+  housekeeping inline again. The rounds' bookkeeping stays behind: never-started
+  `garm-hostgc-*`, `garm-gcresult-*`, `garm-gcprobe-*` and `garm-gcprot-*`
+  containers, and `garm-gcrecord-*` and `garm-gc-probe-*` volumes. Remove them
+  by name once you no longer need the round history.
+
+## [0.2.14] - 2026-12-07
+
+### Added
+
+- An opt-in cross-job image cache for `privileged-sidecar` DinD
+  ([ADR-006](docs/adr/ADR-006-dind-image-cache.md)). With `[dind_cache]
+  enabled = true` in the provider config and `{"dind_cache": true}` in a
+  repository-scoped pool's `extra_specs`, the sidecar's `/var/lib/docker` is a
+  persistent per-pool slot instead of a fresh volume. Before each job a
+  network-less helper scrubs the slot: it removes the previous job's
+  containers, volumes, networks, plugins and swarm state, removes every tag
+  (pulled images stay under a hold tag, and the next pull reuses them), keeps
+  only pulled images by default (`retain = "pulled"`), and trims the slot to
+  `max_size_gib`. A slot that fails a scrub, or whose job failed to start, is
+  wiped before it is used again; when anything else fails, the job falls back
+  to a per-job data root.
+  Idle slots are wiped after `max_idle_days`, and the provider never removes a
+  slot volume. Each DinD create logs one `CreateInstance: DinD data root` line,
+  and the sidecar carries the `garm.docker/dind-state` and
+  `garm.docker/dind-slot` labels. Enable it only on pools whose jobs are all
+  trusted; see [the config reference](docs/config-reference.md#dind_cache-dind-image-cache)
+  for routing dependency-update and fork pull-request jobs to another pool.
+- With the cache on, a slot's state carries forward only from jobs on a trusted
+  ref (`[dind_cache].untrusted = "wipe"`, the default). The runner image's
+  job-started hook attests, with an HMAC keyed by a per-job secret, whether the
+  job's event is in `trusted_events`, its actor is not in `untrusted_actors`
+  (dependency bots by default) and its ref is the default branch. The check
+  fails closed: a slot keeps its state only while a host-side trusted record
+  (a never-started `garm-dind-trusted-*` container) proves its last job
+  attested, and every lease consumes the record. Any other job, a job whose
+  hook did not run, a runner image without the hook, and a marker or record
+  removed by `docker container prune` leave the slot to be wiped before the
+  next job. This is defense in depth, not a
+  security boundary: keep routing untrusted jobs to a pool without the cache.
+  `untrusted = "keep"` turns it off.
+- DinD sidecars on a slot get a 30-second stop timeout, so the daemon can shut
+  down cleanly before teardown.
+- **Downgrading:** remove `dind_cache` from every pool's `extra_specs` before
+  installing an older release. Older releases reject the key, and every create
+  of such a pool would fail. Slot volumes (`garm-dind-slot-*`) are left behind;
+  remove them by hand once no sidecar uses them.
+- A build can stamp the version with `-X main.Version`, as the GARM container
+  image does for every provider it bundles. `GetVersion` reports that value when
+  it is set; release builds still stamp `internal/version.Version`.
+- `[logging] level` sets the log level in the provider config: `debug`,
+  `info`, `warn` (or `warning`) or `error`, the values of GARM's own
+  `[logging] log_level`. Unset means `info`, as before. GARM never passes a
+  variable whose name starts with `GARM` to an external provider, so
+  `GARM_PROVIDER_DOCKER_LOG_LEVEL` could reach GARM's calls only through a
+  wrapper script. The variable still works and, when set to a known level,
+  overrides the config; an unknown value is ignored rather than replacing the
+  configured level with `info`. An invalid `level` fails the config load. The
+  status watcher logs at the level of the call that started it.
+
+### Fixed
+
+- A pool whose `arch` differs from the Docker host's is rejected. No pull or
+  container create passes a platform, so the daemon runs every image for its
+  own architecture: an `arm64` pool on an amd64 host ran amd64 runners labeled
+  `arm64`, and jobs that targeted one architecture silently ran on the other.
+  `CreateInstance` now compares the pool's `arch` with the `Arch` the daemon
+  reports in its version, before it changes anything on the host, and fails
+  if the two differ or the daemon's architecture cannot be read. Use a
+  separate provider entry and Docker host for each architecture. Before
+  upgrading, check that the `os_arch` of every pool and scale set on the
+  provider matches its Docker host, because a mismatched one stops getting
+  runners.
+
 ## [0.2.13] - 2026-12-03
 
 ### Security
@@ -179,7 +293,10 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...HEAD
+[0.2.16]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...v0.2.16
+[0.2.15]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...v0.2.15
+[0.2.14]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.10...v0.2.11

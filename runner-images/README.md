@@ -108,7 +108,8 @@ Entrypoint tuning, not part of the provider's contract:
      runner user through `gosu`, and only after it succeeds move the generated files onto the tmpfs and replace them
      with symlinks. Linking before `config.sh` would leave dangling links, and the runner's `configure` step
      crashes on one (`FileNotFoundException`, exit 134). A trap removes credential files and the registration
-     token if the read or `config.sh` fails. This path has not been verified against a real GARM pool.
+     token if the read or `config.sh` fails. The live gate has run this path through a real GARM pool, with an
+     image built from the checkout (see [recorded runs](../docs/live-gate-runs.md)).
 4. **Externals wait.** If `GARM_EXTERNALS_SEEDED_MARKER` is set, wait for it, so the runner never starts on a
    half-seeded externals tree.
 5. **Start.** Drop to the `runner` user with `gosu` and `exec ./run.sh` in the foreground, so it receives signals.
@@ -210,6 +211,15 @@ The runner executes the dispatcher as `bash --noprofile --norc -e -o pipefail <f
 dispatcher guards its own commands for that. A check should stay read-only, cheap and silent when nothing is
 wrong, and should treat a missing directory as "nothing to check". Keep every check's output to what the
 developer reading the job log needs.
+
+**The DinD image cache trust hook.** `slot-trust.sh` sits next to the dispatcher, outside `job-started.d/`, and the
+dispatcher runs it before any check and whatever `GARM_JOB_HOOKS` says. It does nothing unless the provider
+delivered a request to `/var/tmp/garm-slot-trust/request`, which only happens for a runner whose DinD sidecar uses
+a cached slot under `[dind_cache].untrusted = "wipe"`. It then deletes the request, decides whether the job runs on
+a trusted ref, and writes a signed attestation that the provider reads at teardown
+([ADR-006](../docs/adr/ADR-006-dind-image-cache.md#amendments)). It needs `openssl` or `python3` to sign, and `jq`
+or `python3` to read the event payload. It prints one plain line and never fails the job. An image without it
+never attests, so the slot is wiped before every job. This is defense in depth, not a boundary.
 
 **Adding a check in a derived image.** Copy a file into the directory, root-owned and not writable by the runner
 user, and leave the rest of the hook in place:

@@ -18,8 +18,9 @@ import (
 // inner daemon publishes is reachable on the runner's 127.0.0.1; in sysbox-runc mode it
 // keeps its own namespace on the job network (ADR-001). storageDriver and
 // dindMemoryBytes are the values resolved from extra_specs. externalsVolume may be
-// empty.
-func (p *Provider) startDindSidecar(ctx context.Context, identity spec.AllocationIdentity, nonce, dindMode, storageDriver string, dindMemoryBytes int64, createdAt time.Time, runnerID, externalsVolume string) (string, error) {
+// empty. root is the data root prepareDindDataRoot chose: a leased slot or a per-job
+// dind-state volume (ADR-006).
+func (p *Provider) startDindSidecar(ctx context.Context, identity spec.AllocationIdentity, nonce, dindMode, storageDriver string, dindMemoryBytes int64, createdAt time.Time, runnerID, externalsVolume string, root dindDataRoot) (string, error) {
 	instanceName := identity.InstanceName
 
 	privileged, runtime, err := spec.DindRuntimeSelection(dindMode)
@@ -29,6 +30,13 @@ func (p *Provider) startDindSidecar(ctx context.Context, identity spec.Allocatio
 
 	labels := identity.DindContainerLabels(createdAt)
 	labels[spec.LabelCreateNonce] = nonce
+	labels[spec.LabelDindState] = root.state
+	stopTimeout := 0
+	if root.isSlot() {
+		labels[spec.LabelDindSlot] = root.volume
+		// dockerd must close its databases on the slot before the lease is released.
+		stopTimeout = spec.DindSlotStopTimeoutSeconds
+	}
 
 	dindSpec := spec.DindContainerSpec{
 		// Config-only: neither extra_specs nor a flavor can choose the sidecar's image.
@@ -42,7 +50,8 @@ func (p *Provider) startDindSidecar(ctx context.Context, identity spec.Allocatio
 		Privileged:          privileged,
 		Runtime:             runtime,
 		SocketVolumeName:    spec.SocketVolumeName(instanceName, nonce),
-		DindStateVolumeName: spec.DindStateVolumeName(instanceName, nonce),
+		DindStateVolumeName: root.volume,
+		StopTimeoutSeconds:  stopTimeout,
 		// Mounted at the runner's path, so the daemon resolves a nested `docker run -v
 		// "$PWD":/work` bind source to the checked-out files.
 		WorkspaceVolumeName: spec.WorkspaceVolumeName(instanceName, nonce),

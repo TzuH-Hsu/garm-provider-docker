@@ -1,13 +1,12 @@
 # ADR-006: Cross-job image cache for DinD runners
 
-Status: Proposed
+Status: Accepted
 
-This is a design for a feature that is not implemented. Implementation is gated on a measurement (phase 0,
-below) whose results have not been collected. The per-job log line that the measurement needs is in the
-provider; the feature itself is not. Nothing here changes behaviour. If it is built, it amends ADR-001 (the
-`dind-state` volume stops being strictly per job for opted-in pools), ADR-003 (a new cache kind), ADR-004 (a
-new job-scoped container role and a teardown ordering rule) and ADR-005 (a new config table and `extra_specs`
-key).
+Implemented behind two opt-ins, off by default. It amends ADR-001 (the `dind-state` volume stops being strictly
+per job for opted-in pools), ADR-003 (a new cache kind), ADR-004 (a new job-scoped container role and a teardown
+ordering rule) and ADR-005 (a new config table and `extra_specs` key). The [Amendments](#amendments) section
+records what changed between the proposal and the implementation; where it and the sections above disagree, the
+Amendments section wins.
 
 ## Context
 
@@ -169,25 +168,28 @@ The script:
 1. Compares the marker `.garm-slot` (engine `major.minor`, storage driver) with the current values. On a mismatch,
    or with no marker on a non-empty data root, it **wipes** the data root's contents, never the volume.
 2. Starts `dockerd`. If it does not become ready, stop it, wipe, and start again on the empty data root.
-3. Removes state:
+3. Removes state, in this order:
 
    | State | Action | Why |
    |---|---|---|
+   | Swarm membership | `docker swarm leave --force` if in a swarm; first, because a swarm keeps `docker_gwbridge` in use and restarts its service tasks | swarm state lives in the data root |
    | Containers, every state | `docker rm -f` on all | their env (secrets passed with `-e`), logs, writable layers, restart policies |
    | Volumes | `docker volume prune -a -f` | database files and anything a job stored |
    | User-defined networks | `docker network prune -f` | leftover topology |
    | Plugins | `docker plugin rm -f` on all | they live in the data root and return with the daemon |
-   | Swarm membership | `docker swarm leave --force` if in a swarm | swarm state lives in the data root |
    | Build cache | `retain = "pulled"`: `docker builder prune -af`. `"all"`: kept, trimmed by the cap | may hold build arguments and copied files |
-   | Images without a registry digest | `"pulled"`: removed. `"all"`: kept | built, committed or loaded images may hold secrets and can shadow registry names |
-   | Tags not matching a pulled image's `RepoDigests` | untagged | undoes `docker tag attacker/evil postgres:16` |
-   | Pulled images | **kept** | the point of the cache |
+   | Images without a registry digest | `"pulled"`: removed. `"all"`: not removed by this step, but one that loses its last tag in the next step is deleted by Docker; its layers stay in the build cache | built, committed or loaded images may hold secrets and can shadow registry names |
+   | Every tag | untagged | undoes `docker tag attacker/evil postgres:16` and a same-repository `docker tag postgres:16 postgres:17`; Docker records no tag-to-digest link, so a retag cannot be told from a pull |
+   | Pulled images | **kept**, under a hold tag `<repo>:garm-slot-hold-<image ID>` per repository in `RepoDigests` | the point of the cache; the next job's pull resolves its tag through the registry and finds the image present |
 
 4. Applies the size cap, writes the marker, stops `dockerd` with SIGTERM and waits, and prints a one-line JSON
    summary that the provider logs.
 
 If the helper fails or times out, the provider wipes the slot with a second helper under the same lease and
-continues with the empty slot. If that also fails, it releases the lease and falls back.
+continues with the empty slot. If that also fails, it releases the lease and falls back. The scrub fails closed:
+a query it cannot read (the container, plugin or image list, an image inspect, the swarm state, the usage, or
+the free space when `min_free_gib` is set) fails the scrub instead of reading as empty, and a marker or data root
+it cannot read counts as foreign, so the slot is wiped.
 
 ### Size cap and GC
 
@@ -216,7 +218,11 @@ for keys no longer in use stay as small cruft, reported by ADR-003's log-only GC
 | slot volume squatted or of the wrong identity | reconcile to an alternate name, else per-job volume |
 | another container references the slot | release the lease, per-job volume, warning |
 | scrub and wipe both fail | release the lease, per-job volume, warning |
-| the sidecar fails to start on the slot | normal create failure, rolled back with the lease |
+| a wipe is needed but the burst guard is held elsewhere | release the lease, per-job volume |
+| a slot helper could not be removed | keep the lease until teardown, per-job volume, warning |
+| the slot failed two creates in a row (quarantined) | try the next index, else per-job volume |
+| pool opted in, but the ceiling is off or the mode is not `privileged-sidecar` | per-job volume, info log |
+| the sidecar fails to start on the slot | normal create failure, rolled back with the lease; the slot is dirty |
 
 ### Configuration
 
@@ -227,7 +233,7 @@ slots_per_pool = 1         # 1-8; set to the pool's max runners
 max_size_gib = 20          # images + build cache per slot, checked at lease
 min_free_gib = 10          # wipe a slot when its filesystem has less free space
 max_idle_days = 14         # wipe a slot not leased for this long
-retain = "pulled"          # "pulled" | "all" (also keep local images and build cache)
+retain = "pulled"          # "pulled" | "all" (also keep the build cache)
 scrub_timeout_seconds = 300
 ```
 
@@ -243,10 +249,16 @@ For an opted-in pool, a job can see what earlier jobs of the same repository and
 
 - **Removed before every job:** containers (with their environment and logs), volumes, networks, plugins and
   swarm state, and with the default `retain = "pulled"` also locally built images and the build cache.
-- **Kept:** images pulled from a registry. With `retain = "all"` also locally built images and build cache, which
-  can contain whatever earlier builds put in layers. `retain = "all"` is for pools whose workflows are all trusted.
-- **Tag shadowing:** retagging a pulled image is undone by the scrub. Tags still go stale: a cached `postgres:16`
-  is what was pulled last, not the upstream's current tag. Jobs that need an exact image should pull by digest.
+- **Kept:** images pulled from a registry. With `retain = "all"` also the build cache and untagged local images,
+  which can contain whatever earlier builds put in layers. A tagged local image is deleted when the scrub removes
+  its last tag; a later build of it finds every layer in the build cache. `retain = "all"` is for pools whose
+  workflows are all trusted.
+- **Tag shadowing:** the scrub removes every tag, so neither a retag across repositories nor one within a
+  repository (`postgres:16` as `postgres:17`) reaches the next job. A job therefore finds no cached image by its
+  usual tag: `docker pull`, `docker compose pull` and `docker run --pull always` resolve the tag through the
+  registry (one manifest request) and reuse the kept image without downloading or extracting a layer. A plain
+  `docker run postgres:17`, without a pull, pulls too, because the tag is missing. Pulling by digest works as
+  before.
 - **Not mitigated:** a privileged job can write into its data root directly and plant modified layers that later
   jobs of the same repository and pool use. This is ADR-003's accepted same-repository poisoning on a privileged
   daemon. A job that can do this can also reach the host (ADR-001), so it adds little.
@@ -268,6 +280,106 @@ One log line per DinD create gives `dind_state=slot|ephemeral`, the fallback rea
 usage before and after, actions and free space. Sidecar labels `garm.docker/dind-state` and `garm.docker/dind-slot`
 show which sidecars use a slot. Slots are listed with
 `docker volume ls --filter label=garm.docker/cache-kind=dind-state`.
+
+## Amendments
+
+Decided during implementation. Each one is covered by unit tests.
+
+- **Tag shadowing under both retain modes.** Under both `"pulled"` and `"all"`, the scrub removes every tag.
+  Keeping tags whose repository matches a `RepoDigests` entry was not enough: Docker records which manifest
+  digests an image was pulled by, not which tag, so `docker tag postgres:16 postgres:17` cannot be told from a
+  pull of `postgres:17`. Removing a repository's last tag also drops that repository's digests, and Moby deletes
+  an image left with no reference (`daemon/images/image_delete.go`, Engine 29), so the scrub first adds a hold
+  tag `<repo>:garm-slot-hold-<image ID>` in each repository the image was pulled from. A hold tag that names
+  another image is removed before any is added, so a job cannot plant one that survives. A later pull finds the
+  image by its config digest and skips every layer (`pullSchema2Layers` in `daemon/internal/distribution`).
+  Under `"all"`, a locally built image loses its tags and is deleted unless something else keeps it; its layers
+  stay in the build cache, so a later job finds them through the build cache and never through a name.
+- **(a) Low free space also frees an idle slot.** When the scrub finds the filesystem below `min_free_gib`, it
+  wipes the leased slot, and the provider, still holding the burst guard, also wipes the largest idle slot of
+  this controller: one that is not leased, that no container references and that holds data, chosen from at most
+  16 probed slots by the usage the last scrub recorded, then by the oldest lease. The usage is recorded at a
+  lease's scrub, before that job runs, so a slot whose only job pulled everything records 0 and is chosen by age.
+  The survey claims and the wipe helper carry no instance name, so nothing renews the create's allocation while
+  they run: the provider probes another slot only while that probe, the final claim's probe and a full wipe still
+  fit two minutes before the orphan sweep's 20-minute in-flight deadline (ADR-004), counted from when the create
+  began, and otherwise skips the idle-slot wipe (`low_free_idle_wipe_skipped_deadline`). The leased slot's own
+  wipe is not affected.
+- **(b) Dirty slots and quarantine.** The scrub raises a per-slot attempt count in the data root before it starts
+  the quarantine daemon, and a create clears it only after the sidecar is verified running. A sidecar that fails
+  to start, a rolled-back create, or a provider killed mid-scrub therefore leaves the slot dirty, and the next
+  lease wipes it before use. A slot that fails two creates in a row is quarantined: the next lease skips it for
+  the next index, or falls back to a per-job data root, until the idle GC round wipes it or an operator clears
+  it. One bad data root never fails every create of a pool. Two failures that were not the slot's fault (a
+  credential fetch, say) also quarantine it; the cost is one wipe.
+- **(c) Downgrades.** Older binaries reject unknown `extra_specs` keys. Before downgrading below the release that
+  adds this feature, remove `dind_cache` from every pool, then downgrade.
+- **(d) Observability.** One `CreateInstance: DinD data root` line per DinD create carries `dind_state`,
+  `fallback_reason`, `dind_slot`, `slot_index`, `scrub_ms`, images and build-cache bytes before and after,
+  `actions` and `free_bytes`. Every sidecar carries `garm.docker/dind-state`, and a slot sidecar also
+  `garm.docker/dind-slot`.
+- **Correctness wipes need the burst guard too.** A marker mismatch, a dirty slot or a daemon that does not
+  become ready all need a wipe. Without the guard the helper deletes nothing and exits, and the create falls
+  back. Scrubbing the previous job's state (containers, volumes, untagging) does not need the guard; trimming
+  for the cap does, and without it is deferred to a later lease.
+- **The scrub helper is job-scoped.** It carries the allocation's `instance-name` and `create-nonce`, so the
+  rollback, the teardown and the sweep remove it, before the lease. The teardown rule covers it: a lease is kept
+  while the allocation's sidecar **or** a slot helper could not be removed. This holds in `TeardownAllocation`,
+  the nonce-keyed rollback and `TeardownAll`, which share one removal path. If a helper cannot be removed during
+  the create, the lease stays until teardown and the create falls back.
+- **Timeouts.** `scrub_timeout_seconds` is 30 to 600. The helper runs under `timeout -s KILL`, and the provider
+  waits 30 s longer, which stays under the 15-minute leaked-helper bound and the 20-minute in-flight deadline.
+  The burst guard is reaped as stale after 45 minutes, longer than a scrub, a wipe and one idle-slot wipe.
+- **Idle GC round.** Every 6 hours per controller, on its own throttle stamp, at most 8 probes and 2 wipes. It also
+  clears quarantined slots and slots that hold data but no marker. It needs the burst guard and the dind image
+  present locally, and skips the round otherwise. Its claims and helpers carry `role=cache-helper` without an
+  instance name, so the leaked-helper reaper removes them if their provider dies.
+- **Ineligible opt-ins fall back instead of failing.** `ValidatePoolInfo` rejects `dind_cache` when the ceiling is
+  off or the effective mode is not `privileged-sidecar`, but `CreateInstance` does not: it logs and uses a per-job
+  data root. Turning the ceiling off is then a safe rollback that never fails a create, even before pools are
+  edited.
+- **Lease and slot sidecar labels.** The lease also carries `create-nonce` and `garm.docker/dind-slot`.
+- **Trusted refs (`[dind_cache].untrusted = "wipe"`, the default).** A slot's state carries forward only from a
+  job that attests a trusted ref. This is defense in depth and **not** a security boundary; routing untrusted
+  jobs to a pool without the cache stays the primary control. It mirrors the cache scoping of hosted CI systems,
+  where a cache written on a pull-request or feature-branch ref is not restored on the default branch and
+  protected branches keep caches apart from unprotected ones.
+  - *Mark.* After the lease's scrub, the provider creates a host-side marker container
+    (`garm-dind-untrusted-<hash of the slot>`, never started) labelled with the slot and a fresh 256-bit key. The
+    next lease's scrub wipes any slot that still has a marker, and a marker that cannot be created makes the job
+    fall back to a per-job data root. The marker lives on the host, out of reach of the job's
+    daemon, so a job cannot clear it.
+  - *Request.* After the runner starts and before the credentials, a separate exec extracts
+    `/var/tmp/garm-slot-trust/request` into the runner's writable layer: version, key, instance name, create
+    nonce, `trusted_events` and `untrusted_actors`. A delivery failure only logs; nothing can then be attested.
+  - *Hook.* The job-started dispatcher runs `slot-trust.sh` first, whatever `job_hooks` says. It reads the
+    request and deletes it before it decides anything, so no step of the job can read the key. A job is trusted
+    when its event is listed, neither `GITHUB_ACTOR` nor `GITHUB_TRIGGERING_ACTOR` is listed as untrusted, and
+    the ref is the default branch from the event payload (the base ref for `merge_group`; a `schedule` payload
+    carries no repository and GitHub runs it on the default branch). It writes
+    `/var/tmp/garm-slot-trust/attestation` with the verdict, a reason, and for a trusted verdict
+    `mac = HMAC-SHA256(key, "garm-slot-trust v2|<instance>|<nonce>|trusted")`, using `openssl` or `python3`.
+  - *Settle.* `DeleteInstance` reads both paths through the archive API, which works on a stopped runner,
+    before teardown. A request still present means the hook never ran, so any attestation was written by job
+    code: the slot stays marked. A request that cannot be checked, a missing, oversized or malformed
+    attestation, a verdict other than trusted, or a MAC that does not match this marker's key, this instance and
+    this create also leave the mark. Only a valid attestation removes the marker, and only then, after the
+    marker is gone, does the provider create the slot's trusted record (`garm-dind-trusted-<hash of the slot>`,
+    never started, labelled `role=dind-slot-trusted` with the slot).
+  - *Record.* The decision fails closed: with the check on, a lease keeps the slot's state only when it finds
+    the trusted record, owned by this controller and labelled for this slot, and no marker. Every lease removes
+    the record by ID, whatever the setting, so each job must earn it again and turning the check off and on
+    cannot revive one. A missing record wipes the slot, so a marker or record removed out of band (`docker
+    container prune` removes never-started containers) costs one wipe instead of keeping an untrusted job's
+    state; a pruned marker also leaves no key, so its job gets no record. A container squatting the record's
+    name never counts and is never removed. A record that cannot be looked up or removed makes the lease fall
+    back to a per-job data root without using the slot, so whatever remains still describes the slot. A slot
+    with an empty data root (fresh, or emptied by the GC, which also clears both containers) needs no wipe.
+  - *Limits.* A privileged sidecar is host-root-equivalent. Job code that runs before the hook (a container
+    hook, a derived image without the hook) can read the request and sign anything, and a hostile job can
+    tamper with the slot in ways no attestation records. The key sits in the marker's labels, readable to
+    anyone with the host's Docker socket. A runner deleted before it took a job, or one whose image lacks the
+    hook, costs one needless wipe. `untrusted = "keep"` turns the check off.
 
 ## Alternatives considered
 
@@ -296,10 +408,11 @@ show which sidecars use a slot. Slots are listed with
 
 0. **Measure first.** Collect, per DinD job, the bytes the sidecar wrote and the size of the images it held. The
    provider logs one `teardown: DinD sidecar IO` line per DinD allocation for this
-   ([`dind-image-pulls.md`](../dind-image-pulls.md#measuring-what-a-job-writes-the-teardown-log-line)). The gate is
-   to implement the feature only if pulls and extraction account for more than half of the bytes a DinD job
-   writes. The comparison is in bytes and not durations, because a degraded disk distorts timings. Phase 0 is not
-   complete.
+   ([`dind-image-pulls.md`](../dind-image-pulls.md#measuring-what-a-job-writes-the-teardown-log-line)). The
+   proposal gated the feature on pulls alone being more than half of the bytes a DinD job writes. That threshold
+   is replaced by an operator decision based on the measured share of builds plus pulls: on the maintainer's
+   host, image builds were a large share of DinD writes, and the build cache is what `retain = "all"` keeps. The
+   comparison stays in bytes and not durations, because a degraded disk distorts timings.
 1. Implement behind both opt-ins, `privileged-sidecar` only, with unit tests and live tests on a development
    daemon and not a production host.
 2. Run the real-job gate with a `--dind-cache` option and one runner, so consecutive jobs share the slot: job A
@@ -307,10 +420,16 @@ show which sidecars use a slot. Slots are listed with
    finds the pulled image before any pull and none of A's leftovers; the sidecar mounts the slot volume and no
    per-job `dind-state` volume exists; the lease is gone afterwards and the slot remains. A variant with
    `max_size_gib = 1` shows the image prune and an empty start.
-3. Release in a minor version with matching updates to ADR-001, ADR-003, ADR-004 and ADR-005 and to
-   `docs/config-reference.md`.
+3. Release in a minor version. ADR-001, ADR-003, ADR-004, ADR-005 and `docs/config-reference.md` are updated with
+   the implementation.
 4. Enable for one trusted repository with `slots_per_pool = 1` and `retain = "pulled"`, compare with the phase 0
    numbers, then decide on `retain = "all"` and other repositories.
+
+**2026-12-10:** `scripts/live-gate.sh` did not gain the `--dind-cache` option that step 2 names. Step 2 ran
+instead as jobs of a temporary workflow, dispatched by hand to a scale set with `dind_cache` on and to one
+without it, from 2026-12-06 to 2026-12-07
+([record](../live-gate-runs.md#dind-image-cache-adr-006-2026-12-06-to-2026-12-07)). The feature was released in
+`v0.2.14`. Step 4 has not started.
 
 Rollback is a config change: set the pool's `dind_cache` to `false` or the ceiling to off, and new allocations
 use per-job volumes. Slot volumes stay until an operator prunes them.

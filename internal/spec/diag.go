@@ -110,6 +110,8 @@ const (
 	StampOrphanSweep ThrottleStamp = "sweep"
 	// StampCacheGC throttles the cache GC pass of ListInstances and CreateInstance.
 	StampCacheGC ThrottleStamp = "cachegc"
+	// StampDindSlotGC throttles the idle and quarantine wipe of DinD slots (ADR-006).
+	StampDindSlotGC ThrottleStamp = "dindslotgc"
 )
 
 // ThrottleStampName returns the fixed container name of a controller's stamp for pass,

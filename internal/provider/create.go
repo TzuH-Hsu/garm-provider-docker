@@ -47,12 +47,17 @@ var credentialDeliverCmd = []string{"tar", "-x", "-p", "-C", spec.CredentialDir}
 // later failure rolls back this attempt's resources, selected by its nonce, and leaves
 // cache volumes and a concurrent peer's resources alone (ADR-004).
 func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.BootstrapInstance) (params.ProviderInstance, error) {
+	began := time.Now()
 	instanceName := bootstrap.Name
 	if instanceName == "" {
 		return params.ProviderInstance{}, fmt.Errorf("bootstrap instance name is empty")
 	}
 
 	if err := validatePlatform(bootstrap); err != nil {
+		return params.ProviderInstance{}, err
+	}
+	// A read-only version query, before anything that changes the daemon's state.
+	if err := p.checkHostArch(ctx, bootstrap); err != nil {
 		return params.ProviderInstance{}, err
 	}
 
@@ -86,8 +91,9 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 			"instance", instanceName, "error", err)
 	}
 
-	// Best-effort and, unlike the sweep above, throttled.
-	p.runCacheGCThrottled(ctx)
+	// Best-effort and, unlike the sweep above, throttled: with host GC on, it starts a
+	// detached round instead of running the housekeeping in this call (ADR-007).
+	p.housekeep(ctx, "CreateInstance")
 
 	// enable_job_network=false is reserved and not honored: the network is both the
 	// isolation boundary and the claim marker, so it is always created.
@@ -140,15 +146,32 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		return guarded(err)
 	}
 
-	// The socket volume shares dockerd's socket with the runner; the dind-state volume
-	// holds /var/lib/docker, isolated per allocation.
+	// The socket volume shares dockerd's socket with the runner. The data root holds
+	// /var/lib/docker: a per-allocation dind-state volume, or a leased and scrubbed slot
+	// of the DinD image cache (ADR-006). The dind image is pulled first, since the slot
+	// helpers run from it, and before the runner exists, so the pull does not eat into
+	// the entrypoint's Docker readiness wait.
+	var dindRoot dindDataRoot
 	if dindEnabled {
 		if err := p.topo.CreateSocketVolume(ctx, identity, nonce); err != nil {
 			return guarded(err)
 		}
-		if err := p.topo.CreateDindStateVolume(ctx, identity, nonce); err != nil {
+		if err := p.ensureImage(ctx, p.cfg.DindImage); err != nil {
 			return guarded(err)
 		}
+		root, err := p.prepareDindDataRoot(ctx, slotRequest{
+			bootstrap:     bootstrap,
+			identity:      identity,
+			nonce:         nonce,
+			dindMode:      dindMode,
+			storageDriver: resolved.StorageDriver,
+			optedIn:       resolved.DindCache,
+			began:         began,
+		})
+		if err != nil {
+			return guarded(err)
+		}
+		dindRoot = root
 	}
 
 	// Before the caches: the toolcache and pnpm volumes are keyed on the OS release
@@ -190,15 +213,11 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	// One timestamp for both containers' created-at labels.
 	createdAt := time.Now()
 
-	// Pull before the runner exists, so the pull does not eat into the entrypoint's
-	// Docker readiness wait. The socket volume is the runner's only channel to the
-	// daemon: never a host docker.sock, never TCP.
+	// The socket volume is the runner's only channel to the daemon: never a host
+	// docker.sock, never TCP.
 	dockerHost := ""
 	socketVolumeName := ""
 	if dindEnabled {
-		if err := p.ensureImage(ctx, p.cfg.DindImage); err != nil {
-			return guarded(err)
-		}
 		dockerHost = spec.DindDockerHost
 		socketVolumeName = spec.SocketVolumeName(instanceName, nonce)
 	}
@@ -254,12 +273,16 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	// serves the job.
 	var dindID string
 	if dindEnabled {
-		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, createdAt, runnerID, plan.externalsVolume)
+		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, createdAt, runnerID, plan.externalsVolume, dindRoot)
 		if derr != nil {
 			return guarded(derr)
 		}
 		dindID = id
 	}
+
+	// Before the credentials, so the request is in place before the runner can take a
+	// job (ADR-006, Amendments, trusted refs).
+	p.deliverSlotTrustRequest(ctx, runnerID, dindRoot, instanceName, nonce)
 
 	// docker cp cannot write to a running container's user tmpfs, so the tar goes
 	// through exec stdin and never touches host disk (ADR-002).
@@ -280,6 +303,9 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		if err := p.verifyRunning(ctx, dindID, "DinD sidecar", instanceName); err != nil {
 			return guarded(err)
 		}
+		// A slot stays dirty until here, so a failed or rolled-back create on it gets
+		// the slot wiped at its next lease (ADR-006, Amendments).
+		p.clearSlotAttempts(ctx, dindID, dindRoot, instanceName)
 	}
 
 	// After every rollback point, so status reporting can never fail or tear down this
@@ -329,7 +355,8 @@ func (p *Provider) revalidateReferencedCaches(ctx context.Context, plan cachePla
 func (p *Provider) bestEffortRemoveContainer(ctx context.Context, id string) {
 	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	// RemoveVolumes matches the teardown: anonymous volumes go, named caches stay.
+	if err := p.cli.ContainerRemove(rmCtx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		slog.WarnContext(rmCtx, "cache-revalidation rollback: failed to remove runner container (continuing)",
 			"resource", "container", "container_id", id, "error", err)
 	}
@@ -396,8 +423,8 @@ func newCreateNonce() (string, error) {
 }
 
 // supportedOSArches are the architectures the project ships binaries and images for.
-// The provider has no architecture-specific logic: OSArch only labels the container,
-// and the daemon resolves a multi-arch image to the host's platform.
+// The provider passes no platform to a pull or a create, so the daemon resolves a
+// multi-arch image to the host's platform; checkHostArch makes OSArch match it.
 var supportedOSArches = []params.OSArch{params.Amd64, params.Arm64}
 
 // validatePlatform rejects a bootstrap payload outside the supported platforms.
@@ -409,6 +436,41 @@ func validatePlatform(b params.BootstrapInstance) error {
 		return fmt.Errorf("unsupported architecture %q for instance %q: only %v are supported", b.OSArch, b.Name, supportedOSArches)
 	}
 	return nil
+}
+
+// checkHostArch rejects a pool whose arch differs from the Docker host's. Created
+// anyway, it would run a host-arch runner labeled with the pool's arch, so jobs that
+// target one arch would silently run on the other. Cross-arch emulation is not
+// supported. An unknown host arch fails closed.
+func (p *Provider) checkHostArch(ctx context.Context, b params.BootstrapInstance) error {
+	hostArch, err := p.dockerHostArch(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot verify the architecture of instance %q: %w", b.Name, err)
+	}
+	if b.OSArch != hostArch {
+		return fmt.Errorf("instance %q: pool arch %q does not match the Docker host arch %q", b.Name, b.OSArch, hostArch)
+	}
+	return nil
+}
+
+// dockerHostArch returns the daemon's arch in GOARCH naming, queried once per Provider.
+// A failed query or an empty answer is an error and is not cached.
+func (p *Provider) dockerHostArch(ctx context.Context) (params.OSArch, error) {
+	p.hostArchMu.Lock()
+	defer p.hostArchMu.Unlock()
+
+	if p.hostArch != "" {
+		return p.hostArch, nil
+	}
+	v, err := p.cli.ServerVersion(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to query the Docker host version: %w", err)
+	}
+	if v.Arch == "" {
+		return "", errors.New("the Docker host did not report its architecture")
+	}
+	p.hostArch = params.OSArch(v.Arch)
+	return p.hostArch, nil
 }
 
 // buildRunnerEnv computes the runner's environment (ADR-002, Environment). An empty

@@ -9,6 +9,8 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
+| [Host GC, log mode (ADR-007)](#host-gc-log-mode-adr-007-2026-12-08-to-2026-12-09), local provider build of #110 at 2930558 with Go 1.27.4; the host GC cases were run by hand | 2026-12-08 to 2026-12-09 | Ubuntu 26.04, `v0.2.14` image, digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 2930558 |
+| [DinD image cache (ADR-006)](#dind-image-cache-adr-006-2026-12-06-to-2026-12-07), local provider builds of `feat/dind-slot-trust` from 7c99dfd to 2d0a498 and runner image built from 7c99dfd; the cache cases were dispatched by hand | 2026-12-06 to 2026-12-07 | Ubuntu 26.04, not digest-pinned | not run | 59 PASS, with mirror, without the cache | not run | all PASS | 7c99dfd |
 | [`main` at c409929](#main-at-c409929-2026-12-03), local provider build with Go 1.27.4 and runner image built from the checkout, GARM v0.2.2 | 2026-12-03 | Ubuntu 26.04, not digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | c409929 |
 | [`feat/job-started-hooks` at 85c5542](#featjob-started-hooks-at-85c5542-2026-11-10), local provider build with Go 1.27.3 and runner image built from the branch | 2026-11-10 | Ubuntu 26.04, not digest-pinned | 28 PASS | not run | not run | not run | 85c5542 |
 | [`main` at 950607f](#main-at-950607f-2026-11-09), local provider build with Go 1.27.3 and runner image built from the checkout | 2026-11-09 | Ubuntu 26.04, not digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 950607f |
@@ -45,10 +47,365 @@ compare only between runs of the same revision:
 - c409929 is the first recorded run against GARM v0.2.2. Every earlier row ran
   against GARM v0.2.1. No published release asset or image was run at
   c409929.
+- The ADR-006 run is a gate of the DinD image cache, case by case like
+  85c5542. Its `--dind` `verify` ran on a scale set without the cache, as a
+  regression check; the cache cases are not part of the script's counts. Its
+  provider build changed during the run as bugs were fixed, and the record
+  lists the build of each case. The last build, 2d0a498, is not the released
+  code: see What was released in that record. No published release asset or
+  image was run.
+- The ADR-007 run is a gate of host GC rounds in log mode, case by case like
+  the ADR-006 run. Its three `verify` runs are a regression check with the
+  same build. 2930558 is the last head of #110, merged as cb0bebb with the
+  same tree. No published release asset was run; the runner image was the
+  published `v0.2.14` image.
 - The Ubuntu 24.04 image has not been gated since `v0.2.3`.
 
 After the records come the [known upstream issue](#known-upstream-issue) they
 refer to and [what is still unverified](#still-unverified).
+
+## Host GC, log mode (ADR-007), 2026-12-08 to 2026-12-09
+
+Host GC rounds in log mode from #110
+([ADR-007](adr/ADR-007-host-cleanup.md), phase 1) have been run end to end
+against a live GARM with a local build of #110's last head, 2930558, on the
+Ubuntu 26.04 image, from 2026-12-08 to 2026-12-09. This run covers the
+protection record, the round's result and log line, one round per window
+alongside GARM's own calls, the superseded and eligible decisions, the disk
+probe, the record count and round duration, coexistence with production jobs
+on the same host, failure injection, `mode = "off"`, the `host-gc`
+subcommands, a downgrade to `v0.2.14`, and the three script variants as a
+regression check. Act mode (#111) is not part of this run, and neither is the
+Ubuntu 24.04 image.
+
+The run had three parts:
+
+- **Rounds through GARM.** The gate provider entry's config set
+  `[host_gc] mode = "log"` with its defaults and `[logging]` at `debug` to a
+  file. GARM's own calls to that entry, and `host-gc run` by hand, started the
+  rounds for the host's real controller, across several windows.
+- **A second controller.** Cases that plant fixtures, kill processes or change
+  the config ran against a second controller ID that GARM does not know, with
+  its own config and log file. The binary was invoked by hand with GARM's
+  environment (`ListInstances`, `ValidatePoolInfo`) and through `host-gc run`
+  and `host-gc status`. Every fixture carried that controller's labels, so
+  the real controller's volumes and images were never touched.
+- **The script.** Release mode with `LOCAL_PROVIDER_BIN`, `-y`: `none` and
+  `--dind` on a scale set, `--pool --non-jit` on a temporary pool. Its
+  preflight rewrites the gate config, so these rounds ran with the
+  `[host_gc]` defaults and without `[logging]`, and their results carried the
+  `no_log_file` notice.
+
+Evidence came from the result containers' `garm.docker/gc.*` labels, the
+`host GC round` lines, `host-gc status`, `docker ps` and `docker volume ls` by
+label, the production provider's log and GARM's journal.
+
+**Provider build**
+
+Cross-compiled for linux/amd64 with Go 1.27.4 from a clean tree
+(`-trimpath`, `CGO_ENABLED=0`, version stamped with `-X main.Version`) and
+passed with `LOCAL_PROVIDER_BIN` and `LOCAL_PROVIDER_SHA256`. The VM's
+checkout, which the script ran from, was the same commit. #110 does not change
+`scripts/`.
+
+| Commit | `GetVersion` | sha256 | Cases run on it |
+|---|---|---|---|
+| 2930558 | `gate-2930558` | `48f55b40ab70676b0cd35fd85d552501a7bdbff032b19791453693a4e25478d9` | every case except the downgrade, which ran the `v0.2.14` binary |
+
+**What was released**
+
+- 2930558 is the last head of #110. It was merged as cb0bebb with the same
+  tree, and `v0.2.15` is tagged on the changelog commit after it.
+- No published release asset was run.
+
+**Environment**
+
+- GARM v0.2.2, one controller. The host's production provider entry, on
+  `v0.2.14`, shares that controller and ran jobs throughout.
+- Docker Engine 29.10.1, amd64.
+- Runner image: `ghcr.io/tzuh-hsu/garm-runner-resolute:v0.2.14`, resolved by
+  the preflight to
+  `sha256:3224b7c7dcbf877e9601477f8e1fd8fcd43a1f525c543ec9107da92495f3e3f5`.
+- The `--dind` `verify` used the Docker Hub pull-through mirror of earlier
+  runs.
+- A case ran only while no production runner was active or being created,
+  IO pressure was low and at least 20 GiB was free. Production CI kept the
+  host busy for about 2 h 45 min before the `--dind` and `--pool --non-jit`
+  runs.
+
+**Results: rounds through GARM**
+
+| Case | Result |
+|---|---|
+| Install | `ValidatePoolInfo` with `{}` and with a DinD spec, and `host-gc status`, exited 0; the staged binary matched the build |
+| Protection record | one `garm-gcprot-*` record for the gate config; its contents matched that config (cache generation, pnpm major, runner image digest, OS, DinD image) |
+| Result and line | `mode=log`, `reads=ok`, `protection=ok`, `volumes=decided`, `images=decided`, `wiped=0`, `images_removed=0`, `deadline_hit=false`, `active_controllers=1`, `provider_entries=1`, no notices; the per-volume `debug` lines were in the log file |
+| One round per window | five windows in a row, one `host GC round` line each; the first round was started by a GARM call and the rest by `host-gc run`. At every check the controller had one claim and one result. No window boundary raced a GARM call, so contention is covered by the second controller's case below |
+| Superseded decision | `superseded=21`: 19 externals volumes of older runner images, and two test caches of an older OS. The current runner image's externals volume was not superseded |
+| Disk probe | free and total bytes matched `df` within 1 MB, and `build_cache_bytes` matched `docker system df`. **Deviation:** see the filesystem bug below |
+| Records and duration | `records` went from 2 to 23 after the first round that decided, then stayed the same; `duration_ms` 232 to 521; `guard=held` only on rounds whose probe was due, `not_needed` otherwise |
+| GARM's calls | on the idle gate entry, GARM called `ListInstances` 8 times in about 18 minutes and `CreateInstance` not at all |
+| Coexistence with production | the production provider's log had 1,986 lines and 0 at `level=ERROR` over the whole run, and GARM's journal had no provider errors. The production throttle stamps were renewed on their usual schedule, and every production cache volume and image present before the run was present after it |
+
+**Results: the second controller**
+
+| Case | Result |
+|---|---|
+| `mode = "off"` | no claim, result or protection record appeared; the inline housekeeping ran (its throttle stamps appeared) and removed a leaked helper. `host-gc run` printed `mode is off; nothing to do` and exited 0, and `host-gc status` printed `no host GC result found`. **Deviation:** the plan missed that `off` also runs the inline idle-slot GC and diagnostic-log prune, which claimed their throttle stamps; those stamps were removed and the slot fixture recreated before the next cases |
+| Call bound | the first log-mode call of a window, with the probe and the slot GC due, took 203 ms; ten more calls took 112 ms median and 124 ms at most, against the 5 s bound. No call logged `observation stopped early` |
+| Diagnostic-log prune | in a round, with its stamp removed: `housekeeping=reaper,diag_prune`, and none of the five concurrent calls in that window printed prune output |
+| One round per window | five concurrent `ListInstances` calls and one `host-gc run` in one window: `host-gc run` won the claim and ran the round; the calls ran none and exited 0 in 282 to 329 ms. The window had one claim, one result and one line |
+| `host-gc run` | without a controller ID: exit 2, `no controller ID; pass --controller or set GARM_CONTROLLER_ID`; with an unreachable daemon: exit 3, `cannot start a round: reading the daemon's time: ...`; otherwise `round of window N done`, exit 0 |
+| `host-gc status` | printed the controller, the result's name, its fields and its notices; without `--controller` it listed every controller. It changed no object |
+| Leaked-helper reaper | the round logged `reaped leaked cache-helper container(s) count=2` for two exited helpers without an instance name, both older than 2 minutes by then; a helper with an instance name was kept |
+| Idle-slot GC | a slot fixture without a marker: `slots_probed=1`, `slots_wiped=1`, `DinD slot GC: wiped a slot ... reason=no_marker`; the volume was kept and was not counted as superseded |
+| Superseded fixtures, log mode | first round: `superseded=2`, `in_grace=2`, `volume_records_written=2` for an old-generation toolcache volume and an old externals volume; a current one and one without an OS label were not listed. A round 60 minutes later: `eligible=2`, `in_grace=0`, `wiped=0`, and the four fixtures' creation times and contents were unchanged |
+| Caller killed | **Deviation:** the first attempt was void, because the round finished in 0.56 s, before the check. On the retry the round ran in its own session (its process group and session ID differed from the caller's), stayed alive after the caller was killed, and wrote a full result |
+| Guard left by a killed round | **Deviation:** the first attempt was void, because the probe helper lives for milliseconds and 0.2 s polling missed it. On the retry, driven by Docker events, `host-gc run` was killed with SIGKILL as soon as it created the burst guard. The next two windows logged `guard=busy probe=cached` with the guard still present; the first window after the guard's deadline logged `guard=recovered probe=fresh`, the `guard_recovered` notice and `DinD slot: reaped a stale burst guard left by a dead holder`, and the guard was gone |
+| No init | the provider as PID 1 in a container with the host's Docker socket and no network: exit 0, a placeholder result with `round=not_started reason=no_reaper` and the `no_reaper` notice, and no claim. A second call the same day left the notice's time unchanged. With `--init`, the call started the round and a full result followed |
+| Config changed within a window | the next call replaced the protection record at once; there was still one record. Reverting did the same |
+| Anonymous volumes | the count of dangling anonymous volumes on the host was the same before and after every phase |
+
+**Results: the script, as a regression check**
+
+| Variant | Result |
+|---|---|
+| `none`, scale set | `verify` 28 PASS, 0 FAIL; job succeeded; `postjob` 2 PASS, 0 FAIL; the round result read `mode=log reads=ok` |
+| `--dind` + registry mirror, scale set | `verify` 59 PASS, 0 FAIL; job succeeded; `postjob` 2 PASS, 0 FAIL; `mode=log reads=ok` |
+| `--pool --non-jit` | `verify` 30 PASS, 0 FAIL, including the registration token absent and `.delivered` present; job succeeded; `postjob` 2 PASS, 0 FAIL; `mode=log reads=ok`. **Deviation:** the first attempt was void, because the harness skipped `watch` before dispatch, so `verify` read stale instances and reported `verification window missed`. As at 950607f, GARM kept the non-JIT runner `pending` and deleted it at its bootstrap timeout, about 23 minutes after the job |
+
+GARM's journal had no provider errors during any of the three.
+
+**Results: downgrade**
+
+The gate binary was replaced with `v0.2.14` and the log-mode config kept.
+`ValidatePoolInfo` with `{}` and with a DinD spec, and `ListInstances`, exited
+0: `v0.2.14` ignores `[host_gc]`. Over 10 minutes of GARM's calls, no claim,
+result, probe or protection record changed; only the two throttle stamps that
+`v0.2.14` itself renews (`garm-cachegc-stamp`, `garm-sweep-stamp`) were
+recreated. No provider errors.
+
+**Bugs found during the run**
+
+- **One filesystem seen as two.** The probe compares the filesystem ID of the
+  helper's `/` with that of the probe volume to decide whether image layers
+  and volumes share a disk (`both`). The helper's `/` is an overlay mount,
+  whose filesystem ID differs per mount, so `both` is never detected: on this
+  host, where both are on one disk, each probe reported two filesystems with
+  the same numbers and a different `layers` ID every time. The pressure level
+  is unchanged, since both readings are the same. Not fixed in `v0.2.15`.
+- **Gate plan gaps.** `mode = "off"` runs the idle-slot GC and the
+  diagnostic-log prune inline, so a case that turns `off` on claims their
+  stamps for the cases after it. Recorded under `mode = "off"` above.
+
+**Teardown**
+
+The gate binary and config were restored, and the binary again matched the
+one production runs. The real controller's host GC objects (claims, results,
+probe readings, protection records, `garm-gcrecord-*` and `garm-gc-probe-*`
+volumes) were removed by name after their labels and controller ID were
+checked; the throttle stamps that `v0.2.14` uses were kept. The second
+controller's fixtures were removed, the temporary pool was deleted, and the
+test repository's workflow was restored. No burst guard and no round process
+was left.
+
+## DinD image cache (ADR-006), 2026-12-06 to 2026-12-07
+
+The DinD image cache from #107 and its trusted-ref check from #108
+([ADR-006](adr/ADR-006-dind-image-cache.md)) have been run end to end against
+a live GARM with local builds of the `feat/dind-slot-trust` branch, on the
+Ubuntu 26.04 image, from 2026-12-06 to 2026-12-07. This run covers the slot
+lease and scrub, `retain`, the size cap, slot contention and squatting, low
+free space, the trusted-ref check, failure injection, the idle GC, a
+downgrade, and a DinD scale set without the cache as a regression check. The
+Ubuntu 24.04 image was not part of this run.
+
+The script ran in source mode with a pre-built binary for its preflight and for
+one `--dind` `verify` and `postjob` on a scale set without the cache. Every
+other case was a job of a temporary workflow in the test repository,
+dispatched by hand to one of two scale sets: one with
+`{"flavor":"dind","dind_mode":"privileged-sidecar","dind_cache":true}` and one
+without `dind_cache`. The provider config enabled `[dind_cache]` with its
+defaults, changed only where a case below says so. Evidence came from the
+provider's `CreateInstance: DinD data root`, trust and teardown log lines,
+from `docker inspect` of the sidecars, slot volumes and host-side containers,
+and from what each job printed about its own daemon.
+
+**Provider builds**
+
+The run found bugs, and the gate binary was replaced as each was fixed, so the
+cases ran on five builds of the branch. Each was cross-compiled for
+linux/amd64 with Go 1.27.4 from a clean tree (`-trimpath`, `CGO_ENABLED=0`)
+and passed with `LOCAL_PROVIDER_BIN` and `LOCAL_PROVIDER_SHA256`.
+
+| Commit | `GetVersion` | sha256 | Cases run on it |
+|---|---|---|---|
+| 7c99dfd | `v0.2.13-11-g7c99dfd` | `9cc2243ed33fda8e409e14d0f7fbdc4c87d84d49bf1cc5141d7671b29c999933` | preflight, validation, regression, cold baseline, first seed and reuse, `needs` chain |
+| a10fbbf | `v0.2.13-13-ga10fbbf` | `2a556f8226dcd2620fb3b2f062130feff8607a792ddedecdb02f0688df89ce95` | seed and reuse after the scrub-order fix, `retain = "all"` |
+| f32a9ba | `v0.2.13-16-gf32a9ba` | `bcc8f08fc1d1042d655065078131c234f464f231fe54a3178c28860e3f00c939` | size cap, contention, squatting, low free space, trust cases |
+| 52f9874 | `v0.2.13-24-g52f9874` | `fa33e100c79ec315d6a2289b9eac82460f3412b93ab5980b0cb3018f67bc0b22` | failure injection, quarantine GC |
+| 2d0a498 | `gate-2d0a498` | `c703967cc75e5a760fad45f9efcb3fc10ff1f8687a13264731b336298fb7a3be` | trusted-record re-run, idle GC, downgrade |
+
+**What was released**
+
+- 2d0a498 is the last head of #108 that was gated. #107 was merged as ae7e2bf
+  and #108 as 23b638b, and `v0.2.14` is tagged on 6f47610.
+- After 2d0a498, #107 gained 63c387f, which bounds the low-free-space wipe of
+  an idle slot by the in-flight create deadline
+  (`low_free_idle_wipe_skipped_deadline`, ADR-006 amendment (a)). That fix and
+  the final merge of #108 were tested with `go test -race ./...` only. They
+  were not gated. The low-free-space case below ran without the fix.
+- 2d0a498 branched from 38a8e48. `v0.2.14` also carries #113, #116, #118 and
+  #119, which this record does not cover.
+- The runner image was built once, from 7c99dfd. The hook's 8 KiB request
+  limit and its `request_too_large` verdict came later, in f32a9ba, so the
+  hook in the trust cases still read at most 4096 bytes. The request of the
+  default configuration that the run used is far smaller than either limit.
+- No published release asset or image was run. `v0.2.14` was deployed to
+  production afterwards with the cache not enabled on any pool.
+
+**Environment**
+
+- The GARM controller of the c409929 run. Its version was not read again for
+  this run.
+- Docker Engine 29.10.1, amd64. The slot marker recorded `engine=29.10` and
+  `driver=overlay2`.
+- Runner image: built locally from 7c99dfd (`--runner-image resolute`, Ubuntu
+  26.04), not digest-pinned. The case without the hook used a runner image
+  built before `slot-trust.sh` existed, which has the job-started hook.
+- DinD image `docker:dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679`.
+- The regression `verify` used the Docker Hub pull-through mirror of earlier
+  runs.
+
+**Results: setup and regression**
+
+| Case | Result |
+|---|---|
+| `ValidatePoolInfo`, called by hand | The gate build accepted the cache spec, also with `dind_memory`, with `job_hooks` `off` and on a second flavor. It rejected `{"dind_cache":true}` without `privileged-sidecar`, `"dind_cache":"yes"`, and the cache spec while `[dind_cache]` was disabled. The `v0.2.13` binary ran `GetVersion` with `[dind_cache]` in its config, which it ignores, and rejected a spec with `dind_cache`, so a downgrade needs only that key removed from every pool first. |
+| `slot-trust.sh` run directly in the built image | The first dry run used the nonce `n1`, and the hook attested `request_malformed`, because a nonce must be 8 to 64 hex characters: it fails closed. With a hex nonce it attested `trusted` with a MAC that matched one computed with `openssl`, and `event_not_trusted` for a `pull_request` event. |
+| Regression: `--dind` + registry mirror, scale set without the cache | `verify` 59 PASS, 0 FAIL; `postjob` 0 FAIL; `dind_state=ephemeral fallback_reason=not_opted_in` |
+| Cold baseline, scale set without the cache | job succeeded on a per-job `dind-state` volume; every pull downloaded layers |
+
+**Results: the slot**
+
+| Case | Result |
+|---|---|
+| Seed: the first job on a slot pulls four images, builds one, leaves a restart-policy container, a volume and a network, joins a swarm, and retags `postgres:16` as `postgres:17` | job succeeded; `dind_state=slot`, the sidecar's `/var/lib/docker` is the slot volume, no per-job `dind-state` volume, `StopTimeout` 30; the slot was trusted after the job, with no attempt count and a recorded usage of 0 |
+| Reuse: the next job on the same slot | **1 FAIL**: the job started with one network, the swarm's `docker_gwbridge`. See the scrub-order bug below |
+| Seed and reuse again, after the fix | the reuse job found 0 containers, volumes, networks and plugins, swarm `inactive`, and the leftover names free; every pull downloaded 0 layers; `postgres:17` was PostgreSQL 17, not the retagged 16; the build ran again with a new image ID, because `retain = "pulled"` clears the build cache |
+| After every slot job | the lease container and the untrusted marker were gone and the slot volume remained; the teardown IO line was present |
+| `needs` chain, observed only | the second job also got the slot. Its runner was created after the first job's teardown, so the two never shared a daemon |
+| `retain = "all"` | three jobs succeeded and the build kept the same image ID across them, so the build cache survived the scrub. Back on `"pulled"`, no `<none>` image was left. **Deviation:** the plan expected the built image to stay untagged; Docker deleted it when the scrub removed its last tag, and only its layers stayed in the build cache. ADR-006 and the config reference were corrected before the merge (9ac9095) to say that `"all"` keeps the build cache |
+| `max_size_gib = 1` after a job with a large image | the next lease logged `actions=images:3,cap_prune` with 0 images left; job succeeded |
+| Contention: `slots_per_pool = 1`, max 2 runners, two jobs at once | one `dind_state=slot`, the other `dind_state=ephemeral fallback_reason=all_slots_leased`; both succeeded. **Deviation:** the first attempt was void. The gate helper that changed the scale set lost its JSON on the way to the gate host and did not check the result, so the scale set kept max 1 and the two jobs ran one after the other. The helper was fixed and the case run again |
+| Squatting: a volume with the index-1 slot name but other labels, `slots_per_pool = 2`, two jobs at once | the second job used the alternate name `<slot name>-x<8 hex>`; the squatting volume's labels and creation time were unchanged and no container used it |
+| `min_free_gib = 10000` | `actions=images:5,wipe:low_free,low_free_idle_wipe` with 0 images left; job succeeded |
+
+**Results: trusted refs on f32a9ba**
+
+This build cleared the slot when an untrusted marker was present, before the
+trusted record existed.
+
+| Case | Result |
+|---|---|
+| `pull_request` event | `slot_trust_reason=event_not_trusted`, marker kept; the next job's lease logged `wipe:untrusted,untrusted_marker_cleared` and every pull downloaded again |
+| Two `push` jobs | both `trusted`; the second lease did not wipe, and `postgres:16` downloaded 0 layers |
+| Runner image without `slot-trust.sh` | request still present, no attestation: `hook_not_run`; the next lease wiped |
+| `job_hooks` `off` | `trusted` with a valid MAC, which only the hook can produce, so `slot-trust.sh` runs whatever `job_hooks` says; the next lease did not wipe |
+| The dispatching account in `untrusted_actors` | `actor_not_trusted`; the next lease wiped |
+| A job that writes back a request and an attestation | `hook_not_run`; the next lease wiped |
+| A job that rewrites the attestation's MAC | `signature_mismatch`; the next lease wiped |
+| A job on a branch other than the default | `ref_not_default` |
+| `untrusted = "keep"` | no trust check (`slot_trust_check=false`), and the next lease did not wipe. The first job after the switch was still wiped at its own lease, because of the marker the previous case left: turning the check off does not ignore an existing marker |
+
+**Results: trusted record on 2d0a498**
+
+#120, merged into #108 as 2d0a498, makes the check fail closed with a trusted
+record (ADR-006, Amendments). These cases ran on it:
+
+| Case | Result |
+|---|---|
+| A fresh slot, or one the GC emptied | `no_trusted_record` and no wipe, since the data root is empty; the trusted job left a record |
+| A trusted job, then the next lease | `trusted_record_consumed`; no wipe |
+| The record removed while the slot was idle | `no_trusted_record`, `wipe:untrusted` |
+| The untrusted marker removed while a trusted job ran | the hook attested `trusted`, but the teardown found no marker (`slot_trust_reason=no_marker`) and created no record; the next lease wiped |
+| An untrusted actor | `actor_not_trusted`, no record; the next lease wiped |
+
+**Results: failure injection on 52f9874**
+
+| Case | Result |
+|---|---|
+| Sidecar killed with SIGKILL during a job | the next lease logged `state=slot actions=images:5`, a normal scrub of the killed daemon's data root, and its job succeeded. **Deviation:** the kill came after the job's Docker steps, while it waited in its last step, so the job succeeded instead of failing as planned, and its teardown still attested it as trusted. A job that fails because its daemon died is not covered |
+| Scrub helper killed during the scrub | `actions=wipe,scrub_failed_wiped state=slot`, the log line `DinD slot scrub failed; wiping the slot`; job succeeded |
+| Provider process killed during `CreateInstance`, while the scrub helper ran | GARM's retried create logged `dind_state=ephemeral fallback_reason=wipe_deferred_burst_guard`, because the burst guard the killed process held stayed behind, and its job succeeded. No job ran on the slot until a later lease logged `wipe:dirty state=slot`, and that job succeeded. **Deviation:** the helper is its own container, so it finished the scrub 1.3 s after the provider died and recorded an attempt count of 1. The slot was safe because that count made the next lease wipe it |
+| The sidecar cannot start (`dind_memory` 4 MiB, under Docker's 6 MB minimum) | the first create failed; the second logged `wipe:dirty` and failed; the slot was then `quarantined after two failed creates in a row`, and the third create fell back with `all_free_slots_quarantined`. After `dind_memory` was restored, the next create also fell back with it, and its job succeeded |
+| Idle GC of the quarantined slot | three more creates fell back with `all_free_slots_quarantined`; a GC round then logged `DinD slot GC: wiped a slot reason=quarantined` and kept the volume. **Deviation:** the wipe came after the helper's polling loop had given up, so it was checked afterwards from the log |
+
+**Results: idle GC and downgrade on 2d0a498**
+
+| Case | Result |
+|---|---|
+| Idle GC, `max_idle_days = 1` | **Deviation:** the first attempt reached no verdict. It waited on the slot the quarantine GC had emptied, marker included, and the idle rule reads the last lease from the marker, so the GC rightly left an empty slot alone. With the other slot's marker set two days back, a GC round logged `reason=idle` for that slot only, emptied it and kept its volume; the other slot was untouched |
+| Downgrade: `dind_cache` removed from the scale set, then the `v0.2.13` binary | job succeeded on a per-job `dind-state` volume; the slot volumes were untouched |
+
+**IO**
+
+Bytes the sidecar wrote to the disk that holds Docker's data root, from the
+teardown IO line, for the same workload unless noted:
+
+| Job | Data root | Sidecar writes | Layers downloaded | Scrub |
+|---|---|---|---|---|
+| Cold, scale set without the cache | per-job volume | 1,102 MB | 28 | n/a |
+| Cold, first job on a slot | slot | 764 MB | 24 | 1.8 s |
+| Warm, reuse | slot | 2.1 MB | 0 | 2.9 s |
+| Warm, `retain = "all"` | slot | 1.1 MB | 0 | 2.5 s |
+| Warm, second of two `push` jobs | slot | 1.4 MB | 0 | 2.6 s |
+| After an untrusted job, so wiped | slot | 1,321 MB | 36 | 2.7 s |
+| A large image | slot | 2,790 MB | 15 | 2.5 s |
+
+- On a warm slot a job's sidecar wrote 1 to 2 MB instead of about 1.1 GB. Each
+  lease costs a scrub of about 2.5 s, and the scrub helper wrote 0.2 to 0.9 MB.
+- A job that follows the seed's retag wrote about 325 MB and downloaded 5
+  layers: the scrub removes the retag, so the next pull resolves `postgres:17`
+  from the registry again. This is the expected cost.
+- Pull durations are not recorded: the workflow's timer could print a negative
+  duration.
+
+**Bugs found during the run**
+
+- **Scrub order.** The scrub ran `docker network prune` before `docker swarm
+  leave`. While the daemon is in a swarm, `docker_gwbridge` is in use, so the
+  prune skipped it and the next job saw it. Found by the reuse case. Fixed in
+  edce91b (#107): the scrub leaves the swarm first. The reuse case after the
+  fix found no network.
+- **Anonymous volumes.** The DinD image declares `VOLUME /var/lib/docker`, so
+  every container created from it, started or not, gets an anonymous volume.
+  The burst guard, a failed lease, the scrub helpers and the untrusted marker
+  were removed without theirs. Found in review and confirmed on the host,
+  which gained two volumes per job. Fixed in 94b230b (#107) and f32a9ba
+  (#108). From the swap to f32a9ba on, the count of anonymous volumes on the
+  host stayed the same across jobs. The same leak in a replaced GC throttle
+  stamp was fixed in c25183e, in the builds from 52f9874 on.
+- **Trust request length.** The hook read at most 4096 bytes, and a valid
+  configuration's request can be about 4.4 KiB, so the end of
+  `untrusted_actors` could be cut off. Fixed in f32a9ba, which rejects an
+  oversized request. Found in review; the gate's runner image predates it.
+- **Fail-open marker.** The untrusted marker is a never-started container, so
+  `docker container prune` removes it, and the next lease then kept an
+  untrusted job's state. Found in review. Fixed in #120 with the trusted
+  record, run above on 2d0a498.
+- **Idle wipe past the deadline.** Found in review after the run: the
+  low-free-space wipe of an idle slot could outlive the in-flight create
+  deadline. Fixed in 63c387f, unit-tested only (see What was released).
+
+**Teardown**
+
+The gate binary and config were restored, and the binary again matched the one
+the host ran before the run. The gate scale sets, the slot volumes, the
+squatting volume and the slot GC stamp were removed after their labels and
+controller ID were checked. The 18 anonymous volumes that the leak left before
+f32a9ba were removed by ID. The test repository's temporary pull request and
+branch were removed, and so were the files the `push` cases committed.
 
 ## `main` at c409929, 2026-12-03
 
@@ -663,6 +1020,9 @@ Fixed upstream in cloudbase/garm#817 (commit `1a9aeff2ae`, "Allow pending
 and installing runners to become active"), present on `main` and
 `release/v0.2` but not in a tagged release as of 2026-10-11.
 
+*Note added 2026-12-06:* GARM v0.2.2, released on 2026-11-26, includes the
+fix, as the last paragraph of this section says.
+
 **Narrowed by this provider since v0.2.1.** The provider reports the
 runner `installing` and then `idle` to GARM itself (`[status_report]`, on
 by default; `idle` follows `Listening for Jobs`, so it is not instant). This
@@ -706,3 +1066,18 @@ race and the stall entirely; it is in GARM v0.2.2.
   GARM v0.2.1, which does not call `ValidatePoolInfo`.
 - Webhook-driven pool dispatch, and a pool on a JIT provider entry. The pool at
   950607f was non-JIT, ran one idle runner and received no webhook.
+- The DinD image cache as released in `v0.2.14`: the deadline bound on the
+  low-free-space wipe of an idle slot (63c387f) and the final merge of #108
+  were unit-tested only, and no published release asset or runner image with
+  the cache was run.
+- The trust hook's 8 KiB request limit and its `request_too_large` verdict
+  through GARM. The runner image of the ADR-006 run predates them.
+- The DinD image cache on a production pool, and a job that fails because its
+  slot's daemon was killed mid-job.
+- Host GC act mode (#111), which wipes volumes and removes images. The ADR-007
+  run covered log mode only.
+- Host GC detecting image layers and volumes on one filesystem (`both`); see
+  the ADR-007 run's bugs.
+- Host GC rounds under disk pressure, on a slow disk, across a runner image
+  upgrade or a flavor change, and `host-gc run` from a timer as the user GARM
+  runs as.

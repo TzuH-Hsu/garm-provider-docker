@@ -57,10 +57,11 @@ func (p *Provider) ValidatePoolInfo(_ context.Context, _ /*image*/, _ /*flavor*/
 	if err != nil {
 		return err
 	}
-	if _, err := specs.Resolve(cfg); err != nil {
+	resolved, err := specs.Resolve(cfg)
+	if err != nil {
 		return err
 	}
-	return nil
+	return extraspecs.CheckDindCache(cfg, resolved)
 }
 
 // decodePoolExtraSpecs normalizes an extra_specs string to raw JSON. Empty becomes {},

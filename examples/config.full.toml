@@ -171,8 +171,14 @@ insecure_registries = ["registry.lan.example:5001"]
 #   # Optional log file, appended to in addition to stderr (GARM keeps a
 #   # provider's stderr only when a call fails). Absolute path; the directory
 #   # must exist. Default: unset (stderr only). Needed to collect the
-#   # "teardown: DinD sidecar IO" line. See docs/config-reference.md.
+#   # "teardown: DinD sidecar IO" line and the host GC round's lines. See
+#   # docs/config-reference.md.
 #   file = "/var/log/garm-provider-docker/provider.log"
+#   # Log level for stderr and the file: "debug", "info", "warn" (or
+#   # "warning") or "error", as in GARM's own [logging] log_level. Default:
+#   # "info". GARM_PROVIDER_DOCKER_LOG_LEVEL, when valid, overrides it, but GARM
+#   # never passes GARM* variables to a provider, so set the level here.
+#   level = "info"
 
 [status_report]
   # Runner status reporting to GARM's instance callback, made by the provider.
@@ -183,8 +189,56 @@ insecure_registries = ["registry.lan.example:5001"]
   # the runner stays "installing" and GARM's runner_bootstrap_timeout applies.
   # GARM v0.2.1 scale sets need this. The runner container never sees the
   # instance token or the callback URL.
+  # Exception: when GARM runs in a container whose PID 1 is not an init, the
+  # watcher could not be reaped, so the provider waits inside CreateInstance
+  # instead, up to timeout_seconds. Run GARM's container with an init.
   # Default: 90. Range 0-600; 0 turns status reporting off.
   timeout_seconds = 90
+
+[dind_cache]
+  # Cross-job DinD image cache (ADR-006). The operator ceiling: a pool also
+  # needs {"dind_cache": true} in its extra_specs and an effective dind_mode of
+  # "privileged-sidecar". Enable it only for pools whose jobs are all trusted;
+  # route dependency-update and fork pull-request jobs to a pool without it.
+  # The other keys are validated only when enabled = true. Values shown are the
+  # defaults. See docs/config-reference.md before enabling or downgrading.
+  enabled = false
+  slots_per_pool = 1          # 1-8 concurrent slots per (repository, pool)
+  max_size_gib = 20           # images + build cache kept per slot
+  min_free_gib = 10           # host free space below which the scrub wipes slots
+  max_idle_days = 14          # idle slots are wiped after this; 0 = never
+  retain = "pulled"           # "pulled" or "all"
+  scrub_timeout_seconds = 300 # 30-600
+  # Carry a slot's state forward only from jobs on a trusted ref; any other
+  # job's slot is wiped first. Defense in depth, not a boundary: keep routing
+  # untrusted jobs to a pool without the cache. "keep" turns the check off.
+  untrusted = "wipe"          # "wipe" or "keep"
+  trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group"]
+  untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
+
+[host_gc]
+  # Host space management (ADR-007): a detached round at most every 5 minutes
+  # per controller measures the disk and decides which cache volumes and
+  # images could be reclaimed. This release only logs those decisions and
+  # writes its own records; it deletes no cache volume and no image. Set a
+  # [logging] file to keep the round's lines. "off" restores the inline
+  # housekeeping. Values shown are the defaults. See docs/config-reference.md.
+  mode = "log"                    # "log" or "off"
+  volume_grace_minutes = 30       # 25-1440
+  image_grace_hours = 24          # 1-720
+  evidenced_image_grace_days = 7  # 1-90
+  keep_previous_images = 1        # 0-3 per lineage
+  probe_interval_minutes = 15     # 5-1440; 0 turns the disk probe off
+  soft_free_percent = 20          # soft pressure: free < min(20%, 50 GiB)
+  soft_free_cap_gib = 50
+  hard_free_percent = 10          # hard pressure: free < min(10%, 20 GiB)
+  hard_free_cap_gib = 20
+  soft_free_inodes_percent = 10
+  hard_free_inodes_percent = 5
+  job_reserve_gib = 2             # per allocation created since the last probe
+  layer_filesystem = "advisory"   # "advisory", "use" or "ignore"
+  hard_pressure_action = "log"    # only "log" in this release
+  evict_current_caches = "never"  # only "never" in this release
 
 # Named [flavors.<name>] entries: per-pool overrides for
 # runner_memory/dind_memory/runner_image, selected via extra_specs.flavor.
@@ -195,6 +249,8 @@ insecure_registries = ["registry.lan.example:5001"]
   runner_memory = "8GiB"
   dind_memory = "4GiB"
 
+# garm-runner-noble-small below is a hypothetical image, shown only to
+# illustrate a per-flavor runner_image; this project publishes no such image.
 [flavors.small]
   runner_memory = "2GiB"
   dind_memory = "1GiB"

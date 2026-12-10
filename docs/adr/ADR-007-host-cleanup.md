@@ -1,12 +1,14 @@
 # ADR-007: Automatic Docker host space management
 
-Status: Proposed
+Status: Accepted
 
-This is a design for a feature that is not implemented. Nothing here changes behaviour yet. If it is built, it
-amends ADR-003 (superseded cache volumes are emptied, not only logged, and the post-pin revalidation gains a
-reclaim check), ADR-004 (new provider-owned containers and volumes outside the teardown predicate), ADR-005 (a
-new config table) and ADR-006 (the burst guard becomes the host-wide guard for every large delete, and slot GC
-reports through the same round).
+Rollout phase 1, log only, is implemented and was released in `v0.2.15`: with `mode = "log"`, the default,
+rounds run, decide and record, but delete no cache volume and no image. Phase 2, the volume wipes and image
+removals of `mode = "act"`, is not on `main`, so nothing this record says about acting changes behaviour yet.
+The full design amends ADR-003 (superseded cache volumes are emptied, not only logged, and the post-pin
+revalidation gains a reclaim check), ADR-004 (new provider-owned containers and volumes outside the teardown
+predicate), ADR-005 (a new config table) and ADR-006 (the burst guard becomes the host-wide guard for every large
+delete, and slot GC reports through the same round). See the dated note under [Rollout](#rollout).
 
 ## Context
 
@@ -777,6 +779,14 @@ result container, which is why phase 1 sets a log file on every test host.
 
 Rollback is `mode = "log"` or `"off"`. Nothing the round does needs undoing: emptied volumes refill on use, and
 removed images are pulled again.
+
+**2026-12-10:** Phase 1 ran end to end against a live GARM from 2026-12-08 to 2026-12-09
+([record](../live-gate-runs.md#host-gc-log-mode-adr-007-2026-12-08-to-2026-12-09)) and was released in `v0.2.15`.
+That run found that the probe never reports `both`: it compares the filesystem ID of the helper's `/`, an
+overlay mount whose ID differs per mount, with that of the probe volume. The pressure level is not affected. Of
+the phase 1 checks above, rounds under pressure, on a slow disk and across a runner image upgrade and a flavor change are still
+to be observed on real hosts. Phase 2 is proposed in pull request
+[#111](https://github.com/TzuH-Hsu/garm-provider-docker/pull/111).
 
 ## Open questions
 

@@ -54,16 +54,25 @@ const (
 
 // runCacheGC is the opportunistic housekeeping pass (ADR-003, Garbage collection). It
 // reaps leaked helpers, logs stale and unprovable cache volumes, and prunes diagnostic
-// logs at most once per diagPruneInterval. It never removes a cache volume and never
-// fails the caller.
+// logs at most once per diagPruneInterval, and wipes idle or quarantined DinD slots at
+// most once per dindSlotGCInterval. It never removes a cache volume and never fails the
+// caller.
 func (p *Provider) runCacheGC(ctx context.Context) {
 	p.reapLeakedHelpers(ctx)
+	p.logCacheReports(ctx)
+	p.pruneDiagVolumes(ctx, p.cfg.EffectiveRunnerImage(""))
 
+	// Throttled on its own, slower stamp (ADR-006, Size cap and GC).
+	p.runDindSlotGC(ctx)
+}
+
+// logCacheReports logs the stale and the unprovable cache volumes, and returns how
+// many of each it found. It removes nothing.
+func (p *Provider) logCacheReports(ctx context.Context) (stale, cruft int) {
 	// Without the image, this pass skips the externals supersession check; a later one
 	// catches it.
-	runnerImage := p.cfg.EffectiveRunnerImage("")
 	digest := ""
-	if d, err := p.imageDigestHex(ctx, runnerImage); err == nil {
+	if d, err := p.imageDigestHex(ctx, p.cfg.EffectiveRunnerImage("")); err == nil {
 		digest = d
 	}
 
@@ -79,15 +88,12 @@ func (p *Provider) runCacheGC(ctx context.Context) {
 		return spec.EvaluateCacheEviction(labels, gcCfg, now)
 	}
 
-	stale, err := p.topo.ListStaleCaches(ctx, decide)
+	list, err := p.topo.ListStaleCaches(ctx, decide)
 	if err != nil {
 		slog.WarnContext(ctx, "cache GC: stale-cache enumeration had errors (continuing)", "error", err)
 	}
-	p.logStaleCaches(ctx, stale)
-
-	p.pruneDiagVolumes(ctx, runnerImage)
-
-	p.logUnprovableCacheCruft(ctx)
+	p.logStaleCaches(ctx, list)
+	return len(list), p.logUnprovableCacheCruft(ctx)
 }
 
 // logStaleCaches logs one bounded line naming the stale cache volumes and the `docker
@@ -113,15 +119,16 @@ func (p *Provider) logStaleCaches(ctx context.Context, stale []topology.StaleCac
 }
 
 // logUnprovableCacheCruft logs one bounded line naming the cache-named volumes that
-// carry no managed cache labels. The provider never deletes them.
-func (p *Provider) logUnprovableCacheCruft(ctx context.Context) {
+// carry no managed cache labels, and returns their count. The provider never deletes
+// them.
+func (p *Provider) logUnprovableCacheCruft(ctx context.Context) int {
 	cruft, err := p.topo.ListUnprovableCacheCruft(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "cache GC: cruft-visibility scan failed (continuing)", "error", err)
-		return
+		return 0
 	}
 	if len(cruft) == 0 {
-		return
+		return 0
 	}
 	shown := cruft
 	if len(shown) > cacheGCCruftLogMax {
@@ -129,6 +136,7 @@ func (p *Provider) logUnprovableCacheCruft(ctx context.Context) {
 	}
 	slog.InfoContext(ctx, "cache GC: cache-named volume(s) carry no managed cache labels (unlabeled auto-created replacements or foreign squatters); NOT deleting them (ADR-003: a volume that cannot be proved ours is never deleted) — an operator may reclaim disk manually if genuinely stale",
 		"resource", "cache-volume", "count", len(cruft), "cruft_volumes", strings.Join(shown, ", "))
+	return len(cruft)
 }
 
 // pruneDiagVolumes prunes this controller's diagnostic-log volumes to their retention
@@ -137,20 +145,28 @@ func (p *Provider) logUnprovableCacheCruft(ctx context.Context) {
 // are visited in random order, so past cacheGCMaxDiagPrunes every one is still reached
 // over time.
 func (p *Provider) pruneDiagVolumes(ctx context.Context, runnerImage string) {
+	p.pruneDiagVolumesWithin(ctx, runnerImage, nil)
+}
+
+// pruneDiagVolumesWithin is pruneDiagVolumes with canStart: when non-nil, it must allow
+// each prune helper before it starts, so a host GC round's time budget bounds the
+// prune (ADR-007, Burst guard, time budget). Volumes not reached are pruned in a later
+// round. It reports whether a prune round was claimed.
+func (p *Provider) pruneDiagVolumesWithin(ctx context.Context, runnerImage string, canStart func() bool) bool {
 	refs, err := p.topo.ListDiagVolumes(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "cache GC: failed to list diag volumes (continuing)", "error", err)
-		return
+		return false
 	}
 	if len(refs) == 0 {
-		return
+		return false
 	}
 	if _, _, err := p.cli.ImageInspectWithRaw(ctx, runnerImage); err != nil {
 		slog.InfoContext(ctx, "cache GC: runner image not present; skipping diag prune this pass", "image", runnerImage)
-		return
+		return false
 	}
 	if !p.claimStamp(ctx, p.diagPruneStamp(), runnerImage) {
-		return
+		return false
 	}
 	order := slices.Clone(refs)
 	rand.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
@@ -160,8 +176,13 @@ func (p *Provider) pruneDiagVolumes(ctx context.Context, runnerImage string) {
 				"cap", cacheGCMaxDiagPrunes)
 			break
 		}
+		if canStart != nil && !canStart() {
+			slog.InfoContext(ctx, "cache GC: the round's time budget for diag prunes is spent; remaining diag volumes pruned in a later round")
+			break
+		}
 		p.pruneDiagVolume(ctx, runnerImage, ref)
 	}
+	return true
 }
 
 // pruneDiagVolume runs one prune helper to completion against ref. A failure is only
@@ -240,7 +261,9 @@ func (p *Provider) reapLeakedHelpers(ctx context.Context) {
 		if !helperReapable(c.State, age, known) {
 			continue
 		}
-		if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		// RemoveVolumes: a DinD slot GC claim runs the dind image, whose VOLUME gives
+		// it an anonymous volume. Named volumes are never removed by it.
+		if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			slog.WarnContext(ctx, "cache GC: failed to reap leaked helper (continuing)", "resource", "container", "container_id", c.ID, "error", err)
 			continue
 		}
@@ -303,6 +326,14 @@ func (p *Provider) ownedHelperLabels(role string) map[string]string {
 // and before the start. An error from it aborts the run before the helper's payload
 // executes; the removal then unpins the volume, which is left in place.
 func (p *Provider) runHelperContainer(ctx context.Context, cfg *container.Config, hostCfg *container.HostConfig, name string, timeout time.Duration, afterCreate func(ctx context.Context) error) (int, error) {
+	return p.runHelperContainerThen(ctx, cfg, hostCfg, name, timeout, afterCreate, nil)
+}
+
+// runHelperContainerThen is runHelperContainer with afterWait: when non-nil, it runs
+// once the helper has exited, with the helper's ID, before the deferred removal, so a
+// caller can read the helper's output (ADR-007, Implementation notes). Its error is
+// returned with the exit code.
+func (p *Provider) runHelperContainerThen(ctx context.Context, cfg *container.Config, hostCfg *container.HostConfig, name string, timeout time.Duration, afterCreate func(ctx context.Context) error, afterWait func(ctx context.Context, id string) error) (int, error) {
 	runCtx := ctx
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -317,7 +348,9 @@ func (p *Provider) runHelperContainer(ctx context.Context, cfg *container.Config
 	defer func() {
 		rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
-		if rerr := p.cli.ContainerRemove(rmCtx, created.ID, container.RemoveOptions{Force: true}); rerr != nil && !cerrdefs.IsNotFound(rerr) {
+		// RemoveVolumes drops any anonymous volume the helper's image declares; the
+		// named volumes it mounted stay.
+		if rerr := p.cli.ContainerRemove(rmCtx, created.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); rerr != nil && !cerrdefs.IsNotFound(rerr) {
 			slog.WarnContext(rmCtx, "failed to remove helper container (continuing)", "resource", "container", "container_name", name, "error", rerr)
 		}
 	}()
@@ -339,6 +372,11 @@ func (p *Provider) runHelperContainer(ctx context.Context, cfg *container.Config
 	case resp := <-statusCh:
 		if resp.Error != nil {
 			return int(resp.StatusCode), fmt.Errorf("helper %q reported a daemon error: %s", name, resp.Error.Message)
+		}
+		if afterWait != nil {
+			if err := afterWait(runCtx, created.ID); err != nil {
+				return int(resp.StatusCode), err
+			}
 		}
 		return int(resp.StatusCode), nil
 	case <-runCtx.Done():

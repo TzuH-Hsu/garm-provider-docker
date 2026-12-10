@@ -10,7 +10,8 @@ dynamic. The workflow payload, controlled by whoever can open a pull request, is
 influence image selection, mounts, privilege or resource limits.
 
 `extra_specs` is read from the `extra_specs` field of the stdin payload, not from `GARM_POOL_EXTRASPECS`, which
-GARM v0.2.1 leaves empty for scale-set instances ([`garm-contract.md`](../garm-contract.md)).
+GARM v0.2.1 sets to `base64("null")` for scale-set instances on every command except `CreateInstance`, under
+interface `v0.1.1` ([`garm-contract.md`](../garm-contract.md)). Interface `v0.1.0` does not send it at all.
 
 GARM's interface `v0.1.1` defines four optional methods: `GetSupportedInterfaceVersions`, `ValidatePoolInfo`,
 `GetConfigJSONSchema` and `GetExtraSpecsJSONSchema`. GARM v0.2.1 does not call them, but they make a provider
@@ -37,7 +38,7 @@ pool uses is `extra_specs.flavor`.
 ### What `extra_specs` may set
 
 The schema has `additionalProperties: false` and these keys: `flavor`, `dind_mode`, `runner_memory`,
-`dind_memory`, `storage_driver`, `runner_labels` and `extra_env`. A raw image reference, `docker_host`, a host
+`dind_memory`, `storage_driver`, `runner_labels`, `extra_env` and `dind_cache`. A raw image reference, `docker_host`, a host
 socket mount and the privileged flag have no field at all, so they are absent, which is stronger than denied. The
 managed label set is never settable either.
 
@@ -52,6 +53,11 @@ managed label set is never settable either.
   request. Zero in any spelling (`"0"`, `"0GiB"`) is rejected, because Docker treats a zero memory limit as
   unlimited and accepting it would remove the operator's ceiling.
 - **`storage_driver`** is `overlay2` or `vfs` and defaults to the configured driver.
+- **`dind_cache`** (boolean) opts a pool into the DinD image cache ([ADR-006](ADR-006-dind-image-cache.md)).
+  `[dind_cache].enabled` is its operator ceiling, and the table's retention and size keys are operator-only.
+  `ValidatePoolInfo` rejects it when the ceiling is off or the effective `dind_mode` is not
+  `privileged-sidecar`; `CreateInstance` falls back to a per-job data root in those cases instead of failing,
+  so turning the ceiling off is a safe rollback. Remove it from pools before downgrading to a release without it.
 - **`runner_labels`** are appended to the runner labels without JIT only, since GARM bakes the labels into
   the runner configuration with JIT.
 - **`extra_env`** is governed by two gates. The operator lists the variable names a pool may set in
@@ -88,7 +94,7 @@ The published schema does not list the reserved key as a property, and its descr
 ### Reading the GARM environment
 
 Under interface `v0.1.1`, GARM v0.2.1 sends an empty `GARM_POOL_ID` for scale-set `DeleteInstance`,
-`GetInstance`, `StartInstance` and `StopInstance`, and `garm-provider-common` v0.1.9 requires one, so a
+`GetInstance`, `StartInstance` and `StopInstance`, and `garm-provider-common` v0.1.9 through v0.1.11 require one, so a
 scale-set runner could never be deleted. `internal/garmenv` replaces the library's environment reader. It
 mirrors it field for field and delegates every check to the library's own `Validate`, except that an empty
 pool ID is accepted for exactly those four commands, none of which uses it. `CreateInstance` and

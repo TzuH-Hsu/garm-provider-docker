@@ -70,9 +70,11 @@ type Config struct {
 	Flavors map[string]Flavor `toml:"flavors"`
 
 	Cache        Cache            `toml:"cache"`
+	DindCache    DindCache        `toml:"dind_cache"`
 	ExtraSpecs   ExtraSpecsPolicy `toml:"extra_specs"`
 	StatusReport StatusReport     `toml:"status_report"`
 	Logging      Logging          `toml:"logging"`
+	HostGC       HostGC           `toml:"host_gc"`
 }
 
 // Load reads the TOML config file at path, applies defaults and validates the
@@ -88,7 +90,9 @@ func Load(path string) (Config, error) {
 			EnableJobNetwork: true,
 			Internal:         false,
 		},
-		Cache: defaultCache(),
+		Cache:     defaultCache(),
+		DindCache: defaultDindCache(),
+		HostGC:    defaultHostGC(),
 	}
 
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
@@ -142,8 +146,17 @@ func (c Config) Validate() error {
 	if err := c.Cache.validate(); err != nil {
 		return fmt.Errorf("[cache]: %w", err)
 	}
+	if err := c.DindCache.validate(); err != nil {
+		return fmt.Errorf("[dind_cache]: %w", err)
+	}
 	if err := c.StatusReport.validate(); err != nil {
 		return fmt.Errorf("[status_report]: %w", err)
+	}
+	if err := c.HostGC.validate(); err != nil {
+		return fmt.Errorf("[host_gc]: %w", err)
+	}
+	if err := c.Logging.validate(); err != nil {
+		return fmt.Errorf("[logging]: %w", err)
 	}
 
 	return nil

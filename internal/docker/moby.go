@@ -9,6 +9,7 @@ import (
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/versions"
 	"github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/stdcopy"
 )
@@ -39,6 +40,30 @@ func NewMobyClient(dockerHost string) (Client, error) {
 }
 
 var _ Client = (*mobyClient)(nil)
+
+// buildCacheTypeMinAPI is the first API version whose /system/df honours
+// type=build-cache. An older daemon ignores the filter and sizes every volume.
+const buildCacheTypeMinAPI = "1.42"
+
+// BuildCacheUsage implements Client.BuildCacheUsage. It sums the size of every build
+// cache record the daemon reports.
+func (m *mobyClient) BuildCacheUsage(ctx context.Context) (int64, bool, error) {
+	m.NegotiateAPIVersion(ctx)
+	if versions.LessThan(m.ClientVersion(), buildCacheTypeMinAPI) {
+		return 0, false, nil
+	}
+	du, err := m.DiskUsage(ctx, types.DiskUsageOptions{Types: []types.DiskUsageObject{types.BuildCacheObject}})
+	if err != nil {
+		return 0, false, err
+	}
+	var total int64
+	for _, r := range du.BuildCache {
+		if r != nil && r.Size > 0 {
+			total += r.Size
+		}
+	}
+	return total, true, nil
+}
 
 // ExecStream implements Client.ExecStream. The exec runs as credentialExecUser and its
 // output is discarded.
