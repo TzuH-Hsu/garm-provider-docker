@@ -425,6 +425,12 @@ Decided during implementation. Each one is covered by unit tests.
 4. Enable for one trusted repository with `slots_per_pool = 1` and `retain = "pulled"`, compare with the phase 0
    numbers, then decide on `retain = "all"` and other repositories.
 
+**2026-12-10:** `scripts/live-gate.sh` did not gain the `--dind-cache` option that step 2 names. Step 2 ran
+instead as jobs of a temporary workflow, dispatched by hand to a scale set with `dind_cache` on and to one
+without it, from 2026-12-06 to 2026-12-07
+([record](../live-gate-runs.md#dind-image-cache-adr-006-2026-12-06-to-2026-12-07)). The feature was released in
+`v0.2.14`. Step 4 has not started.
+
 Rollback is a config change: set the pool's `dind_cache` to `false` or the ceiling to off, and new allocations
 use per-job volumes. Slot volumes stay until an operator prunes them.
 
