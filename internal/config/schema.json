@@ -213,9 +213,17 @@
     "host_gc": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Host space management (ADR-007). A detached round, at most once per controller every 5 minutes, runs the housekeeping that ListInstances and CreateInstance used to run inline, probes the disk, and decides which cache volumes and images could be reclaimed. This release only logs those decisions and writes its own records. Config-only, never an extra_specs channel. With mode \"off\" the other keys are not checked.",
+      "description": "Host space management (ADR-007). A detached round, at most once per controller every 5 minutes, runs the housekeeping that ListInstances and CreateInstance used to run inline, probes the disk, and decides which cache volumes and images can be reclaimed. Mode \"log\" only logs those decisions and writes its own records; mode \"act\" also wipes superseded cache volumes and removes retired images. Config-only, never an extra_specs channel. With mode \"off\" the other keys are not checked.",
+      "if": { "properties": { "hard_pressure_action": { "const": "refuse" } }, "required": ["hard_pressure_action"] },
+      "then": {
+        "required": ["mode"],
+        "anyOf": [
+          { "properties": { "mode": { "const": "off" } } },
+          { "properties": { "mode": { "const": "act" }, "probe_interval_minutes": { "not": { "const": 0 } } } }
+        ]
+      },
       "properties": {
-        "mode": { "type": "string", "enum": ["log", "off"], "description": "\"log\" (default) runs the rounds; \"off\" keeps the housekeeping inline as before. \"act\" is rejected in this release." },
+        "mode": { "type": "string", "enum": ["act", "log", "off"], "description": "\"log\" (default) runs the rounds and only logs what they could reclaim; \"act\" also wipes superseded cache volumes and removes retired images; \"off\" keeps the housekeeping inline as before." },
         "volume_grace_minutes": { "type": "integer", "minimum": 25, "maximum": 1440, "description": "Minutes a cache volume stays superseded before it counts as eligible. Default 30." },
         "image_grace_hours": { "type": "integer", "minimum": 1, "maximum": 720, "description": "Hours a retired image is kept. Default 24." },
         "evidenced_image_grace_days": { "type": "integer", "minimum": 1, "maximum": 90, "description": "Days an image proven only by an externals volume is kept. Default 7." },
@@ -229,7 +237,7 @@
         "hard_free_inodes_percent": { "type": "integer", "minimum": 1, "maximum": 90, "description": "At most soft_free_inodes_percent. Default 5." },
         "job_reserve_gib": { "type": "integer", "minimum": 0, "maximum": 1024, "description": "Added to each threshold per allocation created since the last probe. Default 2." },
         "layer_filesystem": { "type": "string", "enum": ["advisory", "use", "ignore"], "description": "How a / reading on a different filesystem from the volumes counts. Default \"advisory\"." },
-        "hard_pressure_action": { "type": "string", "enum": ["log"], "description": "Only \"log\" in this release." },
+        "hard_pressure_action": { "type": "string", "enum": ["log", "refuse"], "description": "\"log\" (default) logs hard pressure at ERROR; \"refuse\" also fails CreateInstance while the last probe reads hard pressure and the newest round tried to reclaim. Fails open on unknown readings. \"refuse\" needs mode \"act\" and the probe on." },
         "evict_current_caches": { "type": "string", "enum": ["never"], "description": "Only \"never\" in this release." }
       }
     },

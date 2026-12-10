@@ -219,11 +219,13 @@ insecure_registries = ["registry.lan.example:5001"]
 [host_gc]
   # Host space management (ADR-007): a detached round at most every 5 minutes
   # per controller measures the disk and decides which cache volumes and
-  # images could be reclaimed. This release only logs those decisions and
-  # writes its own records; it deletes no cache volume and no image. Set a
+  # images could be reclaimed. "log" only logs those decisions and writes its
+  # own records; it deletes no cache volume and no image. "act" (opt-in) also
+  # empties superseded cache volumes and removes retired provider images; it
+  # assumes every pool's runner_bootstrap_timeout is at most 20 minutes. Set a
   # [logging] file to keep the round's lines. "off" restores the inline
   # housekeeping. Values shown are the defaults. See docs/config-reference.md.
-  mode = "log"                    # "log" or "off"
+  mode = "log"                    # "log", "act" or "off"
   volume_grace_minutes = 30       # 25-1440
   image_grace_hours = 24          # 1-720
   evidenced_image_grace_days = 7  # 1-90
@@ -237,7 +239,7 @@ insecure_registries = ["registry.lan.example:5001"]
   hard_free_inodes_percent = 5
   job_reserve_gib = 2             # per allocation created since the last probe
   layer_filesystem = "advisory"   # "advisory", "use" or "ignore"
-  hard_pressure_action = "log"    # only "log" in this release
+  hard_pressure_action = "log"    # "log" or "refuse" (needs mode = "act" and the probe)
   evict_current_caches = "never"  # only "never" in this release
 
 # Named [flavors.<name>] entries: per-pool overrides for

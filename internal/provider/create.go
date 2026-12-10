@@ -95,6 +95,13 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	// detached round instead of running the housekeeping in this call (ADR-007).
 	p.housekeep(ctx, "CreateInstance")
 
+	// With hard_pressure_action = "refuse", a host under hard pressure that a round has
+	// already tried to reclaim takes no new runner (ADR-007, Q3). Unknown readings
+	// never refuse.
+	if err := p.refuseUnderHardPressure(ctx, instanceName); err != nil {
+		return params.ProviderInstance{}, err
+	}
+
 	// enable_job_network=false is reserved and not honored: the network is both the
 	// isolation boundary and the claim marker, so it is always created.
 	if !p.cfg.Network.EnableJobNetwork {
@@ -187,6 +194,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	if err != nil {
 		return guarded(err)
 	}
+	plan.allocNonce = nonce
 
 	// Fetched before the runner exists, so a slow fetch cannot outlive the entrypoint's
 	// credential wait.
@@ -202,12 +210,13 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	// Every entity scope gets externals: they carry no repository data. A failed seed
 	// fails the allocation, but the volume is a cache and is not rolled back.
 	if p.cfg.Cache.Enabled {
-		externalsVolume, externalsLabels, err := p.planExternals(ctx, runnerImage)
+		ext, err := p.planExternals(ctx, runnerImage)
 		if err != nil {
 			return guarded(fmt.Errorf("failed to prepare externals cache for %q: %w", instanceName, err))
 		}
-		plan.externalsVolume = externalsVolume
-		plan.addCacheRef(externalsVolume, externalsLabels)
+		plan.externalsVolume = ext.name
+		plan.externalsWipeID = ext.wipeID
+		plan.addCacheRef(ext.name, ext.labels)
 	}
 
 	// One timestamp for both containers' created-at labels.
@@ -342,6 +351,14 @@ func (p *Provider) revalidateReferencedCaches(ctx context.Context, plan cachePla
 			slog.WarnContext(ctx, "CreateInstance: referenced cache volume is not our validated cache; leaving it in place as cruft and failing this allocation closed so GARM retries and reconciles around the slot",
 				"resource", "cache-volume", "volume", ref.name, "error", verr)
 			bad = append(bad, ref.name+" ("+verr.Error()+")")
+			continue
+		}
+		// The same pin decides against a host GC wipe of the volume (ADR-007).
+		kind := spec.CacheKind(ref.want[spec.LabelCacheKind])
+		if terr := p.checkMountedTombstone(ctx, ref.name, kind, plan.externalsWipeID); terr != nil {
+			slog.WarnContext(ctx, "CreateInstance: a referenced cache volume is claimed by a host GC wipe; failing this allocation closed",
+				"resource", "cache-volume", "volume", ref.name, "error", terr)
+			bad = append(bad, ref.name+" ("+terr.Error()+")")
 		}
 	}
 	if len(bad) > 0 {

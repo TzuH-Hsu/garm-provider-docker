@@ -30,6 +30,22 @@ Earlier versions are described on the
   (`docker run --init`); without one, calls keep the housekeeping inline and the
   result carries a `no_reaper` notice. Set a `[logging]` file to keep the
   round's lines.
+- Host space management, second phase: `[host_gc] mode = "act"` (opt-in; the
+  default stays `log`). An act round empties eligible superseded cache volumes
+  with a short no-network wipe helper, claimed first by a `garm-reclaim-*`
+  tombstone that creates of that volume check after pinning it (a hit fails the
+  create closed and GARM retries), and removes eligible retired provider images
+  by digest reference, never forced and never one with a tag. Rounds cap their
+  work (4 wipes, 8 under hard pressure, and 2 image removals) and keep it within
+  their 12 minute deadline. A tombstone no round released stops blocking creates
+  after its 30.5 minute hold. A runner create whose post-pin check runs more than
+  20 minutes after its claim network now fails closed, so keep each pool's
+  `runner_bootstrap_timeout` at most 20 minutes; the orphan sweep's warning names
+  it when it tears down a runner that never started.
+  `hard_pressure_action = "refuse"` (needs `act` and the probe) fails creates
+  while the disk stays under hard pressure after a round tried to reclaim. New
+  summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
+  `tombstones_released`.
 - `garm-provider-docker host-gc status` prints the newest round result of each
   controller, and `garm-provider-docker host-gc run --config <file>
   --controller <id>` runs one round in the foreground, for hosts that want

@@ -38,6 +38,14 @@ type cachePlan struct {
 	// feature is on, for any entity scope. planExternals resolves and seeds it.
 	externalsVolume string
 
+	// externalsWipeID is the ID of the last host GC wipe of the externals volume that
+	// this allocation's seed step printed, or "" (ADR-007, Volume wipes).
+	externalsWipeID string
+
+	// allocNonce is the create attempt's nonce, which names its claim network for the
+	// post-pin window check.
+	allocNonce string
+
 	// cacheRefs holds each mounted cache volume with the labels it was ensured with,
 	// for revalidateReferencedCaches.
 	cacheRefs []cacheVolumeRef

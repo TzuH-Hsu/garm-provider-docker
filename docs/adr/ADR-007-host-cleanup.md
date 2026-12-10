@@ -328,7 +328,9 @@ edit under the same path replaces the record instead of leaving a stale one.
   pin the image it was created from for ever.
 - **Merging.** The union of all live records is the protection set. The union is safe only when every live
   record is fresh and complete, and every active controller has at least one record. Otherwise the round is
-  log-only for volumes and says why (`protection=stale`, `incomplete` or `unpublished`). A removed provider entry
+  log-only for volumes and says why (`protection=stale`, `incomplete` or `unpublished`; when records are both
+  stale and incomplete it says `incomplete`, since image removal accepts a stale record but never an unknown
+  identity). A removed provider entry
   therefore blocks volume wipes for up to 24 hours, and a controller on a provider version without records
   blocks them until it is upgraded or inactive.
 
