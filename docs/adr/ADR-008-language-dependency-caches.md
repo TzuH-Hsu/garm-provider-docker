@@ -627,10 +627,20 @@ GitHub assigns the job, but nothing of the job runs while it is.
   bot pull requests picks the tier with an expression, for example, with labels of the operator's choosing:
 
   ```yaml
-  runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && 'deps-trusted' || 'deps-untrusted' }}
+  runs-on: >-
+    ${{
+      contains(fromJSON('["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]'), github.event_name)
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && !contains(fromJSON('["dependabot[bot]", "renovate[bot]"]'), github.actor)
+      && !contains(fromJSON('["dependabot[bot]", "renovate[bot]"]'), github.triggering_actor)
+      && 'deps-trusted' || 'deps-untrusted'
+    }}
   ```
 
-  A workflow that does not do this keeps working for trusted triggers and fails for untrusted ones, visibly,
+  The predicate mirrors the gate: the default `trusted_events`, the fork test, and both default `untrusted_actors`
+  checked against the actor and the triggering actor, so a rerun by someone else routes the way the gate decides.
+  A workflow keeps the two lists in step with `[dep_cache]` when the operator changes them. A workflow that does
+  not do this keeps working for trusted triggers and fails for untrusted ones, visibly,
   instead of sharing the trusted cache with them.
 - **Gaps.** The gate covers job code that starts after it. It does not cover:
   - code an image runs before the hook, such as a runner container hook (`ACTIONS_RUNNER_CONTAINER_HOOKS`) the
