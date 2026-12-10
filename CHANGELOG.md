@@ -10,6 +10,15 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-10
+
+### Security
+
+- Release binaries and the provider image are now built with Go 1.27.5, which
+  includes security fixes to the `encoding/json`, `encoding/json/v2`, `mime`,
+  `mime/multipart` and `net/http` packages. `govulncheck` reports none of them
+  as called from this code.
+
 ## [0.2.15] - 2026-12-09
 
 ### Added
@@ -284,7 +293,8 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...HEAD
+[0.2.16]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.12...v0.2.13
