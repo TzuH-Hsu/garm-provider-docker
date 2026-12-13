@@ -117,6 +117,14 @@ func TestParseIOStat(t *testing.T) {
 		{name: "empty output reports absence", out: "", wantErr: errNoIOStat},
 		{name: "non-numeric wbytes", out: "io_stat\nio 8:0 rbytes=1 wbytes=lots\n", errSub: "bad wbytes"},
 		{name: "negative wbytes", out: "io_stat\nio 8:0 wbytes=-1\n", errSub: "bad wbytes"},
+		{
+			// The kernel prints a device it has no counters for as "MAJ:MIN " alone.
+			name:       "a device with no counters counts as zero",
+			out:        "io_stat\nio 8:16 rbytes=1 wbytes=100 rios=1 wios=1 dbytes=0 dios=0\nio 251:0 \n",
+			want:       100,
+			wantDevice: "8:16=100,251:0=0",
+		},
+		{name: "a device with no counters must still be MAJ:MIN", out: "io_stat\nio sda\n", errSub: "not MAJ:MIN"},
 		{name: "line without wbytes", out: "io_stat\nio 8:0 rbytes=1 rios=1\n", errSub: "no wbytes"},
 		{name: "device that is not MAJ:MIN", out: "io_stat\nio sda wbytes=1\n", errSub: "not MAJ:MIN"},
 		{name: "device with a non-numeric minor", out: "io_stat\nio 8:x wbytes=1\n", errSub: "not MAJ:MIN"},

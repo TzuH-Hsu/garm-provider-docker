@@ -133,8 +133,9 @@ func parseIOStat(out string) (ioStat, error) {
 
 // parseIOStatLine parses one io.stat line, "MAJ:MIN rbytes=.. wbytes=.. ...",
 // already split into fields. Keys other than wbytes are ignored (the kernel
-// adds some when other io controllers are configured); a missing wbytes is an
-// error.
+// adds some when other io controllers are configured). A device with no keys
+// at all is one the kernel has no counters for, and counts as zero; a line
+// with keys but no wbytes is an error.
 func parseIOStatLine(fields []string) (deviceWrites, error) {
 	if len(fields) == 0 {
 		return deviceWrites{}, errors.New("no device")
@@ -142,6 +143,9 @@ func parseIOStatLine(fields []string) (deviceWrites, error) {
 	major, minor, ok := strings.Cut(fields[0], ":")
 	if !ok || !isDecimal(major) || !isDecimal(minor) {
 		return deviceWrites{}, fmt.Errorf("device %q is not MAJ:MIN", fields[0])
+	}
+	if len(fields) == 1 {
+		return deviceWrites{Device: fields[0]}, nil
 	}
 	for _, kv := range fields[1:] {
 		k, v, ok := strings.Cut(kv, "=")
