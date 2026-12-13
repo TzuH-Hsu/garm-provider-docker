@@ -138,7 +138,8 @@ before it stops any container. It reads the sidecar's cgroup v2 `io.stat`, then 
 images it holds. The line is log-only and best-effort, takes at most four seconds, never changes what is
 removed, and is not produced by the sweep, by `RemoveAllInstances` or in `none` mode. The written bytes come
 from `io.stat` and not from Docker's stats endpoint, which cannot sample a container whose network namespace
-owner has stopped. The stats sample is only a fallback. GARM keeps a provider's stderr only when a call fails,
+owner has stopped. The stats sample is only a fallback, and it is skipped, with `stats_error` saying why, when
+that owner has stopped or been removed. GARM keeps a provider's stderr only when a call fails,
 so **set `[logging] file`** ([config reference](config-reference.md#logging-persistent-log-file)) to collect it.
 
 ```text

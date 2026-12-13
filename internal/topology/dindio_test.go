@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -93,6 +94,16 @@ func seedDindAllocation(t *testing.T, name string) (*Manager, *docker.FakeClient
 	fake.SetStats(sidecar, ioTestStats)
 	fake.ExecOutputText = ioTestProbe
 	return m, fake, sidecar
+}
+
+// runnerIDOf returns the ID of name's runner. It is for test tweaks that have no
+// *testing.T, so a missing runner panics.
+func runnerIDOf(fake *docker.FakeClient, name string) string {
+	info, err := fake.ContainerInspect(context.Background(), spec.RunnerContainerName(name))
+	if err != nil {
+		panic(fmt.Sprintf("inspect runner %s: %v", name, err))
+	}
+	return info.ID
 }
 
 func assertAllocationGone(t *testing.T, fake *docker.FakeClient) {
@@ -467,6 +478,43 @@ func TestTeardownSurvivesReportFailures(t *testing.T) {
 				f.SetStats(s, `{}`)
 			},
 			wantLog: []string{"level=WARN", "stats_error", "no blkio write counters", "storage_driver=overlay2", "images=2", "image_bytes=3500"},
+		},
+		{
+			// The daemon would answer "invalid id: id is empty", which reads as if the
+			// provider sent no container ID; the line names the real cause instead.
+			name: "io.stat missing and the runner exited skips the stats sample",
+			tweak: func(f *docker.FakeClient, _ string) {
+				f.ExecOutputText = ioTestNoIOStat
+				f.SetState(runnerIDOf(f, "gha-1"), "exited", false)
+			},
+			wantLog: []string{"level=WARN", "DinD sidecar IO unavailable", "io_stat_error",
+				`stats_error="skipped: the container whose network namespace the sidecar joined is not running"`, "images=2"},
+			wantNone: "id is empty",
+		},
+		{
+			name: "io.stat missing and the runner removed skips the stats sample",
+			tweak: func(f *docker.FakeClient, _ string) {
+				f.ExecOutputText = ioTestNoIOStat
+				if err := f.ContainerRemove(context.Background(), runnerIDOf(f, "gha-1"), container.RemoveOptions{Force: true}); err != nil {
+					panic(err)
+				}
+			},
+			wantLog: []string{"level=WARN", "DinD sidecar IO unavailable",
+				`stats_error="skipped: the container whose network namespace the sidecar joined is gone"`, "images=2"},
+			wantNone: "no blkio write counters",
+		},
+		{
+			name: "io.stat missing and the runner inspect fails still tries the stats sample",
+			tweak: func(f *docker.FakeClient, _ string) {
+				f.ExecOutputText = ioTestNoIOStat
+				f.InspectErrFunc = func(name string) error {
+					if name == spec.RunnerContainerName("gha-1") {
+						return errors.New("daemon busy")
+					}
+					return nil
+				}
+			},
+			wantLog: []string{"level=INFO", "written_bytes=654321", "written_source=stats"},
 		},
 		{
 			name: "io.stat missing and stats body is not JSON",
