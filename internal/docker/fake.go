@@ -115,6 +115,11 @@ type FakeClient struct {
 	// InspectErr, when set, is returned by ContainerInspect.
 	InspectErr error
 
+	// InspectErrFunc, when set, is asked with the container's name before each
+	// ContainerInspect of an existing container; a non-nil result is returned. It runs
+	// under the fake's lock and must not call into the fake.
+	InspectErrFunc func(name string) error
+
 	// RemoveErr, when set, is returned by ContainerRemove.
 	RemoveErr error
 
@@ -837,6 +842,11 @@ func (f *FakeClient) ContainerInspect(_ context.Context, containerID string) (co
 	c := f.find(containerID)
 	if c == nil {
 		return container.InspectResponse{}, notFoundf("container %s not found", containerID)
+	}
+	if f.InspectErrFunc != nil {
+		if err := f.InspectErrFunc(c.name); err != nil {
+			return container.InspectResponse{}, err
+		}
 	}
 	return c.toContainerJSON(), nil
 }

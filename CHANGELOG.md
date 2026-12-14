@@ -15,6 +15,11 @@ Earlier versions are described on the
 - The `teardown: DinD sidecar IO` line no longer reports the measurement as
   unavailable when the sidecar's `io.stat` lists a device with no counters,
   such as `251:0` alone; that device counts as zero bytes written.
+- When `io.stat` cannot be read and the sidecar shares the network namespace of
+  a runner that has stopped or been removed, the line no longer asks Docker's
+  stats endpoint, which can only fail there, and no longer passes on the
+  daemon's misleading `invalid id: id is empty`. `stats_error` now says the
+  sample was skipped and why.
 
 ## [0.2.16] - 2026-12-10
 
