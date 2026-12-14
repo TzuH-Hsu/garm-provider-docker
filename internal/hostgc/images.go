@@ -262,6 +262,10 @@ func (ls lineageSet) kept(imageID string, keep int) bool {
 	return false
 }
 
+// HasTag reports whether img carries a tag. A tagged image is never removed: an
+// operator may have tagged it since the round listed it.
+func HasTag(img Image) bool { return hasRealTag(img.RepoTags) }
+
 // hasRealTag reports whether tags names a tag; "<none>:<none>" does not.
 func hasRealTag(tags []string) bool {
 	for _, t := range tags {

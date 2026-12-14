@@ -145,10 +145,11 @@ keys.
 
 With `[host_gc].mode` at its default, `log`, the provider measures the host's
 space and reports what it could reclaim in a detached **round**, at most once per
-controller every 5 minutes. In this release a round deletes no cache volume and
-no image. Apart from its own bookkeeping containers, it removes only what the
+controller every 5 minutes. Under `log` a round deletes no cache volume and no
+image. Apart from its own bookkeeping containers, it removes only what the
 housekeeping that `ListInstances` and `CreateInstance` used to run themselves
-removed. See
+removed. With `mode = "act"` (opt-in) it also empties superseded cache volumes
+and removes retired provider images once their graces pass. See
 [`[host_gc]`](config-reference.md#host_gc-host-space-management) for the keys and
 the fields of a round's result.
 
@@ -163,6 +164,27 @@ the fields of a round's result.
   /etc/garm/garm-provider-docker.toml` prints the newest result of each
   controller on the daemon: the round's summary fields and its notices of the
   last 7 days. It only reads.
+
+Before turning on `act`:
+
+- **Watch a few `log` rounds first**, over at least one runner image upgrade:
+  `eligible` and `images_eligible` are what `act` would delete.
+- **Keep each pool's `runner_bootstrap_timeout` at most 20 minutes.** The wipe
+  protocol assumes a create pins its caches within 20 minutes of its start; a
+  slower create fails closed and GARM retries it. GARM does not pass the value
+  to providers, so the provider cannot check it.
+- **Runner image tools.** The wipe helper runs from the runner image and needs
+  `sh`, `timeout`, `mv`, `rm`, `mkdir` and, for externals volumes, `flock`. The
+  provider's runner images have them; a custom image without them gets no wipes
+  (`wipe_skipped` counts `lock_busy`).
+- **Leaving `act`.** Switch to `log` or `off`. A `log` round releases the
+  tombstones a wipe left; with `off`, or with no rounds at all, a tombstone
+  stops blocking creates of its volume 30.5 minutes after its creation, and the
+  next create removes it.
+- **`hard_pressure_action = "refuse"`** stops new runners while the disk stays
+  under hard pressure after a round tried to reclaim; it needs `act` and the
+  probe. The refused create's reason is in GARM's log. See
+  [`[host_gc]`](config-reference.md#host_gc-host-space-management).
 
 ### Running rounds from a timer (optional)
 

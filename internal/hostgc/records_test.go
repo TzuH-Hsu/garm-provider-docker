@@ -127,4 +127,9 @@ func TestReclaimableOnlyOwnCacheKinds(t *testing.T) {
 	if Reclaimable(l("c2", spec.CacheKindPnpm), "c1") || Reclaimable(l("c1", spec.CacheKindDiagLogs), "c1") {
 		t.Fatal("another controller's volume or a diag volume must not be considered")
 	}
+	// DinD slots belong to ADR-006's slot GC; a round must never treat one as
+	// superseded, whatever its controller.
+	if Reclaimable(l("c1", spec.CacheKindDindState), "c1") {
+		t.Fatal("a DinD slot volume must not be considered")
+	}
 }

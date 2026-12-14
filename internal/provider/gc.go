@@ -215,7 +215,9 @@ func (p *Provider) pruneDiagVolume(ctx context.Context, runnerImage string, ref 
 				"resource", "cache-volume", "volume", volumeName, "error", verr)
 			return fmt.Errorf("diag prune target %q failed strict identity re-validation: %w", volumeName, verr)
 		}
-		return nil
+		// Diagnostic volumes are never wiped, so this costs one inspect and keeps every
+		// pinning helper under the same rule (ADR-007, Volume wipes).
+		return p.checkMountedTombstone(vctx, volumeName, spec.CacheKind(ref.Labels[spec.LabelCacheKind]), "")
 	}
 
 	code, err := p.runHelperContainer(ctx, cfg, hostCfg, "garm-diagprune-"+nonce, diagPruneTimeout, afterCreate)

@@ -37,6 +37,52 @@ type hostGCFakeState struct {
 	BuildCacheBytes   int64
 	BuildCacheUnknown bool
 	BuildCacheErr     error
+
+	// ImageRemoveErr, when set, is returned by ImageRemove. ImageRemoveHook, when
+	// set, runs at the start of every ImageRemove with the reference, without the
+	// fake's lock, so a test can land a change first.
+	ImageRemoveErr  error
+	ImageRemoveHook func(ref string)
+
+	// RemovedImages records every reference ImageRemove removed, in order, and
+	// ImageRemoveCalls every call with its options.
+	RemovedImages    []string
+	ImageRemoveCalls []ImageRemoveCall
+}
+
+// ImageRemoveCall is one recorded ImageRemove call.
+type ImageRemoveCall struct {
+	Ref     string
+	Options image.RemoveOptions
+}
+
+// ImageRemove removes ref from PresentImages. Like the daemon without force, it
+// refuses with Conflict while any container, in any state, was created from an image
+// with the same content ID, and answers NotFound for a reference that is not present.
+func (f *FakeClient) ImageRemove(_ context.Context, ref string, options image.RemoveOptions) ([]image.DeleteResponse, error) {
+	if f.ImageRemoveHook != nil {
+		f.ImageRemoveHook(ref)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ImageRemoveCalls = append(f.ImageRemoveCalls, ImageRemoveCall{Ref: ref, Options: options})
+	if f.ImageRemoveErr != nil {
+		return nil, f.ImageRemoveErr
+	}
+	if !f.PresentImages[ref] {
+		return nil, notFoundf("No such image: %s", ref)
+	}
+	id := f.imageID(ref)
+	if !options.Force {
+		for _, c := range f.containers {
+			if c.image == ref || f.imageID(c.image) == id {
+				return nil, conflictf("conflict: unable to remove repository reference %q (must force) - container %s is using its referenced image %s", ref, c.id, id)
+			}
+		}
+	}
+	delete(f.PresentImages, ref)
+	f.RemovedImages = append(f.RemovedImages, ref)
+	return []image.DeleteResponse{{Untagged: ref}}, nil
 }
 
 // now is the daemon's clock. Callers hold f.mu.
