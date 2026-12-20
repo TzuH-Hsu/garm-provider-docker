@@ -50,7 +50,7 @@ and organization-keyed caches when `allow_org_shared` is set.
 | externals | `garm-cache-externals-<image content ID>` | `/actions-runner/externals`, read-only |
 | diagnostic logs | `garm-cache-diag-logs-<repokey>` | `/actions-runner/_diag` |
 | DinD slot | `garm-dind-slot-<repokey>-<poolkey>-<n>` | the sidecar's `/var/lib/docker`, never the runner ([ADR-006](ADR-006-dind-image-cache.md)) |
-| dependency cache (experimental) | `garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate_days>-e<epoch>` | `/opt/dep-cache` (`GOMODCACHE`, `GOCACHE`); see [Amendments](#amendments) |
+| dependency cache (experimental) | `garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate>-e<epoch>[-p<poolkey>][-u]` | `/opt/dep-cache` (`GOMODCACHE`, `GOCACHE`); see [Amendments](#amendments) |
 
 The paths of the first two are `[cache].toolcache_path` and `pnpm_store_path`. `generation` and `pnpm_major`
 are operator salts: changing one points new jobs at a new, empty volume. The cache volume names omit the
@@ -211,11 +211,23 @@ There is no daemon, so housekeeping runs on `CreateInstance` and `ListInstances`
 
 ## Amendments
 
+- **Trust tiers (ADR-008).** A pool's `extra_specs.cache_tier` (`trusted`, the default, or `untrusted`) keys the
+  toolcache and the pnpm store. Trusted-tier names and labels are unchanged. An untrusted-tier volume adds the
+  suffix `-u` to its name and the label `garm.docker/cache-tier=untrusted`, and `garm.docker/cache-tier` joins the
+  identity labels, so selection by identity and post-pin revalidation never cross tiers: a volume without the label
+  is trusted, and a trusted-tier create refuses one labelled untrusted, including when no trusted one exists. The
+  diagnostic-log and externals volumes are not tiered. An untrusted-tier toolcache or pnpm store whose pools are
+  gone stays protected while its salt is current, as any cache here does.
 - **Dependency cache kind (ADR-008 phase 1, experimental, off by default).** A new cache kind, `deps`, holds Go's
-  module and build caches: `garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate_days>-e<epoch>`, mounted at
-  `[dep_cache].path` (default `/opt/dep-cache`). It follows the toolcache's scope rule, labels and post-pin
-  revalidation, always carries the OS key, and adds `garm.docker/dep-generation`, `garm.docker/dep-rotate` and
-  `garm.docker/dep-epoch`. The epoch is `floor((day + offset) / rotate_days)`, with `day` from the Docker daemon's
-  creation time of the allocation's claim network and `offset` from the repository URL digest, so the provider
-  host's clock does not count; `rotate_days = 0` is epoch 0. An ineligible allocation gets no mount and is never
-  failed for it. A superseded `deps` volume is emptied by the host GC round in `act` mode, never removed by name.
+  module and build caches:
+  `garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate>-e<epoch>[-p<poolkey>][-u]`, mounted at
+  `[dep_cache].path` (default `/opt/dep-cache`). It follows the toolcache's scope rule (organization pools need
+  `[dep_cache].allow_org_shared` as well), labels and post-pin revalidation, always carries the OS key and
+  `garm.docker/cache-tier`, and adds `garm.docker/dep-generation`, `garm.docker/dep-rotate`,
+  `garm.docker/dep-epoch` and, with `scope = "pool"`, `garm.docker/pool-key`, which must match exactly on
+  adoption. The rotation is `rotate_days` (default 30, or 0) on the trusted tier and `untrusted_rotate_days`
+  (default 7, never off) on the untrusted tier. The epoch is `floor((day + offset) / rotate)`, with `day` from the
+  Docker daemon's creation time of the allocation's claim network and `offset` from the repository URL digest, so
+  the provider host's clock does not count; rotation 0 is epoch 0. An ineligible allocation gets no mount and is
+  never failed for it. A superseded `deps` volume is emptied by the host GC round in `act` mode, never removed by
+  name.

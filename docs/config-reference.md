@@ -66,7 +66,8 @@ and the `privileged` flag out of this channel: they have no field at all.
 | `runner_labels` | array of strings | Appended to the runner's labels. **Non-JIT mode only.** With JIT, GARM bakes the label set server-side, so these are inert. |
 | `extra_env` | object of string→string | Extra runner-container env. Governed by an **operator allowlist** and a **hard-reserved** set (see below). |
 | `dind_cache` | boolean | Opts the pool into the DinD image cache. Needs the `[dind_cache]` ceiling and an effective `dind_mode` of `privileged-sidecar`; otherwise `ValidatePoolInfo` rejects it. See [`[dind_cache]`](#dind_cache-dind-image-cache). |
-| `dep_cache` | array of tool names (`go`, `pip`, `uv`, `npm`) | **Experimental.** Opts the pool into the per-repository dependency cache for these tools. Needs the `[dep_cache]` ceiling and every tool in `allowed_tools`; otherwise `ValidatePoolInfo` rejects it. Only `go` is available in this release. **A `dep_cache` pool must not run fork pull requests, `pull_request_target`, `issue_comment` or any other trigger a non-collaborator controls.** See [`[dep_cache]`](#dep_cache-dependency-cache-experimental). |
+| `dep_cache` | array of tool names (`go`, `pip`, `uv`, `npm`) | **Experimental.** Opts the pool into the per-repository dependency cache for these tools. Needs the `[dep_cache]` ceiling and every tool in `allowed_tools`, and on the untrusted tier `[host_gc] mode = "act"` and no `pip` or `uv`; otherwise `ValidatePoolInfo` rejects it. Only `go` is available in this release. **On a trusted-tier pool the trust gate fails fork pull requests, `pull_request_target`, `issue_comment`, dependency bots and every event not in `trusted_events` before their first step.** See [`[dep_cache]`](#dep_cache-dependency-cache-experimental). |
+| `cache_tier` | `"trusted"` or `"untrusted"` | The pool's cache trust tier. Default `"trusted"`. `"untrusted"` gives the pool its own toolcache, pnpm store and dependency cache, which no trusted-tier pool mounts. See [Trust tiers](#dep_cache-dependency-cache-experimental). |
 
 ### GARM-reserved keys (accepted and ignored)
 
@@ -138,6 +139,7 @@ This is the exact schema the binary validates against (`internal/extraspecs/sche
     "runner_labels": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "dind_cache": { "type": "boolean" },
     "dep_cache": { "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": ["go", "pip", "uv", "npm"] } },
+    "cache_tier": { "type": "string", "enum": ["trusted", "untrusted"] },
     "extra_env": {
       "type": "object",
       "additionalProperties": { "type": "string" },
@@ -876,11 +878,17 @@ by the loader. It takes two switches: the operator ceiling below, and
 
 ```toml
 [dep_cache]
-enabled = true          # operator ceiling; default false
-allowed_tools = ["go"]  # tools a pool may enable; only "go" in this release
-path = "/opt/dep-cache" # in-runner mount point
-generation = "1"        # salt in the volume names; raise to replace every volume
-rotate_days = 30        # 7-365; 0 turns rotation off
+enabled = true                # operator ceiling; default false
+allowed_tools = ["go"]        # tools a pool may enable; only "go" in this release
+path = "/opt/dep-cache"       # in-runner mount point
+generation = "1"              # salt in the volume names; raise to replace every volume
+rotate_days = 30              # trusted tier: 7-365; 0 turns rotation off
+untrusted_rotate_days = 7     # untrusted tier: 7-365, never off
+scope = "repository"          # or "pool"
+allow_org_shared = false      # organization pools; needs [cache].allow_org_shared too
+untrusted = "fail"            # the trust gate; "allow" turns it off
+trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]
+untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 ```
 
 | Key | Type | Default | Notes |
@@ -889,24 +897,55 @@ rotate_days = 30        # 7-365; 0 turns rotation off
 | `allowed_tools` | array of strings | `["go"]` | Each of `go`, `pip`, `uv`, `npm`, at most once. Any tool other than `go` is rejected as not available in this release. |
 | `path` | string | `"/opt/dep-cache"` | The same rules as `toolcache_path`, and never at, inside or around `toolcache_path`, `pnpm_store_path` or the runner's home directory (`/home/runner`). |
 | `generation` | string | `"1"` | At most 32 characters, starting with a letter or digit, then letters, digits, `.`, `_` or `-`. It is part of every volume name: changing it starts every repository on a new, empty volume and supersedes the old ones. |
-| `rotate_days` | integer | `30` | `7`–`365`, or `0` for no rotation. Rotation on needs `[host_gc] mode = "act"`, so a rotated-out volume is always emptied. |
+| `rotate_days` | integer | `30` | The trusted tier's period. `7`–`365`, or `0` for no rotation. Rotation on needs `[host_gc] mode = "act"`, so a rotated-out volume is always emptied. |
+| `untrusted_rotate_days` | integer | `7` | The untrusted tier's period. `7`–`365`; it cannot be turned off, because the period is the only bound on what an untrusted job leaves for the next ones. A pool on the untrusted tier with `dep_cache` therefore needs `[host_gc] mode = "act"` (`ValidatePoolInfo` checks it). |
+| `scope` | string | `"repository"` | `"repository"`: one volume per repository, OS release and tier. `"pool"` also keys it by pool, at the cost of a cold cache per pool. |
+| `allow_org_shared` | bool | `false` | Gives organization and enterprise pools a dependency cache. Needs `[cache].allow_org_shared = true` as well, so sharing the toolcache across an organization does not also share every member's module and build caches. |
+| `untrusted` | string | `"fail"` | The trust gate on trusted-tier pools (below). `"allow"` turns it off: untrusted jobs then run on the trusted tier and can write what later trusted jobs use, the risk ADR-003 accepts for the toolcache. |
+| `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]` | Events whose jobs pass the gate, on any branch. Same format as `[dind_cache]`'s list, at most 32 entries. `pull_request_target` and `issue_comment` are refused. `workflow_run` may be listed; the gate then checks the run's head repository. |
+| `untrusted_actors` | array of strings | `["dependabot[bot]", "renovate[bot]"]` | Actors whose jobs never pass the gate, checked against both `GITHUB_ACTOR` and `GITHUB_TRIGGERING_ACTOR`. Same format as `[dind_cache]`'s list. Remove a bot to trust it. |
 
 The table is validated only when `enabled = true`, and none of its keys can be
-set from `extra_specs`.
+set from `extra_specs`. `[dind_cache]` keeps its own `trusted_events` and
+`untrusted_actors`: its rule also requires the default branch.
 
-**Who may use it.**
+**Trust tiers.** A pool's `extra_specs.cache_tier` is `"trusted"` (the
+default) or `"untrusted"`. It keys the toolcache, the pnpm store and the
+dependency cache: an untrusted-tier pool gets volumes of its own, named with a
+`-u` suffix and labelled `garm.docker/cache-tier=untrusted`, and a
+trusted-tier pool never mounts one of them, including when the untrusted one
+was created first. Trusted-tier volumes keep the names and labels they had
+before this release, so turning the feature on changes nothing for existing
+pools. The diagnostic-log and externals volumes are not tiered. A tier is what
+the pool says it is: route only untrusted triggers to an untrusted-tier pool.
+`pip` and `uv` cannot be enabled on the untrusted tier.
 
-- **Only pools whose jobs are all trusted.** Every job of the repository on
-  this provider entry reads and writes the same module and build cache. A job
-  that writes a poisoned build result affects every later job of the
-  repository until the volume is replaced. **A `dep_cache` pool must not run
-  fork pull requests, `pull_request_target`, `issue_comment` or any other
-  trigger a non-collaborator controls.** Route those jobs to a second pool
-  without `dep_cache`, as for `dind_cache` (above).
-- **Only repository-scoped entities**, unless `[cache].allow_org_shared = true`,
-  the same scope rule as the other repository caches.
-- **Only runner images that declare the capability.** The image must carry the
-  label `garm.docker/dep-cache=1`; the images in
+**The trust gate.** On a trusted-tier `dep_cache` pool, with the default
+`untrusted = "fail"`, the runner image's `dep-cache.sh` decides before the
+first step whether the job may use the shared cache, whatever `job_hooks`
+says. A job passes when its event is in `trusted_events`, neither its actor nor
+its triggering actor is in `untrusted_actors`, and its event payload is
+readable and, when it carries a pull request, the pull request's head
+repository is the repository itself. Anything else fails "Set up runner" with
+one annotation, and no step runs, `actions/checkout` included:
+
+```text
+::error title=Dependency cache trust gate::This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted (<reason>), so it is stopped before its first step. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.
+```
+
+`<reason>` is `event`, `actor`, `fork` or `payload`, or `check_failed` when the
+gate itself failed (a timeout, a crash, a missing `dep-cache.sh` in an image
+that still carries the capability label). Untrusted-tier pools are not gated.
+A workflow that accepts fork or dependency-bot pull requests picks the pool
+with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache-experimental).
+
+**Who gets a cache.**
+
+- **Repository-scoped entities**, and organization or enterprise ones only
+  with both `allow_org_shared` switches.
+- **Runner images that declare the capability.** The image must carry the
+  label `garm.docker/dep-cache=1`, which also promises the stock
+  `dep-cache.sh` and dispatcher; the images in
   [`runner-images/`](../runner-images/README.md) do. The volume's OS key
   follows the toolcache's rule: the `garm.docker/os-release` label, else the
   image's content ID.
@@ -918,28 +957,32 @@ be used. It goes on without the mount and logs `dep_cache=ineligible` with one
 | `reason` | Meaning |
 |---|---|
 | `ceiling` | `[cache]` or `[dep_cache]` is off, or a requested tool is no longer in `allowed_tools`. |
-| `scope` | The entity is an organization or enterprise and `[cache].allow_org_shared` is off. |
+| `scope` | The entity is an organization or enterprise and one of the two `allow_org_shared` switches is off. |
+| `no_pool_id` | `scope = "pool"` and the bootstrap names no pool. |
 | `image_label` | The runner image lacks `garm.docker/dep-cache=1`. |
-| `host_gc_unavailable` | Rotation is on, but host GC rounds cannot run from this process: `mode` is not `act`, the provider has no config path to start a round with, or its PID 1 does not reap the round's detached process. Without rounds, each rotation would strand a full volume. |
+| `host_gc_unavailable` | The tier rotates (always on the untrusted tier), but host GC rounds cannot run from this process: `mode` is not `act`, the provider has no config path to start a round with, or its PID 1 does not reap the round's detached process. Without rounds, each rotation would strand a full volume. |
 
 A mounted create logs one INFO line, `CreateInstance: dependency cache
-resolved`, with `dep_cache=mounted`, `tools`, `rotate_days`, `epoch`, `hit`
-(the volume already existed) and a `workflow_requirements` pointer to the
-section below. The volume name is logged at DEBUG.
+resolved`, with `dep_cache=mounted`, `tools`, `cache_tier`, `gate` (`fail`,
+`allow`, or `none` on the untrusted tier), `scope`, `rotate_days`, `epoch`,
+`hit` (the volume already existed) and a `workflow_requirements` pointer to
+the section below. The volume name is logged at DEBUG.
 
 **Volumes, rotation and generation.** A volume is keyed on the repository, the
-runner image's OS release, `generation`, `rotate_days` and the rotation epoch:
-`garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate_days>-e<epoch>`. The
-epoch is `floor((day + offset) / rotate_days)`, where `day` comes from the
+runner image's OS release, the tier, `generation`, the tier's rotation and the
+rotation epoch, plus the pool with `scope = "pool"`:
+`garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate>-e<epoch>[-p<poolkey>][-u]`.
+The epoch is `floor((day + offset) / rotate)`, where `day` comes from the
 Docker daemon's clock and `offset` is derived from the repository URL, so
 repositories roll over on different days. With rotation on, a repository moves
-to a new, empty volume every `rotate_days`, which bounds how long a damaged or
-poisoned cache lives and how far it grows. The host GC round (`act`) empties a
-superseded volume: one from an older epoch, another `generation`, another
-`rotate_days`, an OS release no runner image uses, or any `deps` volume once
-`[dep_cache]` is off. The current epoch and the next one are protected. As
-with every cache volume, the provider empties volumes and never removes them
-by name.
+to a new, empty volume every period, which bounds how long a damaged or
+poisoned cache lives and how far it grows. Each provider entry's protection
+record carries one (generation, tier, rotation) tuple per tier, and the host GC
+round (`act`) empties a superseded volume: one from an older epoch, another
+`generation`, a rotation or tier no record names, an OS release no runner image
+uses, or any `deps` volume once `[dep_cache]` is off. The current epoch and the
+next one are protected. As with every cache volume, the provider empties
+volumes and never removes them by name.
 
 To list them:
 
@@ -949,21 +992,20 @@ docker volume ls --filter label=garm.docker/cache-kind=deps
 
 When superseded volumes are not being emptied, each round logs one WARN,
 `host GC round: superseded dependency cache volumes are not being emptied`,
-with `protection` and `mode`. With rotation on, it counts repositories that
-hold more than one superseded volume past the grace, or one at least two
-periods old (`affected_keys`, `superseded_unemptied`, `worst_volume`,
-`oldest_epoch`); this happens when the protection records cannot be trusted
-or wipes keep failing. Volumes with `rotate_days = 0` that a round would empty
-but does not, because `mode` is not `act`, are counted in
-`superseded_unemptied_no_rotation`. The round skips the line when it could not
-read the volumes or the records.
+with `protection` and `mode`. With rotation on, it counts keys (repository, OS
+release, tier, generation, rotation, pool) that hold more than one superseded
+volume past the grace, or one at least two periods old (`affected_keys`,
+`superseded_unemptied`, `worst_volume`, `oldest_epoch`); this happens when the
+protection records cannot be trusted or wipes keep failing. Volumes with
+`rotate_days = 0` that a round would empty but does not, because `mode` is not
+`act`, are counted in `superseded_unemptied_no_rotation`. The round skips the
+line when it could not read the volumes or the records.
 
-**Damaged caches.** Before the first step, the runner image's `dep-cache.sh`
-pre-check checks the cache directories. When one is a symlink, not a
-directory, or not owned by the runner user, that job uses a job-local cache
-under `$RUNNER_TEMP` and the job log shows a warning annotation. The volume is
-replaced at the repository's next rotation, or at once for every repository
-when you raise `generation`.
+**Damaged caches.** After the gate, `dep-cache.sh` checks the cache
+directories. When one is a symlink, not a directory, or not owned by the runner
+user, that job uses a job-local cache under `$RUNNER_TEMP` and the job log
+shows a warning annotation. The volume is replaced at the repository's next
+rotation, or at once for every repository when you raise `generation`.
 
 **Workflow requirements.** The provider cannot change a workflow, and a
 `setup-*` action cannot tell that its cache directory is already persistent.
@@ -978,9 +1020,13 @@ Every workflow that runs on a `dep_cache` pool needs:
 [How it works](how-it-works.md#dependency-cache-experimental) has the check
 that finds a workflow that missed one.
 
-**Downgrades.** Older binaries reject unknown `extra_specs` keys. Before
-downgrading below the release that adds this feature, remove `dep_cache` from
-every pool, then downgrade. The `deps` volumes stay until removed by hand:
+**Downgrades.** Older binaries reject unknown `extra_specs` keys, and do not
+tell the tiers apart: an older release could mount an untrusted-tier toolcache
+or pnpm store on a trusted pool when no trusted one exists. Before downgrading
+below the release that adds this feature, remove `dep_cache` and `cache_tier`
+from every pool, then remove the untrusted-tier volumes
+(`docker volume ls --filter label=garm.docker/cache-tier=untrusted`), then
+downgrade. The `deps` volumes stay until removed by hand:
 `docker volume prune -a --filter label=garm.docker/cache-kind=deps`.
 
 ### `[logging]` (persistent log file)

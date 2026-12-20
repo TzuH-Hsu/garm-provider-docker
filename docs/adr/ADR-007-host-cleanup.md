@@ -929,3 +929,16 @@ pnpm store being valid); that a process re-executed with `Setsid` and released s
 caller on every supported way of running GARM (systemd unit, container), which the status watcher's tests cover
 for its own case; and the current default of the Buildkite stack's free-space parameter in its CloudFormation
 template (the script default is cited).
+
+## Amendments
+
+- **Dependency cache volumes (ADR-008 phase 1, experimental).** `deps` volumes are reclaimable cache volumes,
+  emptied by a wipe helper like the others, and their tombstones release as soon as the helper is gone. A
+  protection record of an entry with `[dep_cache]` enabled carries one `(generation, tier, rotate_days)` tuple per
+  tier in its payload's `dep_cache` field; a record without them is byte-identical to one from a release without
+  the feature, and the tuples' order does not change the fingerprint. A `deps` volume is protected only when its
+  generation, tier and rotation are one live record's tuple, never assembled across records or tiers, its OS key
+  is in the set, and its epoch is the current or the next one at the round's daemon time. A volume whose identity
+  labels are missing or cannot be parsed is protected. Each round logs one WARN when superseded `deps` volumes are
+  not being emptied, keyed per repository, OS release, tier, generation, rotation and pool. Older releases ignore
+  the unknown payload field and never treat a `deps` volume as superseded.

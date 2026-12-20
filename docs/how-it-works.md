@@ -103,21 +103,48 @@ gets a per-repository `deps` volume at `/opt/dep-cache` (by default), and the
 provider sets `GOMODCACHE` and `GOCACHE` under it before the runner starts.
 Only Go is implemented in this release.
 
-- **Keying.** Repository, runner image OS release, `generation`, `rotate_days`
-  and a rotation epoch taken from the Docker daemon's clock, offset per
-  repository. Each period starts an empty volume; the host GC round (`act`)
-  empties the superseded ones.
+- **Keying.** Repository, runner image OS release, trust tier, `generation`,
+  the tier's rotation (`rotate_days`, default 30, or `untrusted_rotate_days`,
+  default 7) and a rotation epoch taken from the Docker daemon's clock, offset
+  per repository; with `scope = "pool"`, the pool as well. Each period starts
+  an empty volume; the host GC round (`act`) empties the superseded ones.
+- **Trust tiers.** `extra_specs.cache_tier = "untrusted"` gives a pool its own
+  toolcache, pnpm store and dependency cache. A trusted-tier pool (the
+  default) never mounts them.
+- **Trust gate.** On a trusted-tier pool, the job-started hook stops an
+  untrusted job before its first step: an event outside `trusted_events`
+  (`pull_request_target` and `issue_comment` always), a fork's pull request, a
+  job whose actor or triggering actor is a dependency bot, or a payload it
+  cannot read. The job fails at "Set up runner" with the annotation
+  `Dependency cache trust gate`. Any branch of the repository passes.
 - **Runner side.** The image's entrypoint hands the mounted directory to the
-  runner user. Before the first step, the fixed `dep-cache.sh` pre-check of the
-  job-started hook creates `go/mod` and `go/build`; if one is damaged (a
-  symlink, not a directory, or owned by someone else), it points that job's
-  `GOMODCACHE`/`GOCACHE` at `$RUNNER_TEMP` through `$GITHUB_ENV` and the job
-  shows a warning annotation. It is the only hook code that may write
-  `$GITHUB_ENV`; `job-started.d` drop-ins run without `GITHUB_ENV` and
-  `GITHUB_PATH` in their environment.
-- **Trust.** Every job of the repository shares one cache. Do not opt in a pool
-  that runs fork pull requests, `pull_request_target`, `issue_comment` or any
-  other trigger a non-collaborator controls.
+  runner user. After the gate, the fixed `dep-cache.sh` pre-check creates
+  `go/mod` and `go/build`; if one is damaged (a symlink, not a directory, or
+  owned by someone else), it points that job's `GOMODCACHE`/`GOCACHE` at
+  `$RUNNER_TEMP` through `$GITHUB_ENV` and the job shows a warning annotation.
+  It is the only hook code that may write `$GITHUB_ENV`; `job-started.d`
+  drop-ins run without `GITHUB_ENV` and `GITHUB_PATH` in their environment.
+
+**Routing untrusted triggers.** GARM picks a pool by the job's `runs-on`
+labels, so a workflow that accepts fork or dependency-bot pull requests picks
+the tier itself. With two pools of the repository, labelled `deps-trusted`
+(trusted tier) and `deps-untrusted` (`cache_tier = "untrusted"`, or no
+`dep_cache`), and the default lists:
+
+```yaml
+runs-on: >-
+  ${{
+    contains(fromJSON('["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]'), github.event_name)
+    && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    && !contains(fromJSON('["dependabot[bot]", "renovate[bot]"]'), github.actor)
+    && !contains(fromJSON('["dependabot[bot]", "renovate[bot]"]'), github.triggering_actor)
+    && 'deps-trusted' || 'deps-untrusted'
+  }}
+```
+
+The expression mirrors the gate; keep its lists in step with `[dep_cache]`. A
+workflow without it keeps working for trusted triggers, and its untrusted ones
+fail at the gate, visibly, instead of sharing the trusted cache.
 
 **Workflow inputs.** A `setup-*` action cannot tell that its cache directory is
 already persistent, and the provider cannot change a workflow. Every workflow

@@ -146,11 +146,17 @@ field that could cross that line needs its own explicit bound there.
 
 ## Amendments
 
-- **`[dep_cache]` and `extra_specs.dep_cache` (ADR-008 phase 1, experimental, off by default).** A new operator
-  table, `[dep_cache]` (`enabled`, `allowed_tools`, `path`, `generation`, `rotate_days`), is the ceiling for a new
-  `extra_specs` key, `dep_cache`, an array of unique tool names. The schema accepts `go`, `pip`, `uv` and `npm`;
-  the loader accepts only `go` in `allowed_tools` in this release, so `ValidatePoolInfo` rejects the others. The
-  table is validated only when enabled; it then needs `[cache].enabled`, and a non-zero `rotate_days` needs
-  `[host_gc] mode = "act"`. None of its keys can be set from `extra_specs`. `CreateInstance` goes on without the
-  cache instead of failing when the ceiling no longer allows a pool's request, so turning the ceiling off is a safe
-  rollback. Remove `dep_cache` from pools before downgrading to a release without it.
+- **`[dep_cache]`, `extra_specs.dep_cache` and `extra_specs.cache_tier` (ADR-008 phase 1, experimental, off by
+  default).** A new operator table, `[dep_cache]` (`enabled`, `allowed_tools`, `path`, `generation`,
+  `rotate_days`, `untrusted_rotate_days`, `scope`, `allow_org_shared`, `untrusted`, `trusted_events`,
+  `untrusted_actors`), is the ceiling for a new `extra_specs` key, `dep_cache`, an array of unique tool names. The
+  schema accepts `go`, `pip`, `uv` and `npm`; the loader accepts only `go` in `allowed_tools` in this release, so
+  `ValidatePoolInfo` rejects the others. The table is validated only when enabled; it then needs
+  `[cache].enabled`, a non-zero `rotate_days` needs `[host_gc] mode = "act"`, `untrusted_rotate_days` is 7 to 365,
+  `allow_org_shared` needs `[cache].allow_org_shared`, and `trusted_events` may not list `pull_request_target` or
+  `issue_comment`. A second new key, `cache_tier` (`trusted` or `untrusted`), selects the pool's cache tier;
+  `ValidatePoolInfo` rejects `dep_cache` on the untrusted tier with `pip` or `uv`, or without
+  `[host_gc] mode = "act"`. None of the table's keys can be set from `extra_specs`. `CreateInstance` goes on
+  without the cache instead of failing when the ceiling no longer allows a pool's request, so turning the ceiling
+  off is a safe rollback. Remove `dep_cache` and `cache_tier` from pools before downgrading to a release without
+  them.

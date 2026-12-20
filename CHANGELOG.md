@@ -29,6 +29,50 @@ Earlier versions are described on the
   summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
   `tombstones_released`.
 
+- An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
+  1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
+  rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
+  pool's `extra_specs`, the runner gets a `deps` cache volume at
+  `/opt/dep-cache` and `GOMODCACHE`/`GOCACHE` under it. Volumes are keyed on
+  the repository, the runner image's OS release, the pool's trust tier,
+  `generation`, the tier's rotation (`rotate_days`, default 30; or
+  `untrusted_rotate_days`, default 7 and never off) and a rotation epoch from
+  the Docker daemon's clock, plus the pool with `scope = "pool"`. Organization
+  pools need `allow_org_shared` in both `[cache]` and `[dep_cache]`. Host GC
+  rounds in `act` mode empty superseded volumes and warn when they pile up. A
+  create that cannot use the cache goes on without it and logs the reason.
+  Workflows on such a pool need `cache: false` on `actions/setup-go`; see
+  [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
+  `pip`, `uv` and `npm` are specified but rejected in this release.
+- A trust gate for the dependency cache. On a trusted-tier `dep_cache` pool,
+  with the default `[dep_cache] untrusted = "fail"`, the runner images'
+  job-started hook fails a job at "Set up runner", before any step, when its
+  event is not in `trusted_events` (`pull_request_target` and `issue_comment`
+  are never trusted), its actor or triggering actor is in `untrusted_actors`
+  (Dependabot and Renovate by default), it is a fork's pull request, or its
+  event payload cannot be read; the gate failing itself fails the job too. It
+  runs whatever `job_hooks` says. Route untrusted triggers to a pool with
+  `cache_tier = "untrusted"` or without `dep_cache`.
+- `extra_specs.cache_tier` (`trusted`, the default, or `untrusted`). An
+  untrusted-tier pool gets its own toolcache, pnpm store and dependency cache,
+  named with `-u` and labelled `garm.docker/cache-tier=untrusted`, which no
+  trusted-tier pool mounts. Trusted-tier volumes keep their names and labels.
+- The runner images carry the `garm.docker/dep-cache` label and a
+  `dep-cache.sh` hook that holds the trust gate and moves a damaged tool
+  directory to a job-local one.
+- **Downgrading:** older binaries reject `dep_cache` and `cache_tier`, and
+  cannot tell the tiers apart, so they could mount an untrusted-tier toolcache
+  or pnpm store on a trusted pool. Remove both keys from every pool's
+  `extra_specs` and remove the volumes labelled
+  `garm.docker/cache-tier=untrusted` before downgrading.
+
+### Changed
+
+- The runner images' job-started dispatcher runs `job-started.d` drop-ins
+  without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
+  cannot change later steps' environment. Only the fixed dependency cache
+  pre-check receives `GITHUB_ENV`.
+
 ## [0.2.17] - 2026-12-20
 
 ### Fixed
@@ -87,29 +131,6 @@ Earlier versions are described on the
   `garm-hostgc-*`, `garm-gcresult-*`, `garm-gcprobe-*` and `garm-gcprot-*`
   containers, and `garm-gcrecord-*` and `garm-gc-probe-*` volumes. Remove them
   by name once you no longer need the round history.
-
-- An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
-  1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
-  rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
-  pool's `extra_specs`, the runner gets a `deps` cache volume at
-  `/opt/dep-cache` and `GOMODCACHE`/`GOCACHE` under it. Volumes are keyed on
-  the repository, the runner image's OS release, `generation`, `rotate_days`
-  and a rotation epoch from the Docker daemon's clock; host GC rounds in `act`
-  mode empty superseded ones and warn when they pile up. A create that cannot
-  use the cache goes on without it and logs the reason. The runner images
-  carry the `garm.docker/dep-cache` label and a `dep-cache.sh` pre-check that
-  moves a damaged tool directory to a job-local one. Workflows on such a pool
-  need `cache: false` on `actions/setup-go`. Enable it only on pools whose jobs
-  are all trusted; see [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
-  `pip`, `uv` and `npm` are specified but rejected in this release.
-  **Downgrading:** remove `dep_cache` from every pool's `extra_specs` first.
-
-### Changed
-
-- The runner images' job-started dispatcher runs `job-started.d` drop-ins
-  without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
-  cannot change later steps' environment. Only the fixed dependency cache
-  pre-check receives `GITHUB_ENV`.
 
 ## [0.2.14] - 2026-12-07
 

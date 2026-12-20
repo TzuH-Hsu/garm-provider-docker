@@ -246,16 +246,24 @@ insecure_registries = ["registry.lan.example:5001"]
   # Experimental: per-repository language dependency cache (ADR-008). The
   # operator ceiling: a pool also needs {"dep_cache": ["go"]} in its
   # extra_specs. Needs [cache].enabled = true, and with rotation on (rotate_days
-  # not 0) [host_gc].mode = "act". A dep_cache pool must not run fork pull
-  # requests, pull_request_target, issue_comment or any other trigger a
-  # non-collaborator controls. Only "go" is available in this release. The
-  # other keys are validated only when enabled = true. Values shown are the
+  # not 0) [host_gc].mode = "act". On a trusted-tier pool the runner image's
+  # trust gate fails fork pull requests, pull_request_target, issue_comment,
+  # dependency bots and every event not in trusted_events before their first
+  # step; route those jobs to a pool with extra_specs.cache_tier = "untrusted"
+  # or without dep_cache. Only "go" is available in this release. The other
+  # keys are validated only when enabled = true. Values shown are the
   # defaults. See docs/config-reference.md before enabling.
   enabled = false
   allowed_tools = ["go"]
   path = "/opt/dep-cache"
   generation = "1"                # up to 32 characters; raise to replace every volume
-  rotate_days = 30                # 7-365; 0 turns rotation off
+  rotate_days = 30                # trusted tier: 7-365; 0 turns rotation off
+  untrusted_rotate_days = 7       # untrusted tier: 7-365, never off
+  scope = "repository"            # or "pool"
+  allow_org_shared = false        # needs [cache].allow_org_shared = true as well
+  untrusted = "fail"              # "allow" turns the trust gate off
+  trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]
+  untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 
 # Named [flavors.<name>] entries: per-pool overrides for
 # runner_memory/dind_memory/runner_image, selected via extra_specs.flavor.
