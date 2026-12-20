@@ -12,22 +12,6 @@ Earlier versions are described on the
 
 ### Added
 
-- Host space management, first phase: log only
-  ([ADR-007](docs/adr/ADR-007-host-cleanup.md)). With `[host_gc]` at its
-  default `mode = "log"`, `ListInstances` and `CreateInstance` no longer run
-  the housekeeping themselves: within a 5 second bound they publish their
-  provider entry's protection record and start a detached round, at most once
-  per controller every 5 minutes. The round runs the moved housekeeping
-  (leaked-helper reaper, stale-cache and cruft reports, diagnostic-log prune,
-  idle-slot GC), probes the disk (`soft`, `hard` or `unknown` pressure, and the
-  build cache's size), decides which cache volumes are superseded and which
-  images are retired, and writes the records that hold those times. It deletes
-  no cache volume and no image. Its summary and 7-day notices are stored on a
-  result container and in one `host GC round` log line. `mode = "off"` keeps
-  the earlier inline housekeeping. Rounds need an init where the provider runs
-  (`docker run --init`); without one, calls keep the housekeeping inline and the
-  result carries a `no_reaper` notice. Set a `[logging]` file to keep the
-  round's lines.
 - Host space management, second phase: `[host_gc] mode = "act"` (opt-in; the
   default stays `log`). An act round empties eligible superseded cache volumes
   with a short no-network wipe helper, claimed first by a `garm-reclaim-*`
@@ -44,12 +28,65 @@ Earlier versions are described on the
   while the disk stays under hard pressure after a round tried to reclaim. New
   summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
   `tombstones_released`.
+
+## [0.2.17] - 2026-12-20
+
+### Fixed
+
+- The `teardown: DinD sidecar IO` line no longer reports the measurement as
+  unavailable when the sidecar's `io.stat` lists a device with no counters,
+  such as `251:0` alone; that device counts as zero bytes written.
+- When `io.stat` cannot be read and the sidecar shares the network namespace of
+  a runner that has stopped or been removed, the line no longer asks Docker's
+  stats endpoint, which can only fail there, and no longer passes on the
+  daemon's misleading `invalid id: id is empty`. `stats_error` now says the
+  sample was skipped and why.
+
+## [0.2.16] - 2026-12-10
+
+### Security
+
+- Release binaries and the provider image are now built with Go 1.27.5, which
+  includes security fixes to the `encoding/json`, `encoding/json/v2`, `mime`,
+  `mime/multipart` and `net/http` packages. `govulncheck` reports none of them
+  as called from this code.
+
+## [0.2.15] - 2026-12-09
+
+### Added
+
+- Host space management, first phase: log only
+  ([ADR-007](docs/adr/ADR-007-host-cleanup.md)). With `[host_gc]` at its
+  default `mode = "log"`, `ListInstances` and `CreateInstance` no longer run
+  the housekeeping themselves: within a 5 second bound they publish their
+  provider entry's protection record and start a detached round, at most once
+  per controller every 5 minutes. The round runs the moved housekeeping
+  (leaked-helper reaper, stale-cache and cruft reports, diagnostic-log prune,
+  idle-slot GC), probes the disk (`soft`, `hard` or `unknown` pressure, and the
+  build cache's size), decides which cache volumes are superseded and which
+  images are retired, and writes the records that hold those times. It deletes
+  no cache volume and no image. Its summary and 7-day notices are stored on a
+  result container and in one `host GC round` log line. `mode = "off"` keeps
+  the earlier inline housekeeping. Rounds need an init where the provider runs
+  (`docker run --init`); without one, calls keep the housekeeping inline and the
+  result carries a `no_reaper` notice. Set a `[logging]` file to keep the
+  round's lines.
 - `garm-provider-docker host-gc status` prints the newest round result of each
   controller, and `garm-provider-docker host-gc run --config <file>
   --controller <id>` runs one round in the foreground, for hosts that want
-  rounds from a timer (see [hosts](docs/hosts.md#running-rounds-from-a-timer-optional)).
-- The DinD burst guard taken by a round carries its deadline, so a guard left by
-  a killed round is removed once the deadline passes instead of after 45 minutes.
+  rounds from a timer (see
+  [hosts](docs/hosts.md#running-rounds-from-a-timer-optional)).
+- The DinD burst guard taken by a round carries its deadline, so a guard left
+  by a killed round is removed once the deadline passes instead of after 45
+  minutes.
+- **Upgrading:** rounds start on the first call after the upgrade, because
+  `mode = "log"` is the default. Set `mode = "off"` to keep the earlier inline
+  housekeeping.
+- **Downgrading:** an older release ignores `[host_gc]` and runs the
+  housekeeping inline again. The rounds' bookkeeping stays behind: never-started
+  `garm-hostgc-*`, `garm-gcresult-*`, `garm-gcprobe-*` and `garm-gcprot-*`
+  containers, and `garm-gcrecord-*` and `garm-gc-probe-*` volumes. Remove them
+  by name once you no longer need the round history.
 
 ## [0.2.14] - 2026-12-07
 
@@ -288,7 +325,10 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...HEAD
+[0.2.17]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...v0.2.17
+[0.2.16]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...v0.2.16
+[0.2.15]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.11...v0.2.12
