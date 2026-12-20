@@ -262,6 +262,9 @@ insecure_registries = ["registry.lan.example:5001"]
   scope = "repository"            # or "pool"
   allow_org_shared = false        # needs [cache].allow_org_shared = true as well
   untrusted = "fail"              # "allow" turns the trust gate off
+  # Only push, schedule, workflow_dispatch, merge_group, release,
+  # repository_dispatch, pull_request, pull_request_review and
+  # pull_request_review_comment may be listed; any other event is refused.
   trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]
   untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 

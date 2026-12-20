@@ -153,8 +153,9 @@ field that could cross that line needs its own explicit bound there.
   schema accepts `go`, `pip`, `uv` and `npm`; the loader accepts only `go` in `allowed_tools` in this release, so
   `ValidatePoolInfo` rejects the others. The table is validated only when enabled; it then needs
   `[cache].enabled`, a non-zero `rotate_days` needs `[host_gc] mode = "act"`, `untrusted_rotate_days` is 7 to 365,
-  `allow_org_shared` needs `[cache].allow_org_shared`, and `trusted_events` may not list `pull_request_target` or
-  `issue_comment`. A second new key, `cache_tier` (`trusted` or `untrusted`), selects the pool's cache tier;
+  `allow_org_shared` needs `[cache].allow_org_shared`, and `trusted_events` may list only `push`, `schedule`,
+  `workflow_dispatch`, `merge_group`, `release`, `repository_dispatch`, `pull_request`, `pull_request_review` and
+  `pull_request_review_comment`, in the loader and the schema alike. A second new key, `cache_tier` (`trusted` or `untrusted`), selects the pool's cache tier;
   `ValidatePoolInfo` rejects `dep_cache` on the untrusted tier with `pip` or `uv`, or without
   `[host_gc] mode = "act"`. None of the table's keys can be set from `extra_specs`. `CreateInstance` goes on
   without the cache instead of failing when the ceiling no longer allows a pool's request, so turning the ceiling

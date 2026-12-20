@@ -902,7 +902,7 @@ untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 | `scope` | string | `"repository"` | `"repository"`: one volume per repository, OS release and tier. `"pool"` also keys it by pool, at the cost of a cold cache per pool. |
 | `allow_org_shared` | bool | `false` | Gives organization and enterprise pools a dependency cache. Needs `[cache].allow_org_shared = true` as well, so sharing the toolcache across an organization does not also share every member's module and build caches. |
 | `untrusted` | string | `"fail"` | The trust gate on trusted-tier pools (below). `"allow"` turns it off: untrusted jobs then run on the trusted tier and can write what later trusted jobs use, the risk ADR-003 accepts for the toolcache. |
-| `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]` | Events whose jobs pass the gate, on any branch. Same format as `[dind_cache]`'s list, at most 32 entries. `pull_request_target` and `issue_comment` are refused. `workflow_run` may be listed; the gate then checks the run's head repository. |
+| `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]` | Events whose jobs pass the gate, on any branch. At most 32 entries, each one of `push`, `schedule`, `workflow_dispatch`, `merge_group`, `release`, `repository_dispatch` (triggers that need write access to the repository) or `pull_request`, `pull_request_review`, `pull_request_review_comment` (whose payload carries the pull request the gate checks). Every other event is refused, among them `pull_request_target`, `issue_comment`, `issues`, `discussion`, `discussion_comment`, `watch`, `fork`, `check_run`, `check_suite`, `status`, `deployment_status` and `workflow_run`, which a non-collaborator or a fork's pull request can trigger. The runner image applies the same list. |
 | `untrusted_actors` | array of strings | `["dependabot[bot]", "renovate[bot]"]` | Actors whose jobs never pass the gate, checked against both `GITHUB_ACTOR` and `GITHUB_TRIGGERING_ACTOR`. Same format as `[dind_cache]`'s list. Remove a bot to trust it. |
 
 The table is validated only when `enabled = true`, and none of its keys can be
@@ -925,9 +925,11 @@ the pool says it is: route only untrusted triggers to an untrusted-tier pool.
 first step whether the job may use the shared cache, whatever `job_hooks`
 says. A job passes when its event is in `trusted_events`, neither its actor nor
 its triggering actor is in `untrusted_actors`, and its event payload is
-readable and, when it carries a pull request, the pull request's head
-repository is the repository itself. Anything else fails "Set up runner" with
-one annotation, and no step runs, `actions/checkout` included:
+readable; a `pull_request`, `pull_request_review` or
+`pull_request_review_comment` payload must carry the pull request, and
+whenever a payload carries one, its head repository must be the repository
+itself. Anything else fails "Set up runner" with one annotation, and no step
+runs, `actions/checkout` included:
 
 ```text
 ::error title=Dependency cache trust gate::This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted (<reason>), so it is stopped before its first step. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.
@@ -936,6 +938,14 @@ one annotation, and no step runs, `actions/checkout` included:
 `<reason>` is `event`, `actor`, `fork` or `payload`, or `check_failed` when the
 gate itself failed (a timeout, a crash, a missing `dep-cache.sh` in an image
 that still carries the capability label). Untrusted-tier pools are not gated.
+
+The gate takes its settings (the mount point, the tier, `untrusted` and the two
+lists) from `/etc/garm/dep-cache.conf`, which the runner image's entrypoint
+writes as root before the runner starts, root-owned and read-only, and never
+from the environment, so no workflow can switch it off. A missing, unreadable
+or malformed file fails every job on the runner, with or without a dependency
+cache, with an annotation that names the file; use the stock entrypoint, as
+root.
 A workflow that accepts fork or dependency-bot pull requests picks the pool
 with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache-experimental).
 

@@ -113,12 +113,18 @@ Only Go is implemented in this release.
   default) never mounts them.
 - **Trust gate.** On a trusted-tier pool, the job-started hook stops an
   untrusted job before its first step: an event outside `trusted_events`
-  (`pull_request_target` and `issue_comment` always), a fork's pull request, a
-  job whose actor or triggering actor is a dependency bot, or a payload it
-  cannot read. The job fails at "Set up runner" with the annotation
-  `Dependency cache trust gate`. Any branch of the repository passes.
+  (which may list only triggers that need write access and the pull request
+  events, so `pull_request_target`, `issue_comment`, `workflow_run` and the
+  like always), a fork's pull request, a pull request event whose payload
+  carries no pull request, a job whose actor or triggering actor is a
+  dependency bot, or a payload it cannot read. The job fails at "Set up
+  runner" with the annotation `Dependency cache trust gate`. Any branch of the
+  repository passes.
 - **Runner side.** The image's entrypoint hands the mounted directory to the
-  runner user. After the gate, the fixed `dep-cache.sh` pre-check creates
+  runner user and, as root before the runner starts, writes the gate's
+  settings to the root-owned, read-only `/etc/garm/dep-cache.conf`; the gate
+  reads only that file, never the environment, and fails every job when it is
+  missing or malformed. After the gate, the fixed `dep-cache.sh` pre-check creates
   `go/mod` and `go/build`; if one is damaged (a symlink, not a directory, or
   owned by someone else), it points that job's `GOMODCACHE`/`GOCACHE` at
   `$RUNNER_TEMP` through `$GITHUB_ENV` and the job shows a warning annotation.

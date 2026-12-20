@@ -47,12 +47,21 @@ Earlier versions are described on the
 - A trust gate for the dependency cache. On a trusted-tier `dep_cache` pool,
   with the default `[dep_cache] untrusted = "fail"`, the runner images'
   job-started hook fails a job at "Set up runner", before any step, when its
-  event is not in `trusted_events` (`pull_request_target` and `issue_comment`
-  are never trusted), its actor or triggering actor is in `untrusted_actors`
-  (Dependabot and Renovate by default), it is a fork's pull request, or its
+  event is not in `trusted_events`, its actor or triggering actor is in
+  `untrusted_actors` (Dependabot and Renovate by default), it is a fork's pull
+  request, a pull request event's payload carries no pull request, or its
   event payload cannot be read; the gate failing itself fails the job too. It
-  runs whatever `job_hooks` says. Route untrusted triggers to a pool with
-  `cache_tier = "untrusted"` or without `dep_cache`.
+  runs whatever `job_hooks` says. `trusted_events` may list only `push`,
+  `schedule`, `workflow_dispatch`, `merge_group`, `release`,
+  `repository_dispatch`, `pull_request`, `pull_request_review` and
+  `pull_request_review_comment`; the loader, the schema and the runner image
+  refuse every other event, `pull_request_target`, `issue_comment` and
+  `workflow_run` included. The gate reads its settings only from
+  `/etc/garm/dep-cache.conf`, which the entrypoint writes as root before the
+  runner starts, root-owned and read-only, never from the environment; the
+  hook fails every job on a runner whose file is missing or malformed, and the
+  entrypoint refuses to start when it cannot write the file. Route untrusted
+  triggers to a pool with `cache_tier = "untrusted"` or without `dep_cache`.
 - `extra_specs.cache_tier` (`trusted`, the default, or `untrusted`). An
   untrusted-tier pool gets its own toolcache, pnpm store and dependency cache,
   named with `-u` and labelled `garm.docker/cache-tier=untrusted`, which no

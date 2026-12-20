@@ -10,7 +10,8 @@ pnpm store as well; see [Trust tiers](#trust-tiers-and-the-amendment-to-adr-003)
 and the `extra_specs` keys `dep_cache` and `cache_tier`) and [ADR-007](ADR-007-host-cleanup.md) (the new kind
 joins the superseded-volume wipe, and protection records carry the new salt, tier and rotation). It reuses
 ADR-006's `trusted_events` and `untrusted_actors` semantics without changing ADR-006. ADR-004's teardown
-predicate is unchanged.
+predicate is unchanged. The [Amendments](#amendments) section records what changed between the proposal and the
+implementation; where it and the sections above disagree, the Amendments section wins.
 
 The decision is per tool. Go gets a provider-managed cache volume, keyed by repository, OS release and trust tier,
 behind a fail-closed trust gate. pip defaults to a pull-through proxy, which needs no provider code. uv and npm
@@ -1230,3 +1231,36 @@ state its public page does not show; when a runner container hook that an image 
 job-started hook, which is taken from ADR-006 and not checked here; and whether
 GitHub ever sends a `pull_request` payload without `head.repo` other than for a deleted fork, which the gate treats
 as untrusted either way.
+
+## Amendments
+
+- **The gate's settings come from a root-owned file, not the environment (phase 1).** Trust gate said the provider
+  passes the tier, the mode and the two lists as provider-injected variables. The provider still sets them on the
+  container, but the gate no longer reads them: the runner entrypoint, as root and before the runner starts, writes
+  them with the mount point and the tools to `/etc/garm/dep-cache.conf`, root-owned, mode `0444`, in a root-owned
+  `0755` directory, on every runner (with empty values when there is no dependency cache), and refuses to start
+  when a value holds a line break or the file cannot be written. The dispatcher and `dep-cache.sh` read only that
+  file, with the same reader. The actions/runner job-started hook does not receive the workflow's or the job's
+  `env:` (the hook handler starts from an empty environment map and adds only the `github` and `runner` context
+  variables, over the runner process's own environment), so no job could override the variables today; the file
+  makes the gate independent of that runner behaviour. A missing or unreadable file, one not owned by root or
+  writable by anyone else, one in a directory anyone else can write, one over 8 KiB, and one with a wrong header,
+  a missing, extra or reordered line or a value outside its charset all fail the job before its first step, with
+  or without a dependency cache, with an annotation naming the file (reason `config`). Environment and file cannot
+  disagree in effect, because the environment is never read: the file wins. Failing closed on a disagreement was
+  rejected because it would let anything that can set a variable in the hook's environment fail jobs, while
+  ignoring the environment removes that input altogether.
+- **`trusted_events` is an allowlist (phase 1).** Trust gate and Configuration refused only `pull_request_target`
+  and `issue_comment`, so an operator could list an event a non-collaborator can trigger (`issues`, `discussion`,
+  `discussion_comment`, `watch`, `fork`, `check_run`, `check_suite`, `status`, `deployment_status`, ...). The loader
+  and the JSON schema now accept only `push`, `schedule`, `workflow_dispatch`, `merge_group`, `release` and
+  `repository_dispatch`, whose triggers need write access to the repository, and `pull_request`,
+  `pull_request_review` and `pull_request_review_comment`, whose payload carries the pull request the fork test
+  checks. `workflow_run` is no longer accepted: a fork pull request's workflow can trigger it and it runs with the
+  base repository's rights, so the `workflow_run.head_repository` test is gone. The runner image's gate also
+  refuses any event outside the same list, whatever the file says.
+- **A pull request event without a pull request fails closed (phase 1).** For `pull_request`,
+  `pull_request_review` and `pull_request_review_comment` the payload must carry a `pull_request` object;
+  otherwise the reason is `payload`. Before, such a payload (`{}`, or one GitHub sends without the pull request)
+  passed the fork test, which only ran when a pull request was present. A pull request whose head repository is
+  missing or differs is still `fork`.
