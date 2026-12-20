@@ -20,11 +20,34 @@ var (
 	depCacheToolsAvailable = []string{DepToolGo}
 )
 
+// [dep_cache].scope values (ADR-008, Cache kind and keys).
+const (
+	// DepCacheScopeRepository keys a volume by repository, OS release and tier. The
+	// default.
+	DepCacheScopeRepository = "repository"
+	// DepCacheScopePool also keys it by pool.
+	DepCacheScopePool = "pool"
+)
+
+// [dep_cache].untrusted values (ADR-008, Trust gate).
+const (
+	// DepCacheUntrustedFail stops an untrusted job on a trusted-tier pool before its
+	// first step. The default.
+	DepCacheUntrustedFail = "fail"
+	// DepCacheUntrustedAllow turns the gate off for the provider entry.
+	DepCacheUntrustedAllow = "allow"
+)
+
+// Gate modes on the create log line: the trusted tier's untrusted value, or none on
+// the untrusted tier, which is never gated.
+const depCacheGateNone = "none"
+
 // [dep_cache] defaults and bounds (ADR-008, Configuration).
 const (
-	defaultDepCachePath       = "/opt/dep-cache"
-	defaultDepCacheGeneration = "1"
-	defaultDepCacheRotateDays = 30
+	defaultDepCachePath                = "/opt/dep-cache"
+	defaultDepCacheGeneration          = "1"
+	defaultDepCacheRotateDays          = 30
+	defaultDepCacheUntrustedRotateDays = 7
 
 	minDepCacheRotateDays = 7
 	maxDepCacheRotateDays = 365
@@ -59,28 +82,93 @@ type DepCache struct {
 	// a new, empty volume and supersedes the old ones.
 	Generation string `toml:"generation"`
 
-	// RotateDays is the rotation period: 7 to 365, or 0 for no rotation.
+	// RotateDays is the trusted tier's rotation period: 7 to 365, or 0 for no
+	// rotation.
 	RotateDays int `toml:"rotate_days"`
+
+	// UntrustedRotateDays is the untrusted tier's rotation period: 7 to 365, never
+	// off, because it is the only bound on what an untrusted job leaves for the next.
+	UntrustedRotateDays int `toml:"untrusted_rotate_days"`
+
+	// Scope is "repository" (default) or "pool", which also keys a volume by pool.
+	Scope string `toml:"scope"`
+
+	// AllowOrgShared gives organization and enterprise pools a dependency cache. It
+	// needs [cache].allow_org_shared as well, so sharing the toolcache across an
+	// organization does not also share every member's dependency and build caches.
+	AllowOrgShared bool `toml:"allow_org_shared"`
+
+	// Untrusted is "fail" (default): on a trusted-tier pool the job-started trust gate
+	// stops an untrusted job before its first step. "allow" turns the gate off.
+	Untrusted string `toml:"untrusted"`
+
+	// TrustedEvents and UntrustedActors are the gate's rule, with the semantics of
+	// [dind_cache]'s lists of the same names but without the default-branch condition.
+	TrustedEvents   []string `toml:"trusted_events"`
+	UntrustedActors []string `toml:"untrusted_actors"`
 }
+
+// DefaultDepCache returns the [dep_cache] defaults Load applies, for callers that build
+// a Config by hand.
+func DefaultDepCache() DepCache { return defaultDepCache() }
 
 // defaultDepCache is applied before decoding, so any key an operator sets wins.
 func defaultDepCache() DepCache {
 	return DepCache{
-		Enabled:      false,
-		AllowedTools: []string{DepToolGo},
-		Path:         defaultDepCachePath,
-		Generation:   defaultDepCacheGeneration,
-		RotateDays:   defaultDepCacheRotateDays,
+		Enabled:             false,
+		AllowedTools:        []string{DepToolGo},
+		Path:                defaultDepCachePath,
+		Generation:          defaultDepCacheGeneration,
+		RotateDays:          defaultDepCacheRotateDays,
+		UntrustedRotateDays: defaultDepCacheUntrustedRotateDays,
+		Scope:               DepCacheScopeRepository,
+		AllowOrgShared:      false,
+		Untrusted:           DepCacheUntrustedFail,
+		TrustedEvents:       defaultDepCacheTrustedEvents(),
+		UntrustedActors:     defaultDindCacheUntrustedActors(),
 	}
 }
+
+// defaultDepCacheTrustedEvents are [dind_cache]'s trusted events plus pull_request:
+// this cache is shared by every ref of the repository, so a same-repository pull
+// request is as trusted as a push; the gate fails a fork's.
+func defaultDepCacheTrustedEvents() []string {
+	return append(defaultDindCacheTrustedEvents(), "pull_request")
+}
+
+// depCacheNeverTrustedEvents may not be listed in trusted_events: pull_request_target
+// runs with the base repository's rights for a pull request that may come from a fork,
+// and issue_comment lets anyone who can comment start a job.
+var depCacheNeverTrustedEvents = []string{"pull_request_target", "issue_comment"}
 
 // ToolAllowed reports whether a pool may enable tool.
 func (d DepCache) ToolAllowed(tool string) bool {
 	return slices.Contains(d.AllowedTools, tool)
 }
 
-// RotationOn reports whether volumes rotate every RotateDays.
+// RotationOn reports whether the trusted tier's volumes rotate every RotateDays. The
+// untrusted tier's always rotate.
 func (d DepCache) RotationOn() bool { return d.RotateDays != 0 }
+
+// RotateDaysFor returns the effective rotation of the trusted or the untrusted tier.
+func (d DepCache) RotateDaysFor(untrustedTier bool) int {
+	if untrustedTier {
+		return d.UntrustedRotateDays
+	}
+	return d.RotateDays
+}
+
+// PoolScoped reports whether volumes are keyed by pool as well.
+func (d DepCache) PoolScoped() bool { return d.Scope == DepCacheScopePool }
+
+// GateMode returns the trust gate's mode for a tier: "none" on the untrusted tier,
+// which is never gated, else the untrusted setting ("fail" or "allow").
+func (d DepCache) GateMode(untrustedTier bool) string {
+	if untrustedTier {
+		return depCacheGateNone
+	}
+	return d.Untrusted
+}
 
 // validateDepCache checks [dep_cache] against itself and the tables it depends on. A
 // disabled table is not checked, as a disabled cache never uses its values.
@@ -101,7 +189,47 @@ func (c Config) validateDepCache() error {
 	if err := d.validateTools(); err != nil {
 		return err
 	}
+	if err := d.validateScope(c.Cache); err != nil {
+		return err
+	}
+	if err := d.validateGate(); err != nil {
+		return err
+	}
 	return d.validatePath(c.Cache)
+}
+
+// validateScope checks scope and allow_org_shared, which could never take effect
+// without [cache].allow_org_shared.
+func (d DepCache) validateScope(cache Cache) error {
+	switch d.Scope {
+	case DepCacheScopeRepository, DepCacheScopePool:
+	default:
+		return fmt.Errorf("scope %q is invalid: must be %q or %q", d.Scope, DepCacheScopeRepository, DepCacheScopePool)
+	}
+	if d.AllowOrgShared && !cache.AllowOrgShared {
+		return fmt.Errorf("allow_org_shared = true needs [cache].allow_org_shared = true: organization and enterprise pools get no repository cache without it, so this could never take effect")
+	}
+	return nil
+}
+
+// validateGate checks the trust gate's mode and lists. The lists follow
+// [dind_cache]'s rules for its lists of the same names, and trusted_events may not
+// name an event a non-collaborator controls.
+func (d DepCache) validateGate() error {
+	switch d.Untrusted {
+	case DepCacheUntrustedFail, DepCacheUntrustedAllow:
+	default:
+		return fmt.Errorf("untrusted %q is invalid: must be %q or %q", d.Untrusted, DepCacheUntrustedFail, DepCacheUntrustedAllow)
+	}
+	if err := validateTrustList("trusted_events", d.TrustedEvents, dindCacheEventPattern); err != nil {
+		return err
+	}
+	for _, e := range d.TrustedEvents {
+		if slices.Contains(depCacheNeverTrustedEvents, e) {
+			return fmt.Errorf("trusted_events must not list %q: a job of that event can run code a non-collaborator controls with the repository's rights", e)
+		}
+	}
+	return validateTrustList("untrusted_actors", d.UntrustedActors, dindCacheActorPattern)
 }
 
 func (d DepCache) validateGeneration() error {
@@ -112,12 +240,18 @@ func (d DepCache) validateGeneration() error {
 	return nil
 }
 
-// validateRotation requires 0 or 7-365 days, and act mode while rotation is on:
-// without wipes every period would strand a full volume.
+// validateRotation requires 0 or 7-365 days on the trusted tier and 7-365 on the
+// untrusted tier, and act mode while the trusted tier rotates: without wipes every
+// period would strand a full volume. An untrusted-tier pool needs act mode as well,
+// which ValidatePoolInfo checks, since that tier always rotates.
 func (d DepCache) validateRotation(h HostGC) error {
 	if d.RotateDays != 0 && (d.RotateDays < minDepCacheRotateDays || d.RotateDays > maxDepCacheRotateDays) {
 		return fmt.Errorf("rotate_days = %d is out of range: must be %d to %d, or 0 to turn rotation off",
 			d.RotateDays, minDepCacheRotateDays, maxDepCacheRotateDays)
+	}
+	if d.UntrustedRotateDays < minDepCacheRotateDays || d.UntrustedRotateDays > maxDepCacheRotateDays {
+		return fmt.Errorf("untrusted_rotate_days = %d is out of range: must be %d to %d; the untrusted tier always rotates, because its period is the only bound on what an untrusted job leaves for the next ones",
+			d.UntrustedRotateDays, minDepCacheRotateDays, maxDepCacheRotateDays)
 	}
 	if d.RotationOn() && h.EffectiveMode() != HostGCModeAct {
 		return fmt.Errorf(`rotate_days = %d needs [host_gc] mode = "act" (it is %q): a rotated-out volume is emptied only by a round that acts; set rotate_days = 0 to run without rotation`,

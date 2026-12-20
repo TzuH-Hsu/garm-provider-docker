@@ -27,11 +27,17 @@ func TestLoadDepCacheDefaults(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	want := DepCache{
-		Enabled:      false,
-		AllowedTools: []string{DepToolGo},
-		Path:         "/opt/dep-cache",
-		Generation:   "1",
-		RotateDays:   30,
+		Enabled:             false,
+		AllowedTools:        []string{DepToolGo},
+		Path:                "/opt/dep-cache",
+		Generation:          "1",
+		RotateDays:          30,
+		UntrustedRotateDays: 7,
+		Scope:               DepCacheScopeRepository,
+		AllowOrgShared:      false,
+		Untrusted:           DepCacheUntrustedFail,
+		TrustedEvents:       []string{"push", "schedule", "workflow_dispatch", "merge_group", "pull_request"},
+		UntrustedActors:     []string{"dependabot[bot]", "renovate[bot]"},
 	}
 	if !reflect.DeepEqual(cfg.DepCache, want) {
 		t.Fatalf("DepCache = %+v, want the documented defaults %+v", cfg.DepCache, want)
@@ -92,7 +98,27 @@ func TestLoadDepCacheValidation(t *testing.T) {
 		{name: "path containing the home directory", body: act + on + `path = "/home"`, wantErr: "home"},
 		{name: "path under /var/run", body: act + on + `path = "/var/run/deps"`, wantErr: "path"},
 		{name: "custom path", body: act + on + `path = "/srv/dep-cache"`},
-		{name: "disabled table is not checked", body: "[dep_cache]\nrotate_days = 3\ngeneration = \"\"\n"},
+		{name: "untrusted rotate 0", body: act + on + "untrusted_rotate_days = 0\n", wantErr: "untrusted_rotate_days"},
+		{name: "untrusted rotate 6", body: act + on + "untrusted_rotate_days = 6\n", wantErr: "untrusted_rotate_days"},
+		{name: "untrusted rotate 7", body: act + on + "untrusted_rotate_days = 7\n"},
+		{name: "untrusted rotate 365", body: act + on + "untrusted_rotate_days = 365\n"},
+		{name: "untrusted rotate 366", body: act + on + "untrusted_rotate_days = 366\n", wantErr: "untrusted_rotate_days"},
+		{name: "scope pool", body: act + on + `scope = "pool"`},
+		{name: "scope repository", body: act + on + `scope = "repository"`},
+		{name: "scope organization", body: act + on + `scope = "organization"`, wantErr: "scope"},
+		{name: "allow_org_shared without the cache's", body: act + on + "allow_org_shared = true\n", wantErr: "allow_org_shared"},
+		{name: "allow_org_shared with the cache's", body: act + "[cache]\nallow_org_shared = true\n" + on + "allow_org_shared = true\n"},
+		{name: "untrusted allow", body: act + on + `untrusted = "allow"`},
+		{name: "untrusted wipe", body: act + on + `untrusted = "wipe"`, wantErr: "untrusted"},
+		{name: "trusted_events without pull_request", body: act + on + `trusted_events = ["push"]`},
+		{name: "trusted_events with workflow_run", body: act + on + `trusted_events = ["push", "workflow_run"]`},
+		{name: "trusted_events with pull_request_target", body: act + on + `trusted_events = ["push", "pull_request_target"]`, wantErr: "pull_request_target"},
+		{name: "trusted_events with issue_comment", body: act + on + `trusted_events = ["issue_comment"]`, wantErr: "issue_comment"},
+		{name: "trusted_events malformed", body: act + on + `trusted_events = ["Push"]`, wantErr: "trusted_events"},
+		{name: "trusted_events too long", body: act + on + "trusted_events = [" + strings.Repeat(`"push",`, 33) + "]\n", wantErr: "trusted_events"},
+		{name: "untrusted_actors empty", body: act + on + "untrusted_actors = []\n"},
+		{name: "untrusted_actors malformed", body: act + on + `untrusted_actors = ["two words"]`, wantErr: "untrusted_actors"},
+		{name: "disabled table is not checked", body: "[dep_cache]\nrotate_days = 3\ngeneration = \"\"\nuntrusted_rotate_days = 0\nscope = \"x\"\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -110,6 +136,35 @@ func TestLoadDepCacheValidation(t *testing.T) {
 				t.Fatalf("Load error %q does not name the table", err)
 			}
 		})
+	}
+}
+
+func TestDepCacheRotationOfTier(t *testing.T) {
+	d := DepCache{RotateDays: 30, UntrustedRotateDays: 7}
+	if got := d.RotateDaysFor(false); got != 30 {
+		t.Errorf("trusted tier rotation = %d, want 30", got)
+	}
+	if got := d.RotateDaysFor(true); got != 7 {
+		t.Errorf("untrusted tier rotation = %d, want 7", got)
+	}
+}
+
+func TestDepCacheGateMode(t *testing.T) {
+	tests := []struct {
+		untrusted string
+		tier      bool
+		want      string
+	}{
+		{DepCacheUntrustedFail, false, "fail"},
+		{DepCacheUntrustedAllow, false, "allow"},
+		{DepCacheUntrustedFail, true, "none"},
+		{DepCacheUntrustedAllow, true, "none"},
+	}
+	for _, tt := range tests {
+		d := DepCache{Untrusted: tt.untrusted}
+		if got := d.GateMode(tt.tier); got != tt.want {
+			t.Errorf("GateMode(untrusted=%q, untrusted tier %v) = %q, want %q", tt.untrusted, tt.tier, got, tt.want)
+		}
 	}
 }
 
@@ -149,6 +204,23 @@ func TestDepCacheSchemaMatchesTheLoader(t *testing.T) {
 		`{"runner_image":"x","dep_cache":{"tools":["go"]}}`:                                          false,
 		`{"runner_image":"x","dep_cache":{"enabled":"yes"}}`:                                         false,
 		`{"runner_image":"x","dep_cache":{"path":"relative"}}`:                                       false,
+		`{"runner_image":"x","dep_cache":{"untrusted_rotate_days":7}}`:                               true,
+		`{"runner_image":"x","dep_cache":{"untrusted_rotate_days":365}}`:                             true,
+		`{"runner_image":"x","dep_cache":{"untrusted_rotate_days":0}}`:                               false,
+		`{"runner_image":"x","dep_cache":{"untrusted_rotate_days":366}}`:                             false,
+		`{"runner_image":"x","dep_cache":{"scope":"pool"}}`:                                          true,
+		`{"runner_image":"x","dep_cache":{"scope":"repository"}}`:                                    true,
+		`{"runner_image":"x","dep_cache":{"scope":"org"}}`:                                           false,
+		`{"runner_image":"x","dep_cache":{"allow_org_shared":true}}`:                                 true,
+		`{"runner_image":"x","dep_cache":{"untrusted":"fail"}}`:                                      true,
+		`{"runner_image":"x","dep_cache":{"untrusted":"allow"}}`:                                     true,
+		`{"runner_image":"x","dep_cache":{"untrusted":"keep"}}`:                                      false,
+		`{"runner_image":"x","dep_cache":{"trusted_events":["push","pull_request"]}}`:                true,
+		`{"runner_image":"x","dep_cache":{"trusted_events":["pull_request_target"]}}`:                false,
+		`{"runner_image":"x","dep_cache":{"trusted_events":["issue_comment"]}}`:                      false,
+		`{"runner_image":"x","dep_cache":{"trusted_events":["Push"]}}`:                               false,
+		`{"runner_image":"x","dep_cache":{"untrusted_actors":["dependabot[bot]"]}}`:                  true,
+		`{"runner_image":"x","dep_cache":{"untrusted_actors":["two words"]}}`:                        false,
 	}
 	for doc, wantValid := range cases {
 		res, err := schema.Validate(gojsonschema.NewStringLoader(doc))
