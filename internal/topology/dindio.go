@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 )
 
@@ -108,12 +109,12 @@ func (r *dindIOReporter) report(ctx context.Context, c container.Summary) {
 	ctx, cancel := context.WithTimeout(ctx, r.budget)
 	defer cancel()
 
-	attrs, err := r.identity(ctx, c)
+	attrs, netMode, err := r.identity(ctx, c)
 	if err != nil {
 		slog.DebugContext(ctx, "teardown: DinD sidecar IO not reported", "instance", c.Labels[spec.LabelInstanceName], "reason", err.Error())
 		return
 	}
-	written, ok := r.writtenAttrs(ctx, c.ID)
+	written, ok := r.writtenAttrs(ctx, c.ID, netMode)
 	attrs = append(attrs, written...)
 	attrs = append(attrs, r.probeAttrs(ctx, c.ID)...)
 	if !ok {
@@ -123,16 +124,17 @@ func (r *dindIOReporter) report(ctx context.Context, c container.Summary) {
 	slog.InfoContext(ctx, "teardown: DinD sidecar IO", attrs...)
 }
 
-// identity builds the log attributes that name the allocation. It errors when
-// the sidecar is gone or not running: a stopped sidecar's cgroup, and the
-// counters in it, no longer exist, so there is nothing to measure.
-func (r *dindIOReporter) identity(ctx context.Context, c container.Summary) ([]any, error) {
+// identity builds the log attributes that name the allocation, and returns the
+// sidecar's network mode for the stats fallback. It errors when the sidecar is gone or
+// not running: a stopped sidecar's cgroup, and the counters in it, no longer exist, so
+// there is nothing to measure.
+func (r *dindIOReporter) identity(ctx context.Context, c container.Summary) ([]any, container.NetworkMode, error) {
 	info, err := r.m.cli.ContainerInspect(ctx, c.ID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to inspect sidecar: %w", err)
+		return nil, "", fmt.Errorf("failed to inspect sidecar: %w", err)
 	}
 	if info.State == nil || !info.State.Running || info.HostConfig == nil {
-		return nil, errors.New("sidecar is not running")
+		return nil, "", errors.New("sidecar is not running")
 	}
 	attrs := []any{"instance", c.Labels[spec.LabelInstanceName], "pool", c.Labels[spec.LabelPoolID]}
 	if r.repo != "" {
@@ -142,12 +144,12 @@ func (r *dindIOReporter) identity(ctx context.Context, c container.Summary) ([]a
 	if created, ok := parseCreatedAt(c.Labels); ok {
 		attrs = append(attrs, "since_create_s", int64(r.m.now().Sub(created).Seconds()))
 	}
-	return attrs, nil
+	return attrs, info.HostConfig.NetworkMode, nil
 }
 
 // writtenAttrs returns the log attributes for the bytes the sidecar wrote, and whether
 // they could be read.
-func (r *dindIOReporter) writtenAttrs(ctx context.Context, id string) ([]any, bool) {
+func (r *dindIOReporter) writtenAttrs(ctx context.Context, id string, netMode container.NetworkMode) ([]any, bool) {
 	// io.stat comes first because the stats endpoint cannot serve a privileged sidecar
 	// at teardown: the sidecar joins the runner's network namespace, the daemon adds
 	// network stats through that namespace's owner, and an ephemeral runner has usually
@@ -162,11 +164,39 @@ func (r *dindIOReporter) writtenAttrs(ctx context.Context, id string) ([]any, bo
 	}
 	// The fallback for when io.stat is not readable (a cgroup v1 host, a runtime that
 	// virtualises cgroupfs), where the sidecar normally owns its network namespace.
+	if reason := r.statsBlocked(ctx, netMode); reason != "" {
+		return []any{"io_stat_error", ioErr.Error(), "stats_error", reason}, false
+	}
 	written, statsErr := r.statsWrittenBytes(ctx, id)
 	if statsErr != nil {
 		return []any{"io_stat_error", ioErr.Error(), "stats_error", statsErr.Error()}, false
 	}
 	return []any{"written_bytes", written, "written_source", "stats", "io_stat_error", ioErr.Error()}, true
+}
+
+// statsBlocked returns why the stats endpoint cannot sample a sidecar that joined
+// another container's network namespace, or "" when the sample is worth trying. The
+// daemon adds network stats through the namespace's owner and fails the whole sample
+// with it: with the owner stopped the request fails with "invalid id: id is empty",
+// which reads as if no container ID had been sent, and with the owner removed the
+// sample comes back without blkio counters. When the owner cannot be inspected for
+// another reason, the stats sample still runs and reports its own error.
+func (r *dindIOReporter) statsBlocked(ctx context.Context, netMode container.NetworkMode) string {
+	if !netMode.IsContainer() {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.stepBudget)
+	defer cancel()
+	info, err := r.m.cli.ContainerInspect(ctx, netMode.ConnectedContainer())
+	switch {
+	case cerrdefs.IsNotFound(err):
+		return "skipped: the container whose network namespace the sidecar joined is gone"
+	case err != nil:
+		return ""
+	case info.State == nil || !info.State.Running:
+		return "skipped: the container whose network namespace the sidecar joined is not running"
+	}
+	return ""
 }
 
 // readIOStat reads the sidecar's cgroup io.stat in an exec of its own, bounded
