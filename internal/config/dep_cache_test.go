@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,7 +112,9 @@ func TestLoadDepCacheValidation(t *testing.T) {
 		{name: "untrusted allow", body: act + on + `untrusted = "allow"`},
 		{name: "untrusted wipe", body: act + on + `untrusted = "wipe"`, wantErr: "untrusted"},
 		{name: "trusted_events without pull_request", body: act + on + `trusted_events = ["push"]`},
-		{name: "trusted_events with workflow_run", body: act + on + `trusted_events = ["push", "workflow_run"]`},
+		{name: "trusted_events with workflow_run", body: act + on + `trusted_events = ["push", "workflow_run"]`, wantErr: "workflow_run"},
+		{name: "trusted_events with issues", body: act + on + `trusted_events = ["issues"]`, wantErr: "issues"},
+		{name: "trusted_events with every allowed event", body: act + on + `trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group", "release", "repository_dispatch", "pull_request", "pull_request_review", "pull_request_review_comment"]`},
 		{name: "trusted_events with pull_request_target", body: act + on + `trusted_events = ["push", "pull_request_target"]`, wantErr: "pull_request_target"},
 		{name: "trusted_events with issue_comment", body: act + on + `trusted_events = ["issue_comment"]`, wantErr: "issue_comment"},
 		{name: "trusted_events malformed", body: act + on + `trusted_events = ["Push"]`, wantErr: "trusted_events"},
@@ -218,6 +221,8 @@ func TestDepCacheSchemaMatchesTheLoader(t *testing.T) {
 		`{"runner_image":"x","dep_cache":{"trusted_events":["push","pull_request"]}}`:                true,
 		`{"runner_image":"x","dep_cache":{"trusted_events":["pull_request_target"]}}`:                false,
 		`{"runner_image":"x","dep_cache":{"trusted_events":["issue_comment"]}}`:                      false,
+		`{"runner_image":"x","dep_cache":{"trusted_events":["workflow_run"]}}`:                       false,
+		`{"runner_image":"x","dep_cache":{"trusted_events":["release","pull_request_review"]}}`:      true,
 		`{"runner_image":"x","dep_cache":{"trusted_events":["Push"]}}`:                               false,
 		`{"runner_image":"x","dep_cache":{"untrusted_actors":["dependabot[bot]"]}}`:                  true,
 		`{"runner_image":"x","dep_cache":{"untrusted_actors":["two words"]}}`:                        false,
@@ -229,6 +234,35 @@ func TestDepCacheSchemaMatchesTheLoader(t *testing.T) {
 		}
 		if res.Valid() != wantValid {
 			t.Errorf("schema validity of %s = %v, want %v (%v)", doc, res.Valid(), wantValid, res.Errors())
+		}
+	}
+}
+
+// The loader and the schema accept exactly the same trusted_events entries: the
+// allowlist, and none of the events a non-collaborator or a fork can trigger.
+func TestDepCacheTrustedEventsAllowlistParity(t *testing.T) {
+	schema, err := gojsonschema.NewSchema(gojsonschema.NewStringLoader(JSONSchema()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const act = "[cache]\nenabled = true\n[host_gc]\nmode = \"act\"\n[dep_cache]\nenabled = true\n"
+	events := []string{
+		"push", "schedule", "workflow_dispatch", "merge_group", "release", "repository_dispatch",
+		"pull_request", "pull_request_review", "pull_request_review_comment",
+		"pull_request_target", "issue_comment", "issues", "discussion", "discussion_comment", "watch",
+		"fork", "check_run", "check_suite", "status", "deployment", "deployment_status", "workflow_run",
+		"workflow_call", "label", "milestone", "page_build", "project", "public", "create", "delete",
+		"gollum", "registry_package", "branch_protection_rule",
+	}
+	for _, e := range events {
+		_, loadErr := loadDepCache(t, act+`trusted_events = ["`+e+`"]`+"\n")
+		res, err := schema.Validate(gojsonschema.NewStringLoader(`{"runner_image":"x","dep_cache":{"trusted_events":["` + e + `"]}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := slices.Contains(depCacheTrustableEvents, e)
+		if (loadErr == nil) != want || res.Valid() != want {
+			t.Errorf("%s: loader accepts = %v, schema accepts = %v, want %v", e, loadErr == nil, res.Valid(), want)
 		}
 	}
 }

@@ -136,10 +136,22 @@ func defaultDepCacheTrustedEvents() []string {
 	return append(defaultDindCacheTrustedEvents(), "pull_request")
 }
 
-// depCacheNeverTrustedEvents may not be listed in trusted_events: pull_request_target
-// runs with the base repository's rights for a pull request that may come from a fork,
-// and issue_comment lets anyone who can comment start a job.
-var depCacheNeverTrustedEvents = []string{"pull_request_target", "issue_comment"}
+// depCacheTrustableEvents are the only events trusted_events may list: a trigger
+// that needs write access to the repository (push, schedule, workflow_dispatch,
+// merge_group, release, repository_dispatch), or a pull request event whose payload
+// carries the pull request the trust gate's fork test checks (pull_request,
+// pull_request_review, pull_request_review_comment). Everything else is refused,
+// because a non-collaborator can trigger it (issues, issue_comment, discussion,
+// discussion_comment, watch, fork, check_run, check_suite, status,
+// deployment_status, and others), it runs with the base repository's rights for a
+// pull request that may come from a fork (pull_request_target), or a fork pull
+// request's workflow can trigger it and it runs with the base repository's rights
+// (workflow_run). The runner image's gate applies the same list, so an image never
+// trusts an event outside it.
+var depCacheTrustableEvents = []string{
+	"push", "schedule", "workflow_dispatch", "merge_group", "release", "repository_dispatch",
+	"pull_request", "pull_request_review", "pull_request_review_comment",
+}
 
 // ToolAllowed reports whether a pool may enable tool.
 func (d DepCache) ToolAllowed(tool string) bool {
@@ -213,8 +225,8 @@ func (d DepCache) validateScope(cache Cache) error {
 }
 
 // validateGate checks the trust gate's mode and lists. The lists follow
-// [dind_cache]'s rules for its lists of the same names, and trusted_events may not
-// name an event a non-collaborator controls.
+// [dind_cache]'s rules for its lists of the same names, and trusted_events may list
+// only depCacheTrustableEvents.
 func (d DepCache) validateGate() error {
 	switch d.Untrusted {
 	case DepCacheUntrustedFail, DepCacheUntrustedAllow:
@@ -225,8 +237,9 @@ func (d DepCache) validateGate() error {
 		return err
 	}
 	for _, e := range d.TrustedEvents {
-		if slices.Contains(depCacheNeverTrustedEvents, e) {
-			return fmt.Errorf("trusted_events must not list %q: a job of that event can run code a non-collaborator controls with the repository's rights", e)
+		if !slices.Contains(depCacheTrustableEvents, e) {
+			return fmt.Errorf("trusted_events must not list %q: only %v may be listed, the events whose trigger needs write access to the repository or whose payload carries the pull request the trust gate checks; any other can start a job a non-collaborator controls",
+				e, depCacheTrustableEvents)
 		}
 	}
 	return validateTrustList("untrusted_actors", d.UntrustedActors, dindCacheActorPattern)
