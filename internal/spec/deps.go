@@ -34,10 +34,12 @@ const (
 // no volume.
 const LabelDepCacheCapability = "garm.docker/dep-cache"
 
-// Environment of a runner with a dependency cache. GARM_DEP_CACHE_DIR and
-// GARM_DEP_CACHE_TOOLS drive the entrypoint and the job-started pre-check; the trust
-// variables drive the pre-check's trust gate; the tool variables point each tool at
-// its sub-directory. All are provider-injected, so extra_env cannot override them.
+// Environment of a runner with a dependency cache. The entrypoint, as root and
+// before the runner starts, copies the GARM_DEP_CACHE_* variables into the
+// root-owned, read-only /etc/garm/dep-cache.conf, the only place the job-started
+// trust gate and pre-check read them from, so nothing a job can set reaches the
+// gate. The tool variables point each tool at its sub-directory. All are
+// provider-injected, so extra_env cannot override them.
 const (
 	DepCacheDirEnv             = "GARM_DEP_CACHE_DIR"
 	DepCacheToolsEnv           = "GARM_DEP_CACHE_TOOLS"

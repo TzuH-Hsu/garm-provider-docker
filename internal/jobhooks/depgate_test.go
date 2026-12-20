@@ -17,12 +17,15 @@ const (
 	payloadGonePR         = `{"pull_request":{"head":{"repo":null}},"repository":{"full_name":"example/repo"}}`
 	payloadNoRepoPR       = `{"pull_request":{"head":{"repo":{"full_name":"example/repo"}}}}`
 	payloadSameRun        = `{"workflow_run":{"head_repository":{"full_name":"example/repo"}},"repository":{"full_name":"example/repo"}}`
-	payloadForkRun        = `{"workflow_run":{"head_repository":{"full_name":"someone/repo"}},"repository":{"full_name":"example/repo"}}`
-	payloadMissingRun     = `{"repository":{"full_name":"example/repo"}}`
+	payloadEmpty          = `{}`
+	payloadNullPR         = `{"pull_request":null,"repository":{"full_name":"example/repo"}}`
 	depPayloadNotAnObject = `["example/repo"]`
 	payloadBroken         = `{"repository":`
 
 	depGateTitle = "::error title=Dependency cache trust gate::"
+
+	// allowlisted is every event the loader accepts in trusted_events.
+	allowlisted = "push schedule workflow_dispatch merge_group pull_request pull_request_review pull_request_review_comment release repository_dispatch"
 )
 
 // depGateAnnotation is the dispatcher's annotation for a reason.
@@ -51,10 +54,24 @@ var gateCases = []gateCase{
 	{name: "a pull request in a push payload is still checked", payload: payloadForkPR, want: "fork"},
 	{name: "pull_request_target", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request_target"}, payload: payloadSamePR, want: "event"},
 	{name: "issue_comment", env: map[string]string{"GITHUB_EVENT_NAME": "issue_comment"}, want: "event"},
-	{name: "workflow_run not listed", env: map[string]string{"GITHUB_EVENT_NAME": "workflow_run"}, payload: payloadSameRun, want: "event"},
-	{name: "workflow_run listed, same repository", env: map[string]string{"GITHUB_EVENT_NAME": "workflow_run", "GARM_DEP_CACHE_TRUSTED_EVENTS": "push workflow_run"}, payload: payloadSameRun},
-	{name: "workflow_run listed, fork", env: map[string]string{"GITHUB_EVENT_NAME": "workflow_run", "GARM_DEP_CACHE_TRUSTED_EVENTS": "push workflow_run"}, payload: payloadForkRun, want: "fork"},
-	{name: "workflow_run listed, no run", env: map[string]string{"GITHUB_EVENT_NAME": "workflow_run", "GARM_DEP_CACHE_TRUSTED_EVENTS": "push workflow_run"}, payload: payloadMissingRun, want: "fork"},
+	{name: "workflow_run", env: map[string]string{"GITHUB_EVENT_NAME": "workflow_run"}, payload: payloadSameRun, want: "event"},
+	// The image refuses an event outside its own allowlist even when the settings
+	// list it: the loader never writes one there.
+	{name: "workflow_run listed", env: map[string]string{"GITHUB_EVENT_NAME": "workflow_run", "GARM_DEP_CACHE_TRUSTED_EVENTS": "push workflow_run"}, payload: payloadSameRun, want: "event"},
+	{name: "issue_comment listed", env: map[string]string{"GITHUB_EVENT_NAME": "issue_comment", "GARM_DEP_CACHE_TRUSTED_EVENTS": "push issue_comment"}, want: "event"},
+	{name: "pull_request_target listed", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request_target", "GARM_DEP_CACHE_TRUSTED_EVENTS": "pull_request_target"}, payload: payloadSamePR, want: "event"},
+	// A pull request event must carry the pull request the fork test checks.
+	{name: "pull request with an empty payload", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request"}, payload: payloadEmpty, want: "payload"},
+	{name: "pull request without a pull_request", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request"}, payload: payloadPush, want: "payload"},
+	{name: "pull request with a null pull_request", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request"}, payload: payloadNullPR, want: "payload"},
+	{name: "review of a same-repository pull request", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request_review", "GARM_DEP_CACHE_TRUSTED_EVENTS": allowlisted}, payload: payloadSamePR},
+	{name: "review of a fork pull request", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request_review", "GARM_DEP_CACHE_TRUSTED_EVENTS": allowlisted}, payload: payloadForkPR, want: "fork"},
+	{name: "review with an empty payload", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request_review", "GARM_DEP_CACHE_TRUSTED_EVENTS": allowlisted}, payload: payloadEmpty, want: "payload"},
+	{name: "review comment on a fork pull request", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request_review_comment", "GARM_DEP_CACHE_TRUSTED_EVENTS": allowlisted}, payload: payloadForkPR, want: "fork"},
+	{name: "review comment without a pull_request", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request_review_comment", "GARM_DEP_CACHE_TRUSTED_EVENTS": allowlisted}, payload: payloadPush, want: "payload"},
+	{name: "release", env: map[string]string{"GITHUB_EVENT_NAME": "release", "GARM_DEP_CACHE_TRUSTED_EVENTS": allowlisted}},
+	{name: "repository_dispatch", env: map[string]string{"GITHUB_EVENT_NAME": "repository_dispatch", "GARM_DEP_CACHE_TRUSTED_EVENTS": allowlisted}},
+	{name: "release not listed", env: map[string]string{"GITHUB_EVENT_NAME": "release"}, want: "event"},
 	{name: "no event name", env: map[string]string{"GITHUB_EVENT_NAME": ""}, want: "event"},
 	{name: "empty trusted_events", env: map[string]string{"GARM_DEP_CACHE_TRUSTED_EVENTS": ""}, want: "event"},
 	{name: "dependabot", env: map[string]string{"GITHUB_ACTOR": "dependabot[bot]"}, want: "actor"},
@@ -65,9 +82,10 @@ var gateCases = []gateCase{
 	{name: "payload not an object", payload: depPayloadNotAnObject, want: "payload"},
 	{name: "untrusted tier is not gated", env: map[string]string{"GARM_DEP_CACHE_TIER": "untrusted", "GITHUB_EVENT_NAME": "pull_request_target"}, payload: payloadForkPR},
 	{name: "allow turns the gate off", env: map[string]string{"GARM_DEP_CACHE_UNTRUSTED": "allow", "GITHUB_ACTOR": "dependabot[bot]"}},
-	{name: "an unknown tier is gated", env: map[string]string{"GARM_DEP_CACHE_TIER": "public", "GITHUB_ACTOR": "dependabot[bot]"}, want: "actor"},
+	{name: "an unknown tier fails closed", env: map[string]string{"GARM_DEP_CACHE_TIER": "public"}, want: "config"},
 	{name: "an empty tier is gated", env: map[string]string{"GARM_DEP_CACHE_TIER": "", "GITHUB_EVENT_NAME": "issue_comment"}, want: "event"},
-	{name: "an unknown mode is gated", env: map[string]string{"GARM_DEP_CACHE_UNTRUSTED": "maybe", "GITHUB_EVENT_NAME": "issue_comment"}, want: "event"},
+	{name: "an unknown mode fails closed", env: map[string]string{"GARM_DEP_CACHE_UNTRUSTED": "maybe"}, want: "config"},
+	{name: "an empty mode is gated", env: map[string]string{"GARM_DEP_CACHE_UNTRUSTED": "", "GITHUB_EVENT_NAME": "issue_comment"}, want: "event"},
 }
 
 // runGate runs script for one case and returns the result and the tree.
@@ -86,7 +104,7 @@ func runGate(t *testing.T, script string, tc gateCase) (result, depTree) {
 	for k, v := range tc.env {
 		env[k] = v
 	}
-	return runHook(t, script, env), tr
+	return runDep(t, script, env), tr
 }
 
 func checkGate(t *testing.T, r result, tr depTree, want string) {
@@ -126,7 +144,7 @@ func TestDepCacheGate(t *testing.T) {
 
 // The gate decides the same with either JSON reader, and fails closed with neither.
 func TestDepCacheGateJSONReaders(t *testing.T) {
-	base := []string{"mkdir", "head"}
+	base := []string{"mkdir", "head", "find"}
 	readers := map[string][]string{"jq": {"jq"}, "python3": {"python3"}}
 	for name, tools := range readers {
 		t.Run(name, func(t *testing.T) {
@@ -183,7 +201,7 @@ func TestDispatcherFailsClosedAtTheTrustGate(t *testing.T) {
 				env["GARM_JOB_HOOKS"] = mode
 				d, dropins := stageDepCache(t, tt.body)
 				addCheck(t, dropins, "10-probe.sh", traceCheck("dropin"))
-				r := runHook(t, d, env)
+				r := runDep(t, d, env)
 				if tt.want == "" {
 					r.wantCode(t, 0)
 					r.mustNotHave(t, depGateTitle)
@@ -215,7 +233,7 @@ func TestDispatcherIgnoresTheGateStatusWhenInactive(t *testing.T) {
 			_, env := gateEnv(t)
 			edit(env)
 			d, _ := stageDepCache(t, "echo 'Dependency cache: untrusted fork'\nexit 20\n")
-			r := runHook(t, d, env)
+			r := runDep(t, d, env)
 			r.wantCode(t, 0)
 			r.mustNotHave(t, depGateTitle, "Dependency cache: untrusted")
 		})
@@ -227,14 +245,14 @@ func TestDispatcherIgnoresTheGateStatusWhenInactive(t *testing.T) {
 func TestDispatcherFailsClosedWithoutTheGateScript(t *testing.T) {
 	_, env := gateEnv(t)
 	d, _ := stage(t)
-	r := runHook(t, d, env)
+	r := runDep(t, d, env)
 	r.wantCode(t, 1)
 	if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation("check_failed") {
 		t.Fatalf("annotations = %q", got)
 	}
 
 	env["GARM_DEP_CACHE_TIER"] = "untrusted"
-	r = runHook(t, d, env)
+	r = runDep(t, d, env)
 	r.wantCode(t, 0)
 	r.mustNotHave(t, depGateTitle)
 }
@@ -250,7 +268,7 @@ func TestDispatcherFailsClosedWhenTheGateTimesOut(t *testing.T) {
 	}
 	const shipped = "readonly DEP_CACHE_TIMEOUT_SECONDS=10\n"
 	mustWrite(t, d, strings.Replace(string(src), shipped, "readonly DEP_CACHE_TIMEOUT_SECONDS=1\n", 1))
-	r := runHook(t, d, env)
+	r := runDep(t, d, env)
 	r.wantCode(t, 1)
 	if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation("check_failed") {
 		t.Fatalf("annotations = %q", got)
@@ -265,13 +283,14 @@ func TestShippedTrustGateThroughTheDispatcher(t *testing.T) {
 	root := t.TempDir()
 	d := filepath.Join(root, "job-started.sh")
 	mustCopy(t, filepath.Join(hooksDir(t), "job-started.sh"), d)
-	mustCopy(t, depCacheScript(t), filepath.Join(root, "dep-cache.sh"))
+	patchConf(t, d)
+	installDepCache(t, d)
 
 	tr := newDepTree(t)
 	env := tr.env("go")
 	env["GITHUB_EVENT_NAME"] = "pull_request"
 	mustWrite(t, tr.payload, payloadForkPR)
-	r := runHook(t, d, env)
+	r := runDep(t, d, env)
 	r.wantCode(t, 1)
 	if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation("fork") {
 		t.Fatalf("annotations = %q", got)
@@ -281,7 +300,7 @@ func TestShippedTrustGateThroughTheDispatcher(t *testing.T) {
 	}
 
 	mustWrite(t, tr.payload, payloadSamePR)
-	r = runHook(t, d, env)
+	r = runDep(t, d, env)
 	r.wantCode(t, 0)
 	r.mustNotHave(t, depGateTitle)
 }

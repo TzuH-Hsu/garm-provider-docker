@@ -308,12 +308,16 @@ func TestPnpmStoreCheck(t *testing.T) {
 
 // stage copies the real dispatcher into a temp tree and returns its path with
 // the (empty) drop-in directory next to it, which is where the dispatcher looks.
+// The copy reads a settings file next to it that says the runner has no
+// dependency cache, the file the entrypoint writes for such a runner.
 func stage(t *testing.T) (dispatcher, dropins string) {
 	t.Helper()
 	requireBash(t)
 	root := t.TempDir()
 	dispatcher = filepath.Join(root, "job-started.sh")
 	mustCopy(t, filepath.Join(hooksDir(t), "job-started.sh"), dispatcher)
+	patchConf(t, dispatcher)
+	writeConfFile(t, confPathFor(dispatcher), confBody(nil))
 	dropins = filepath.Join(root, "job-started.d")
 	if err := os.MkdirAll(dropins, 0o755); err != nil {
 		t.Fatal(err)
@@ -491,6 +495,8 @@ func TestDispatcherAnnotationLevelFollowsMode(t *testing.T) {
 		root := t.TempDir()
 		mustCopy(t, filepath.Join(hooksDir(t), "job-started.sh"), filepath.Join(root, "job-started.sh"))
 		mustCopy(t, filepath.Join(hooksDir(t), "job-started.d", "10-pnpm-store.sh"), filepath.Join(root, "job-started.d", "10-pnpm-store.sh"))
+		patchConf(t, filepath.Join(root, "job-started.sh"))
+		writeConfFile(t, confPathFor(filepath.Join(root, "job-started.sh")), confBody(nil))
 		store := t.TempDir()
 		mustWrite(t, filepath.Join(store, pnpmBinaryRel), "")
 		r := runHook(t, filepath.Join(root, "job-started.sh"), map[string]string{"pnpm_config_store_dir": store, "GARM_JOB_HOOKS": "warn"})
@@ -748,6 +754,8 @@ func TestShippedHooksAsInstalled(t *testing.T) {
 		mustCopy(t, filepath.Join(hooksDir(t), "job-started.d", e.Name()), filepath.Join(root, "job-started.d", e.Name()))
 	}
 	hook := filepath.Join(root, "job-started.sh")
+	patchConf(t, hook)
+	writeConfFile(t, confPathFor(hook), confBody(nil))
 
 	store := t.TempDir()
 	env := func(extra map[string]string) map[string]string {

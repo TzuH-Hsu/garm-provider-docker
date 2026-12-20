@@ -81,7 +81,8 @@ func depCacheScript(t *testing.T) string {
 	return depCacheScriptWithPath(t, os.Getenv("PATH"))
 }
 
-// depCacheScriptWithPath is the shipped dep-cache.sh with its fixed PATH replaced.
+// depCacheScriptWithPath is the shipped dep-cache.sh with its fixed PATH replaced,
+// reading the settings file next to it (confPathFor).
 func depCacheScriptWithPath(t *testing.T, path string) string {
 	t.Helper()
 	requireBash(t)
@@ -95,7 +96,17 @@ func depCacheScriptWithPath(t *testing.T, path string) string {
 	}
 	dst := filepath.Join(t.TempDir(), "dep-cache.sh")
 	mustWrite(t, dst, strings.Replace(string(raw), fixed, "PATH="+shellQuote(path)+"\n", 1))
+	patchConf(t, dst)
 	return dst
+}
+
+// installDepCache puts the shipped dep-cache.sh, with the test's PATH, next to a
+// staged dispatcher; both read the same settings file.
+func installDepCache(t *testing.T, dispatcher string) {
+	t.Helper()
+	dst := filepath.Join(filepath.Dir(dispatcher), "dep-cache.sh")
+	mustCopy(t, depCacheScriptWithPath(t, os.Getenv("PATH")), dst)
+	patchConfAt(t, dst, confPathFor(dispatcher))
 }
 
 func isRealDir(t *testing.T, p string) bool {
@@ -106,7 +117,7 @@ func isRealDir(t *testing.T, p string) bool {
 
 func TestDepCacheCreatesTheGoDirectories(t *testing.T) {
 	tr := newDepTree(t)
-	r := runHook(t, depCacheScript(t), tr.env("go"))
+	r := runDep(t, depCacheScript(t), tr.env("go"))
 	r.wantCode(t, 0)
 	if r.out != "" {
 		t.Fatalf("a healthy pre-check printed %q, want nothing", r.out)
@@ -120,7 +131,7 @@ func TestDepCacheCreatesTheGoDirectories(t *testing.T) {
 		t.Fatalf("a healthy pre-check wrote GITHUB_ENV: %v", got)
 	}
 	// A second run finds them and stays silent.
-	if r := runHook(t, depCacheScript(t), tr.env("go")); r.out != "" || r.code != 0 {
+	if r := runDep(t, depCacheScript(t), tr.env("go")); r.out != "" || r.code != 0 {
 		t.Fatalf("second run: code %d output %q", r.code, r.out)
 	}
 }
@@ -174,7 +185,7 @@ func TestDepCacheRedirectsDamage(t *testing.T) {
 			outside := t.TempDir()
 			tt.plant(t, tr, outside)
 
-			r := runHook(t, depCacheScript(t), tr.env("go"))
+			r := runDep(t, depCacheScript(t), tr.env("go"))
 			r.wantCode(t, 0)
 			if strings.TrimSpace(r.out) != depRedirectLine+" go" {
 				t.Fatalf("output = %q, want exactly %q", r.out, depRedirectLine+" go")
@@ -217,7 +228,7 @@ func TestDepCacheWritesNothingWithoutARedirectTarget(t *testing.T) {
 			mustWrite(t, filepath.Join(tr.cache, "go"), "x")
 			env := tr.env("go")
 			tt.edit(env)
-			r := runHook(t, depCacheScript(t), env)
+			r := runDep(t, depCacheScript(t), env)
 			r.wantCode(t, 0)
 			if r.out != "" {
 				t.Fatalf("output = %q, want nothing", r.out)
@@ -246,7 +257,7 @@ func TestDepCacheDoesNothingWhenNotAsked(t *testing.T) {
 			if !tt.withDir {
 				delete(env, "GARM_DEP_CACHE_DIR")
 			}
-			r := runHook(t, depCacheScript(t), env)
+			r := runDep(t, depCacheScript(t), env)
 			r.wantCode(t, 0)
 			if r.out != "" {
 				t.Fatalf("output = %q", r.out)
@@ -339,7 +350,7 @@ func TestDispatcherTurnsARedirectIntoAFixedAnnotation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d, _ := stageDepCache(t, "printf '%s\\n' "+shellQuote(tt.line)+"\necho second line\n")
-			r := runHook(t, d, nil)
+			r := runDep(t, d, nil)
 			r.wantCode(t, 0)
 			r.mustNotHave(t, "second line", depRedirectLine)
 			got := r.linesWithPrefix("::warning title=Dependency cache::")
@@ -365,7 +376,7 @@ func TestDispatcherRunsTheDepCachePreCheckWhateverTheMode(t *testing.T) {
 			trace, env := traceEnv(t)
 			env["GARM_JOB_HOOKS"] = mode
 			d, _ := stageDepCache(t, traceCheck("dep-cache")+"exit 3\n")
-			r := runHook(t, d, env)
+			r := runDep(t, d, env)
 			r.wantCode(t, 0)
 			if got := readTrace(t, trace); strings.Join(got, ",") != "dep-cache" {
 				t.Fatalf("the pre-check did not run in mode %s: %v", mode, got)
@@ -381,7 +392,7 @@ func TestDispatcherHandsGitHubEnvOnlyToThePreCheck(t *testing.T) {
 	env["GITHUB_PATH"] = "/tmp/path-file"
 	d, dropins := stageDepCache(t, `echo "pre:${GITHUB_ENV-unset}" >> "$TRACE"`+"\n")
 	addCheck(t, dropins, "10-probe.sh", `echo "dropin:${GITHUB_ENV-unset}:${GITHUB_PATH-unset}" >> "$TRACE"`+"\n")
-	r := runHook(t, d, env)
+	r := runDep(t, d, env)
 	r.wantCode(t, 0)
 	got := strings.Join(readTrace(t, trace), ",")
 	if got != "pre:/tmp/env-file,dropin:unset:unset" {
@@ -405,7 +416,7 @@ func TestDispatcherTimesOutTheDepCachePreCheck(t *testing.T) {
 	mustWrite(t, d, strings.Replace(string(src), shipped, "readonly DEP_CACHE_TIMEOUT_SECONDS=1\n", 1))
 
 	start := time.Now()
-	r := runHook(t, d, nil)
+	r := runDep(t, d, nil)
 	if elapsed := time.Since(start); elapsed > 20*time.Second {
 		t.Errorf("a hanging pre-check held the hook for %s", elapsed)
 	}
@@ -424,12 +435,14 @@ func TestShippedDepCachePreCheckThroughTheDispatcher(t *testing.T) {
 	d := filepath.Join(root, "job-started.sh")
 	mustCopy(t, filepath.Join(hooksDir(t), "job-started.sh"), d)
 	mustCopy(t, filepath.Join(hooksDir(t), "dep-cache.sh"), filepath.Join(root, "dep-cache.sh"))
+	patchConf(t, d)
+	patchConf(t, filepath.Join(root, "dep-cache.sh"))
 
 	tr := newDepTree(t)
 	if err := os.Symlink(t.TempDir(), filepath.Join(tr.cache, "go")); err != nil {
 		t.Fatal(err)
 	}
-	r := runHook(t, d, tr.env("go"))
+	r := runDep(t, d, tr.env("go"))
 	r.mustNotHave(t, "Dependency cache trust gate")
 	r.wantCode(t, 0)
 	if got := r.linesWithPrefix("::warning title=Dependency cache::"); len(got) != 1 || got[0] != strings.Replace(depAnnotation, "%s", "go", 1) {

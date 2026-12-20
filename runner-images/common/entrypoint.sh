@@ -58,6 +58,13 @@ readonly DOCKER_WAIT_SECONDS="${WAIT_FOR_DOCKER_SECONDS:-120}"
 # present and the wait returns immediately.
 readonly EXTERNALS_WAIT_SECONDS="${GARM_EXTERNALS_WAIT_SECONDS:-600}"
 readonly POLL_INTERVAL_SECONDS=1
+
+# The dependency cache settings file the job-started hooks read (ADR-008,
+# Amendments): written here as root before the runner starts, root-owned, mode 0444,
+# in a root-owned directory. Keep the path and the header in sync with
+# read_dep_cache_conf in hooks/job-started.sh and hooks/dep-cache.sh.
+readonly DEP_CACHE_CONF="/etc/garm/dep-cache.conf"
+readonly DEP_CACHE_CONF_HEADER="garm-dep-cache v1"
 # Open-file soft limit the runner and its jobs get (GitHub-hosted runners are
 # around 65536); clamped to the container's hard limit by raise_nofile_soft_limit.
 readonly NOFILE_SOFT_TARGET=65536
@@ -287,6 +294,57 @@ prepare_dep_cache() {
     return 0
   fi
   log "prepared dependency cache ${dir} (owned by ${RUNNER_USER})"
+}
+
+# dep_cache_conf_content prints the dependency cache settings file from the
+# provider's GARM_DEP_CACHE_* variables: the header, then one key=value line each
+# for the mount point, the tools, the tier, [dep_cache].untrusted and the two trust
+# lists, in that order. A runner without a dependency cache gets the same lines
+# with empty values. It fails when a value holds a line break, which would add a
+# line of its own.
+dep_cache_conf_content() {
+  local line
+  local lines=(
+    "dir=${GARM_DEP_CACHE_DIR:-}"
+    "tools=${GARM_DEP_CACHE_TOOLS:-}"
+    "tier=${GARM_DEP_CACHE_TIER:-}"
+    "untrusted=${GARM_DEP_CACHE_UNTRUSTED:-}"
+    "trusted_events=${GARM_DEP_CACHE_TRUSTED_EVENTS:-}"
+    "untrusted_actors=${GARM_DEP_CACHE_UNTRUSTED_ACTORS:-}"
+  )
+  for line in "${lines[@]}"; do
+    case "${line}" in
+      *$'\n'* | *$'\r'*) return 1 ;;
+    esac
+  done
+  printf '%s\n' "${DEP_CACHE_CONF_HEADER}" "${lines[@]}"
+}
+
+# write_dep_cache_conf writes the dependency cache settings to DEP_CACHE_CONF for the
+# job-started trust gate, on every runner, with or without a dependency cache. The
+# gate reads the file and never the environment, which a job's workflow must not be
+# able to steer; the file is written here, as root, before the runner starts, so no
+# job can have touched it, and it is root-owned and read-only, in a root-owned
+# directory, so no job can change it. The replacement is atomic. Fails CLOSED: the
+# hooks fail every job of a runner without a valid file, so a runner that cannot
+# write it never starts.
+write_dep_cache_conf() {
+  local dir="${DEP_CACHE_CONF%/*}" content tmp
+  content="$(dep_cache_conf_content)" \
+    || fail "a GARM_DEP_CACHE_* variable holds a line break; refusing to write ${DEP_CACHE_CONF}"
+  if [[ -L "${dir}" ]] || { [[ -e "${dir}" ]] && [[ ! -d "${dir}" ]]; }; then
+    fail "${dir} is not a directory; cannot write the dependency cache settings"
+  fi
+  { mkdir -p -- "${dir}" && chown root:root -- "${dir}" && chmod 0755 -- "${dir}"; } \
+    || fail "could not prepare ${dir} for the dependency cache settings"
+  tmp="$(mktemp "${dir}/.dep-cache.conf.XXXXXX")" \
+    || fail "could not create a temporary file in ${dir}"
+  if ! { printf '%s\n' "${content}" >"${tmp}" && chown root:root -- "${tmp}" && chmod 0444 -- "${tmp}" \
+    && mv -fT -- "${tmp}" "${DEP_CACHE_CONF}"; }; then
+    rm -f -- "${tmp}"
+    fail "could not write the dependency cache settings to ${DEP_CACHE_CONF}"
+  fi
+  log "wrote the dependency cache settings to ${DEP_CACHE_CONF}"
 }
 
 # raise_nofile_soft_limit lifts the open-file soft limit (RLIMIT_NOFILE) toward
@@ -628,6 +686,10 @@ main() {
 
   # Own the dependency cache mount point (if any); nothing inside it (ADR-008).
   prepare_dep_cache
+
+  # Write the settings the dependency cache trust gate reads, root-owned and
+  # read-only, before the runner (and so any job) starts (ADR-008).
+  write_dep_cache_conf
 
   if [[ "${JIT_CONFIG_ENABLED:-false}" == "true" ]]; then
     install_jit_credentials

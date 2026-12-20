@@ -2,28 +2,32 @@
 # dep-cache.sh - dependency cache trust gate and pre-check (ADR-008, Trust gate and
 # Directory preparation).
 #
-# On a runner with a dependency cache volume, the provider sets
-# GARM_DEP_CACHE_DIR (the mount point) and GARM_DEP_CACHE_TOOLS (the enabled
-# tools, space-separated), and points each tool into the volume.
+# Its settings come from the root-owned file the entrypoint writes before the
+# runner starts (DEP_CACHE_CONF below), never from the environment: the mount point
+# and enabled tools, the pool's tier, [dep_cache].untrusted and the two trust lists.
+# A missing, unreadable or malformed file makes the script exit GATE_EXIT with
+#   Dependency cache: untrusted config
+# whatever else holds. With no mount point in the file it does nothing more.
 #
-# Trust gate. First, before anything touches the volume, the script decides
-# whether the job may use a cache that the repository's trusted jobs share. The
-# gate is active unless GARM_DEP_CACHE_TIER is "untrusted" or
-# GARM_DEP_CACHE_UNTRUSTED is "allow"; any other value, an empty one included,
-# keeps it active, so a missing variable fails closed. A job passes when all of
-# these hold:
-#   - GITHUB_EVENT_NAME is in GARM_DEP_CACHE_TRUSTED_EVENTS;
-#   - neither GITHUB_ACTOR nor GITHUB_TRIGGERING_ACTOR is in
-#     GARM_DEP_CACHE_UNTRUSTED_ACTORS;
-#   - the event payload at GITHUB_EVENT_PATH is readable, and when it carries a
-#     pull request, pull_request.head.repo.full_name equals repository.full_name
-#     (for workflow_run, workflow_run.head_repository.full_name). A missing or
-#     null field fails the test.
-# Any branch of the repository passes. An untrusted job makes the script exit
-# GATE_EXIT with exactly one line,
+# Trust gate. Next, before anything touches the volume, the script decides whether
+# the job may use a cache that the repository's trusted jobs share. The gate is
+# active unless the file's tier is "untrusted" or its untrusted mode is "allow". A
+# job passes when all of these hold:
+#   - GITHUB_EVENT_NAME is in the file's trusted_events and in GATE_EVENTS, the
+#     events whose trigger needs write access to the repository or whose payload
+#     carries the pull request the fork test checks;
+#   - neither GITHUB_ACTOR nor GITHUB_TRIGGERING_ACTOR is in the file's
+#     untrusted_actors;
+#   - the event payload at GITHUB_EVENT_PATH is a readable JSON object; for a
+#     pull request event (PR_EVENTS) it carries a pull_request object, and whenever
+#     it carries a pull request, pull_request.head.repo.full_name equals
+#     repository.full_name. A missing or null name fails the test.
+# The GITHUB_* variables are the runner's own: it sets them from the job's github
+# context, which the workflow's env cannot override. Any branch of the repository
+# passes. An untrusted job makes the script exit GATE_EXIT with exactly one line,
 #   Dependency cache: untrusted <reason>
-# where <reason> is event, actor, fork or payload, and the dispatcher stops the
-# job before its first step.
+# where <reason> is config, event, actor, fork or payload, and the dispatcher stops
+# the job before its first step.
 #
 # Pre-check. The entrypoint,
 # as root, only owns the mount point; everything inside it is created here, as
@@ -55,9 +59,84 @@ PATH=/usr/bin:/bin
 
 readonly REDIRECT_SUBDIR=garm-dep-cache
 readonly GATE_EXIT=20
+# The events a trusted_events list can let through, whatever it says: the loader's
+# allowlist ([dep_cache].trusted_events), repeated here so an image never trusts
+# more than the release it ships with knows to be safe.
+readonly GATE_EVENTS="push schedule workflow_dispatch merge_group pull_request pull_request_review pull_request_review_comment release repository_dispatch"
+# The events whose payload must carry a pull_request object for the fork test.
+readonly PR_EVENTS="pull_request pull_request_review pull_request_review_comment"
 
-cache_dir=${GARM_DEP_CACHE_DIR:-}
-tools=${GARM_DEP_CACHE_TOOLS:-}
+# --- dep-cache.conf reader: keep identical in job-started.sh and dep-cache.sh ---
+# The runner entrypoint, as root and before the runner starts, writes the
+# provider's dependency cache settings to DEP_CACHE_CONF (ADR-008, Amendments):
+#   garm-dep-cache v1
+#   dir=<mount point, empty without a dependency cache>
+#   tools=<enabled tools>
+#   tier=<trusted|untrusted>
+#   untrusted=<fail|allow>
+#   trusted_events=<events>
+#   untrusted_actors=<actors>
+# The gate reads its inputs only from this file, never from the environment, which
+# the job's workflow must never be able to steer. read_dep_cache_conf sets conf_dir,
+# conf_tools, conf_tier, conf_mode, conf_events and conf_actors and returns 0, or
+# returns 1 when the file is missing or unreadable, is not a regular file owned by
+# DEP_CACHE_CONF_UID that no one else can write, lies in a directory someone else
+# can write, is larger than DEP_CACHE_CONF_MAX_BYTES, or is malformed in any way: a
+# wrong header, a missing, extra or reordered line, or a value outside its charset.
+readonly DEP_CACHE_CONF=/etc/garm/dep-cache.conf
+readonly DEP_CACHE_CONF_UID=0
+readonly DEP_CACHE_CONF_MAX_BYTES=8192
+readonly DEP_CACHE_CONF_HEADER="garm-dep-cache v1"
+
+# shellcheck disable=SC2034 # each script uses only some of the values
+read_dep_cache_conf() {
+  local f=$DEP_CACHE_CONF dir=${DEP_CACHE_CONF%/*} line want value i=0
+  local re_dir='^(/[^[:cntrl:]]*)?$' re_words='^[a-z_ ]*$' re_actors='^[][A-Za-z0-9 ._-]*$'
+  conf_dir="" conf_tools="" conf_tier="" conf_mode="" conf_events="" conf_actors=""
+  [ -n "$dir" ] && [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || return 1
+  # find, not stat: the same flags work with GNU and BSD find. -size -Nc is "fewer
+  # than N bytes".
+  [ -n "$(find "$dir" -prune -type d -user "$DEP_CACHE_CONF_UID" ! -perm -g+w ! -perm -o+w 2>/dev/null)" ] || return 1
+  [ -n "$(find "$f" -prune -type f -user "$DEP_CACHE_CONF_UID" ! -perm -g+w ! -perm -o+w \
+    -size -"$((DEP_CACHE_CONF_MAX_BYTES + 1))"c 2>/dev/null)" ] || return 1
+  set -- dir tools tier untrusted trusted_events untrusted_actors
+  while IFS= read -r line; do
+    if [ "$i" -eq 0 ]; then
+      [ "$line" = "$DEP_CACHE_CONF_HEADER" ] || return 1
+      i=1
+      continue
+    fi
+    [ "$#" -gt 0 ] || return 1
+    want=$1
+    shift
+    case "$line" in
+      "$want="*) value=${line#*=} ;;
+      *) return 1 ;;
+    esac
+    case "$want" in
+      dir) [[ "$value" =~ $re_dir ]] || return 1; conf_dir=$value ;;
+      tools) [[ "$value" =~ $re_words ]] || return 1; conf_tools=$value ;;
+      tier)
+        case "$value" in "" | trusted | untrusted) conf_tier=$value ;; *) return 1 ;; esac
+        ;;
+      untrusted)
+        case "$value" in "" | fail | allow) conf_mode=$value ;; *) return 1 ;; esac
+        ;;
+      trusted_events) [[ "$value" =~ $re_words ]] || return 1; conf_events=$value ;;
+      untrusted_actors) [[ "$value" =~ $re_actors ]] || return 1; conf_actors=$value ;;
+    esac
+  done <"$f" || return 1
+  [ "$i" -eq 1 ] && [ "$#" -eq 0 ]
+}
+# --- end of the dep-cache.conf reader ---
+
+if ! read_dep_cache_conf; then
+  printf 'Dependency cache: untrusted config\n'
+  exit "$GATE_EXIT"
+fi
+cache_dir=$conf_dir
+tools=$conf_tools
 [ -n "$cache_dir" ] || exit 0
 
 # in_list WORD LIST reports whether WORD is one of the space-separated LIST.
@@ -70,22 +149,23 @@ in_list() {
 }
 
 # payload_verdict EVENT prints "ok", "fork" or "payload" for the event payload at
-# GITHUB_EVENT_PATH: payload when it cannot be read, fork when it carries a pull
-# request (or, for workflow_run, a run) whose head repository is not the
-# repository itself, ok otherwise.
+# GITHUB_EVENT_PATH: payload when it cannot be read, is not an object, or, for a
+# pull request event, carries no pull_request object; fork when it carries a pull
+# request whose head repository is not the repository itself; ok otherwise.
 payload_verdict() {
-  local f=${GITHUB_EVENT_PATH:-} out=""
+  local f=${GITHUB_EVENT_PATH:-} out="" pr=0
+  in_list "$1" "$PR_EVENTS" && pr=1
   if [ -z "$f" ] || [ ! -f "$f" ] || [ ! -r "$f" ]; then
     echo payload
     return
   fi
   if command -v jq >/dev/null 2>&1; then
-    out=$(jq -r --arg ev "$1" '
+    out=$(jq -r --arg pr "$pr" '
       def same($head): ($head | type) == "string" and (.repository.full_name | type) == "string"
         and $head != "" and $head == .repository.full_name;
       if type != "object" then "payload"
+      elif $pr == "1" and (.pull_request | type) != "object" then "payload"
       elif has("pull_request") then (if same(.pull_request.head.repo.full_name?) then "ok" else "fork" end)
-      elif $ev == "workflow_run" then (if same(.workflow_run.head_repository.full_name?) then "ok" else "fork" end)
       else "ok" end' "$f" 2>/dev/null | head -n 1) || out=""
   elif command -v python3 >/dev/null 2>&1; then
     out=$(python3 -I -c '
@@ -107,13 +187,13 @@ except Exception:
     sys.exit(0)
 if not isinstance(d, dict):
     print("payload")
+elif sys.argv[2] == "1" and not isinstance(d.get("pull_request"), dict):
+    print("payload")
 elif "pull_request" in d:
     print("ok" if same(d, get(d, "pull_request", "head", "repo", "full_name")) else "fork")
-elif sys.argv[2] == "workflow_run":
-    print("ok" if same(d, get(d, "workflow_run", "head_repository", "full_name")) else "fork")
 else:
     print("ok")
-' "$f" "$1" 2>/dev/null) || out=""
+' "$f" "$pr" 2>/dev/null) || out=""
   fi
   case "$out" in
     ok | fork) echo "$out" ;;
@@ -124,9 +204,12 @@ else:
 # gate_reason prints nothing for a trusted job, else the reason it is not.
 gate_reason() {
   local event=${GITHUB_EVENT_NAME:-} verdict
-  in_list "$event" "${GARM_DEP_CACHE_TRUSTED_EVENTS:-}" || { echo event; return; }
-  if in_list "${GITHUB_ACTOR:-}" "${GARM_DEP_CACHE_UNTRUSTED_ACTORS:-}" ||
-    in_list "${GITHUB_TRIGGERING_ACTOR:-}" "${GARM_DEP_CACHE_UNTRUSTED_ACTORS:-}"; then
+  if ! in_list "$event" "$conf_events" || ! in_list "$event" "$GATE_EVENTS"; then
+    echo event
+    return
+  fi
+  if in_list "${GITHUB_ACTOR:-}" "$conf_actors" ||
+    in_list "${GITHUB_TRIGGERING_ACTOR:-}" "$conf_actors"; then
     echo actor
     return
   fi
@@ -134,7 +217,7 @@ gate_reason() {
   [ "$verdict" = ok ] || echo "$verdict"
 }
 
-if [ "${GARM_DEP_CACHE_TIER:-}" != untrusted ] && [ "${GARM_DEP_CACHE_UNTRUSTED:-}" != allow ]; then
+if [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
   reason=$(gate_reason)
   if [ -n "$reason" ]; then
     printf 'Dependency cache: untrusted %s\n' "$reason"

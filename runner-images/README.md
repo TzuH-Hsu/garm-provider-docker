@@ -100,7 +100,11 @@ Entrypoint tuning, not part of the provider's contract:
    effort). Add the `runner` user to the DinD socket group. Create and chown the mounted cache and diagnostic
    directories, which a fresh named volume mounts as root-owned. Each step does nothing when its variable is unset.
    When the provider mounted a dependency cache (`GARM_DEP_CACHE_DIR`), hand that directory to the runner user
-   only if it is a mount point and not a symlink; otherwise print a warning and go on.
+   only if it is a mount point and not a symlink; otherwise print a warning and go on. Then write the provider's
+   dependency cache settings (`GARM_DEP_CACHE_DIR`, `_TOOLS`, `_TIER`, `_UNTRUSTED`, `_TRUSTED_EVENTS`,
+   `_UNTRUSTED_ACTORS`) to `/etc/garm/dep-cache.conf`, root-owned, mode `0444`, in a root-owned `0755` directory, on
+   every runner, with empty values when there is no dependency cache. A value with a line break, or a file that
+   cannot be written, stops the entrypoint: the job-started hook fails every job without this file.
 3. **Install credentials.**
    - With JIT, link `/actions-runner/.runner`, `.credentials` and `.credentials_rsaparams` to the tmpfs files. Run
      no `config.sh`.
@@ -233,18 +237,26 @@ never attests, so the slot is wiped before every job. This is defense in depth, 
 
 **The dependency cache trust gate and pre-check (experimental).** `dep-cache.sh` also sits next to the
 dispatcher, and the dispatcher runs it after `slot-trust.sh`, before any check and whatever `GARM_JOB_HOOKS` says,
-under a 10 second timeout. It does nothing unless the provider mounted a dependency cache (`GARM_DEP_CACHE_DIR`;
-[config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
+under a 10 second timeout. Both read their settings only from `/etc/garm/dep-cache.conf`, which the entrypoint wrote
+as root before the runner started, never from the environment. The file must be a regular file owned by root that
+no one else can write, in a directory no one else can write, at most 8 KiB, with the header `garm-dep-cache v1` and
+exactly the six `key=value` lines in order, each value in its charset; otherwise the dispatcher fails the job at
+once with a `Dependency cache trust gate` annotation that names the file, whether or not the runner has a
+dependency cache. With no mount point in the file, `dep-cache.sh` does nothing
+([config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
 
-First comes the trust gate. Unless `GARM_DEP_CACHE_TIER` is `untrusted` or `GARM_DEP_CACHE_UNTRUSTED` is `allow`,
-the job must have an event in `GARM_DEP_CACHE_TRUSTED_EVENTS`, an actor and a triggering actor outside
-`GARM_DEP_CACHE_UNTRUSTED_ACTORS`, and a readable event payload whose pull request, if any, comes from the
-repository itself; it reads the payload with `jq` or `python3` under a fixed `PATH`. An untrusted job makes it exit
-`20` with one line, `Dependency cache: untrusted <reason>`. While the gate is active the dispatcher lets the job run
-only on exit `0`: exit `20`, a timeout, a crash, any other status, or a missing `dep-cache.sh` prints one
-`::error title=Dependency cache trust gate::` annotation from a fixed template and exits 1 before any check, so no
-step runs. Any value of the tier or mode variables other than `untrusted` and `allow`, an empty one included, keeps
-the gate on.
+First comes the trust gate. Unless the file's tier is `untrusted` or its mode is `allow`, the job must have an event
+in the file's `trusted_events` and in the image's own list (`push`, `schedule`, `workflow_dispatch`,
+`merge_group`, `release`, `repository_dispatch`, `pull_request`, `pull_request_review`,
+`pull_request_review_comment`), an actor and a triggering actor outside `untrusted_actors`, and a readable event
+payload. For `pull_request`, `pull_request_review` and `pull_request_review_comment` the payload must carry a
+`pull_request` object, and whenever it carries one, its head repository must be the repository itself. It reads the
+payload with `jq` or `python3` under a fixed `PATH`. The `GITHUB_*` variables it checks are set by the runner from
+the job's `github` context; a workflow's `env:` does not reach the hook. An untrusted job makes it exit `20` with one
+line, `Dependency cache: untrusted <reason>` (`config`, `event`, `actor`, `fork` or `payload`). While the gate is
+active the dispatcher lets the job run only on exit `0`: exit `20`, a timeout, a crash, any other status, or a
+missing `dep-cache.sh` prints one `::error title=Dependency cache trust gate::` annotation from a fixed template and
+exits 1 before any check, so no step runs.
 
 Then the pre-check. For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory
 or not owned by the runner user, it points that job's `GOMODCACHE` or `GOCACHE` at `$RUNNER_TEMP/garm-dep-cache/go/`

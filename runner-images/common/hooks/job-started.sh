@@ -124,29 +124,102 @@ fi
 # creates the cache directories as the runner user. It is the one hook that keeps
 # GITHUB_ENV, to point a damaged tool at a job-local directory.
 #
-# The gate is active when the runner has a dependency cache (GARM_DEP_CACHE_DIR)
-# and neither GARM_DEP_CACHE_TIER is "untrusted" nor GARM_DEP_CACHE_UNTRUSTED is
-# "allow", the rule dep-cache.sh applies. While it is, the job runs only when
-# dep-cache.sh exits 0: exit 20 (untrusted), a timeout, a crash, any other status
-# and a missing dep-cache.sh all fail the job with one annotation from a fixed
-# template, before any drop-in runs. The reason in it is rebuilt from a fixed set.
+# Whether the gate is active comes from the root-owned settings file the entrypoint
+# wrote before the runner started (read_dep_cache_conf below), never from the
+# environment. A missing, unreadable or malformed file fails the job at once with
+# one fixed annotation, whether or not the runner has a dependency cache: without
+# the file nothing can tell. The gate is active when the file names a mount point
+# and neither its tier is "untrusted" nor its untrusted mode "allow", the rule
+# dep-cache.sh applies. While it is, the job runs only when dep-cache.sh exits 0:
+# exit 20 (untrusted), a timeout, a crash, any other status and a missing
+# dep-cache.sh all fail the job with one annotation from a fixed template, before
+# any drop-in runs. The reason in it is rebuilt from a fixed set.
 #
 # Otherwise its output is parsed, never printed: only "Dependency cache:
 # redirected " followed by known tool names yields an annotation, and that
 # annotation is rebuilt from the validated names. Anything else is dropped. With
 # the gate inactive, a timeout, or the kill after it, prints one fixed line; any
 # other status is ignored.
-dep_gate=0
-if [ -n "${GARM_DEP_CACHE_DIR:-}" ] && [ "${GARM_DEP_CACHE_TIER:-}" != untrusted ] &&
-  [ "${GARM_DEP_CACHE_UNTRUSTED:-}" != allow ]; then
-  dep_gate=1
-fi
+# --- dep-cache.conf reader: keep identical in job-started.sh and dep-cache.sh ---
+# The runner entrypoint, as root and before the runner starts, writes the
+# provider's dependency cache settings to DEP_CACHE_CONF (ADR-008, Amendments):
+#   garm-dep-cache v1
+#   dir=<mount point, empty without a dependency cache>
+#   tools=<enabled tools>
+#   tier=<trusted|untrusted>
+#   untrusted=<fail|allow>
+#   trusted_events=<events>
+#   untrusted_actors=<actors>
+# The gate reads its inputs only from this file, never from the environment, which
+# the job's workflow must never be able to steer. read_dep_cache_conf sets conf_dir,
+# conf_tools, conf_tier, conf_mode, conf_events and conf_actors and returns 0, or
+# returns 1 when the file is missing or unreadable, is not a regular file owned by
+# DEP_CACHE_CONF_UID that no one else can write, lies in a directory someone else
+# can write, is larger than DEP_CACHE_CONF_MAX_BYTES, or is malformed in any way: a
+# wrong header, a missing, extra or reordered line, or a value outside its charset.
+readonly DEP_CACHE_CONF=/etc/garm/dep-cache.conf
+readonly DEP_CACHE_CONF_UID=0
+readonly DEP_CACHE_CONF_MAX_BYTES=8192
+readonly DEP_CACHE_CONF_HEADER="garm-dep-cache v1"
+
+# shellcheck disable=SC2034 # each script uses only some of the values
+read_dep_cache_conf() {
+  local f=$DEP_CACHE_CONF dir=${DEP_CACHE_CONF%/*} line want value i=0
+  local re_dir='^(/[^[:cntrl:]]*)?$' re_words='^[a-z_ ]*$' re_actors='^[][A-Za-z0-9 ._-]*$'
+  conf_dir="" conf_tools="" conf_tier="" conf_mode="" conf_events="" conf_actors=""
+  [ -n "$dir" ] && [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || return 1
+  # find, not stat: the same flags work with GNU and BSD find. -size -Nc is "fewer
+  # than N bytes".
+  [ -n "$(find "$dir" -prune -type d -user "$DEP_CACHE_CONF_UID" ! -perm -g+w ! -perm -o+w 2>/dev/null)" ] || return 1
+  [ -n "$(find "$f" -prune -type f -user "$DEP_CACHE_CONF_UID" ! -perm -g+w ! -perm -o+w \
+    -size -"$((DEP_CACHE_CONF_MAX_BYTES + 1))"c 2>/dev/null)" ] || return 1
+  set -- dir tools tier untrusted trusted_events untrusted_actors
+  while IFS= read -r line; do
+    if [ "$i" -eq 0 ]; then
+      [ "$line" = "$DEP_CACHE_CONF_HEADER" ] || return 1
+      i=1
+      continue
+    fi
+    [ "$#" -gt 0 ] || return 1
+    want=$1
+    shift
+    case "$line" in
+      "$want="*) value=${line#*=} ;;
+      *) return 1 ;;
+    esac
+    case "$want" in
+      dir) [[ "$value" =~ $re_dir ]] || return 1; conf_dir=$value ;;
+      tools) [[ "$value" =~ $re_words ]] || return 1; conf_tools=$value ;;
+      tier)
+        case "$value" in "" | trusted | untrusted) conf_tier=$value ;; *) return 1 ;; esac
+        ;;
+      untrusted)
+        case "$value" in "" | fail | allow) conf_mode=$value ;; *) return 1 ;; esac
+        ;;
+      trusted_events) [[ "$value" =~ $re_words ]] || return 1; conf_events=$value ;;
+      untrusted_actors) [[ "$value" =~ $re_actors ]] || return 1; conf_actors=$value ;;
+    esac
+  done <"$f" || return 1
+  [ "$i" -eq 1 ] && [ "$#" -eq 0 ]
+}
+# --- end of the dep-cache.conf reader ---
 
 # stop_untrusted REASON fails the job at the trust gate.
 stop_untrusted() {
+  if [ "$1" = config ]; then
+    annotate error "Dependency cache trust gate" "The runner's dependency cache settings ($DEP_CACHE_CONF) are missing, unreadable or malformed, so the trust gate cannot decide whether this job may use a cache the repository's trusted jobs share, and the job is stopped before its first step. The runner image's entrypoint writes the file as root before the runner starts; use an image whose stock entrypoint runs as root."
+    exit 1
+  fi
   annotate error "Dependency cache trust gate" "This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted ($1), so it is stopped before its first step. Run untrusted triggers on a pool with cache_tier = \"untrusted\" or without dep_cache."
   exit 1
 }
+
+read_dep_cache_conf || stop_untrusted config
+dep_gate=0
+if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
+  dep_gate=1
+fi
 
 if [ -f "$hooks_dir/dep-cache.sh" ]; then
   dep_rc=0
@@ -163,8 +236,9 @@ if [ -f "$hooks_dir/dep-cache.sh" ]; then
     dep_reason=check_failed
     if [ "$dep_rc" -eq "$DEP_GATE_EXIT" ]; then
       case "$dep_line" in
-        "Dependency cache: untrusted event" | "Dependency cache: untrusted actor" | \
-          "Dependency cache: untrusted fork" | "Dependency cache: untrusted payload")
+        "Dependency cache: untrusted config" | "Dependency cache: untrusted event" | \
+          "Dependency cache: untrusted actor" | "Dependency cache: untrusted fork" | \
+          "Dependency cache: untrusted payload")
           dep_reason=${dep_line#Dependency cache: untrusted }
           ;;
       esac

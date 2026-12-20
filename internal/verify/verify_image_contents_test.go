@@ -65,7 +65,9 @@ func TestVerifyRunnerImageContents(t *testing.T) {
 // dispatcher and its drop-ins are root-owned and mode 0755, the runner is told
 // to run the dispatcher, and the dispatcher, run the way the runner runs a hook
 // (bash --noprofile --norc -e -o pipefail, as the runner user), fails on a
-// store holding a 0-byte pnpm binary and passes on a healthy one.
+// store holding a 0-byte pnpm binary and passes on a healthy one. The entrypoint's
+// dependency cache settings file is root-owned and read-only, and the dispatcher
+// fails a job without it.
 func verifyJobStartedHooks(t *testing.T, tag string) {
 	t.Helper()
 	const hook = "/opt/garm/hooks/job-started.sh"
@@ -91,8 +93,22 @@ func verifyJobStartedHooks(t *testing.T, tag string) {
 		"d=$s/v11/links/@pnpm/exe/11.7.0/aaaa/node_modules/@pnpm/exe; mkdir -p \"$d\"; " +
 		"printf x > \"$d/pnpm\"; " +
 		"export pnpm_config_store_dir=$s; run() { bash --noprofile --norc -e -o pipefail " + hook + "; }; "
+	// The dependency cache settings file the dispatcher reads is written by the real
+	// entrypoint, as root, before the runner starts (ADR-008, Amendments): write it
+	// the same way, then run the hook as the runner user.
 	runner := func(script string) (string, error) {
-		return dockerTry("run", "--rm", "--user", "runner", "--entrypoint", "bash", tag, "-c", plant+script)
+		return dockerTry("run", "--rm", "--entrypoint", "bash", "-e", "HOOK_SCRIPT="+plant+script, tag, "-c",
+			`source /entrypoint.sh && write_dep_cache_conf 2>/dev/null && exec gosu runner bash -c "$HOOK_SCRIPT"`)
+	}
+	conf, err := dockerTry("run", "--rm", "--entrypoint", "bash", tag, "-c",
+		`source /entrypoint.sh && write_dep_cache_conf 2>/dev/null && stat -c '%U:%G %a' /etc/garm /etc/garm/dep-cache.conf`)
+	if err != nil || strings.TrimSpace(conf) != "root:root 755\nroot:root 444" {
+		t.Errorf("dependency cache settings: %v\n%s, want root:root 755 and root:root 444", err, conf)
+	}
+	// Without the file the hook fails every job.
+	if out, err := dockerTry("run", "--rm", "--user", "runner", "--entrypoint", "bash", tag, "-c", plant+"run"); err == nil ||
+		!strings.Contains(out, "::error title=Dependency cache trust gate::The runner's dependency cache settings") {
+		t.Errorf("hook did not fail closed without the dependency cache settings: %v\n%s", err, out)
 	}
 	if out, err := runner("run"); err != nil {
 		t.Errorf("hook failed on a healthy store: %v\n%s", err, out)
