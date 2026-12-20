@@ -31,10 +31,9 @@ func newDepCacheProvider(t *testing.T) (*Provider, *docker.FakeClient, *testCloc
 		spec.LabelDepCacheCapability: "1",
 	}
 	fake.PresentImages[depCacheTestImage] = true
-	p.cfg.DepCache = config.DepCache{
-		Enabled: true, AllowedTools: []string{config.DepToolGo},
-		Path: "/opt/dep-cache", Generation: "1", RotateDays: 30,
-	}
+	dc := config.DefaultDepCache()
+	dc.Enabled = true
+	p.cfg.DepCache = dc
 	p.cfg.HostGC = config.DefaultHostGC()
 	p.cfg.HostGC.Mode = config.HostGCModeAct
 	p.configPath = hostGCTestConfigPath
@@ -64,12 +63,21 @@ func runnerOf(t *testing.T, fake *docker.FakeClient, instance string) container.
 
 func expectedDepsVolume(t *testing.T, p *Provider, clk *testClock, osKey string) string {
 	t.Helper()
+	return expectedTierDepsVolume(t, p, clk, osKey, spec.CacheTierTrusted, "")
+}
+
+// expectedTierDepsVolume is the deps volume of cacheRepoURL on a tier, with a pool key
+// when poolKey is set.
+func expectedTierDepsVolume(t *testing.T, p *Provider, clk *testClock, osKey string, tier spec.CacheTier, poolKey string) string {
+	t.Helper()
 	dc := p.cfg.DepCache
-	epoch, err := spec.DepEpoch(clk.now(), spec.RepoURLDigest(cacheRepoURL), dc.RotateDays)
+	rotate := dc.RotateDaysFor(tier.Untrusted())
+	epoch, err := spec.DepEpoch(clk.now(), spec.RepoURLDigest(cacheRepoURL), rotate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return spec.DepsVolumeName(spec.RepoKey(cacheRepoURL), osKey, dc.Generation, dc.RotateDays, epoch)
+	id := spec.CacheVolumeIdentity{RepoKey: spec.RepoKey(cacheRepoURL), OSKey: osKey, Tier: tier}
+	return spec.DepsVolumeName(id, spec.DepsKey{Generation: dc.Generation, RotateDays: rotate, Epoch: epoch, PoolKey: poolKey})
 }
 
 func TestCreateInstanceMountsTheGoDependencyCache(t *testing.T) {
@@ -99,9 +107,19 @@ func TestCreateInstanceMountsTheGoDependencyCache(t *testing.T) {
 	if !ok || m.Name != want || !m.RW {
 		t.Fatalf("dep cache mount = %+v (found %v), want %s read-write", m, ok, want)
 	}
+	if v.Labels[spec.LabelCacheTier] != "trusted" {
+		t.Errorf("deps volume tier label = %q, want trusted", v.Labels[spec.LabelCacheTier])
+	}
+	if _, ok := v.Labels[spec.LabelPoolKey]; ok {
+		t.Error("a repository-scoped deps volume carries a pool key")
+	}
 	for _, kv := range []string{
 		"GARM_DEP_CACHE_DIR=/opt/dep-cache",
 		"GARM_DEP_CACHE_TOOLS=go",
+		"GARM_DEP_CACHE_TIER=trusted",
+		"GARM_DEP_CACHE_UNTRUSTED=fail",
+		"GARM_DEP_CACHE_TRUSTED_EVENTS=push schedule workflow_dispatch merge_group pull_request",
+		"GARM_DEP_CACHE_UNTRUSTED_ACTORS=dependabot[bot] renovate[bot]",
 		"GOMODCACHE=/opt/dep-cache/go/mod",
 		"GOCACHE=/opt/dep-cache/go/build",
 	} {
@@ -154,10 +172,11 @@ func TestExtraEnvGoCachesPassWithoutTheDependencyCache(t *testing.T) {
 // dependency cache variable.
 func TestDependencyCacheIneligibleCreates(t *testing.T) {
 	tests := []struct {
-		name    string
-		repoURL string
-		specs   string
-		setup   func(t *testing.T, p *Provider, fake *docker.FakeClient)
+		name     string
+		repoURL  string
+		specs    string
+		setup    func(t *testing.T, p *Provider, fake *docker.FakeClient)
+		noPoolID bool
 	}{
 		{name: "not requested", specs: `{}`},
 		{name: "empty request", specs: `{"dep_cache": []}`},
@@ -169,6 +188,18 @@ func TestDependencyCacheIneligibleCreates(t *testing.T) {
 		}},
 		{name: "tool outside allowed_tools", specs: `{"dep_cache": ["go", "pip"]}`},
 		{name: "organization pool without allow_org_shared", repoURL: "https://github.com/example-org"},
+		{name: "organization pool with only the cache's allow_org_shared", repoURL: "https://github.com/example-org",
+			setup: func(_ *testing.T, p *Provider, _ *docker.FakeClient) { p.cfg.Cache.AllowOrgShared = true }},
+		{name: "organization pool with only the dependency cache's allow_org_shared", repoURL: "https://github.com/example-org",
+			setup: func(_ *testing.T, p *Provider, _ *docker.FakeClient) { p.cfg.DepCache.AllowOrgShared = true }},
+		{name: "pool scope without a pool ID", setup: func(_ *testing.T, p *Provider, _ *docker.FakeClient) {
+			p.cfg.DepCache.Scope = config.DepCacheScopePool
+		}, noPoolID: true},
+		{name: "untrusted tier, host GC in log mode", specs: `{"dep_cache": ["go"], "cache_tier": "untrusted"}`,
+			setup: func(_ *testing.T, p *Provider, _ *docker.FakeClient) {
+				p.cfg.DepCache.RotateDays = 0
+				p.cfg.HostGC.Mode = config.HostGCModeLog
+			}},
 		{name: "image without the capability label", setup: func(_ *testing.T, _ *Provider, fake *docker.FakeClient) {
 			fake.ImageLabels[depCacheTestImage] = map[string]string{spec.LabelOSRelease: testOSKey}
 		}},
@@ -203,6 +234,9 @@ func TestDependencyCacheIneligibleCreates(t *testing.T) {
 			}
 			b := cacheBootstrap("inel-job", repoURL, srv.URL)
 			b.ExtraSpecs = json.RawMessage(specs)
+			if tt.noPoolID {
+				b.PoolID = ""
+			}
 			if _, err := p.CreateInstance(context.Background(), b); err != nil {
 				t.Fatalf("an ineligible create failed: %v", err)
 			}
@@ -235,7 +269,7 @@ func TestDependencyCacheWithoutRotationNeedsNoRounds(t *testing.T) {
 	if _, err := p.CreateInstance(context.Background(), depBootstrap("dep-norot", srv.URL, "")); err != nil {
 		t.Fatalf("CreateInstance: %v", err)
 	}
-	want := spec.DepsVolumeName(spec.RepoKey(cacheRepoURL), testOSKey, "1", 0, 0)
+	want := spec.DepsVolumeName(spec.CacheVolumeIdentity{RepoKey: spec.RepoKey(cacheRepoURL), OSKey: testOSKey}, spec.DepsKey{Generation: "1"})
 	if got := cacheVolsByKind(t, fake, spec.CacheKindDeps); !slices.Equal(got, []string{want}) {
 		t.Fatalf("deps volumes = %v, want [%s]", got, want)
 	}
@@ -334,14 +368,170 @@ func TestDependencyCacheEvictedBeforePinFailsClosed(t *testing.T) {
 	}
 }
 
+// An untrusted-tier pool gets its own deps volume, at the untrusted rotation, and an
+// ungated environment; its toolcache and pnpm store are its own as well.
+func TestUntrustedTierGetsItsOwnCaches(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	p, fake, clk := newDepCacheProvider(t)
+
+	if _, err := p.CreateInstance(context.Background(), depBootstrap("trusted-job", srv.URL, "")); err != nil {
+		t.Fatalf("CreateInstance trusted: %v", err)
+	}
+	if _, err := p.CreateInstance(context.Background(), depBootstrap("untrusted-job", srv.URL, `, "cache_tier": "untrusted"`)); err != nil {
+		t.Fatalf("CreateInstance untrusted: %v", err)
+	}
+
+	wantTrusted := expectedDepsVolume(t, p, clk, testOSKey)
+	wantUntrusted := expectedTierDepsVolume(t, p, clk, testOSKey, spec.CacheTierUntrusted, "")
+	if !strings.HasSuffix(wantUntrusted, "-r7-e"+strconv.FormatInt(mustEpoch(t, clk, 7), 10)+"-u") {
+		t.Fatalf("untrusted deps volume %s does not carry the 7-day rotation and the tier suffix", wantUntrusted)
+	}
+	got := cacheVolsByKind(t, fake, spec.CacheKindDeps)
+	slices.Sort(got)
+	want := []string{wantTrusted, wantUntrusted}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("deps volumes = %v, want %v", got, want)
+	}
+
+	tr, un := runnerOf(t, fake, "trusted-job"), runnerOf(t, fake, "untrusted-job")
+	if m, _ := mountAt(un, "/opt/dep-cache"); m.Name != wantUntrusted {
+		t.Fatalf("untrusted runner mounts %q, want %s", m.Name, wantUntrusted)
+	}
+	if !envHas(un, "GARM_DEP_CACHE_TIER=untrusted") || !envHas(tr, "GARM_DEP_CACHE_TIER=trusted") {
+		t.Fatal("the tier variable does not follow the pool's tier")
+	}
+	tcT, _ := mountAt(tr, p.cfg.Cache.ToolcachePath)
+	tcU, _ := mountAt(un, p.cfg.Cache.ToolcachePath)
+	if tcT.Name == "" || tcU.Name == "" || tcT.Name == tcU.Name {
+		t.Fatalf("toolcache volumes %q and %q, want one per tier", tcT.Name, tcU.Name)
+	}
+	if tcU.Name != tcT.Name+"-u" {
+		t.Fatalf("untrusted toolcache %q, want %q", tcU.Name, tcT.Name+"-u")
+	}
+	if v, _ := volByName(t, fake, tcU.Name); v.Labels[spec.LabelCacheTier] != "untrusted" {
+		t.Fatalf("untrusted toolcache labels = %v", v.Labels)
+	}
+	if v, _ := volByName(t, fake, tcT.Name); v.Labels[spec.LabelCacheTier] != "" {
+		t.Fatalf("trusted toolcache carries a tier label: %v", v.Labels)
+	}
+}
+
+// A trusted-tier create never adopts an untrusted-tier toolcache, even when it is the
+// only volume of the repository: it creates its own.
+func TestTrustedTierNeverAdoptsAnUntrustedToolcache(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	p, fake, _ := newDepCacheProvider(t)
+
+	if _, err := p.CreateInstance(context.Background(), depBootstrap("untrusted-first", srv.URL, `, "cache_tier": "untrusted"`)); err != nil {
+		t.Fatalf("CreateInstance untrusted: %v", err)
+	}
+	b := cacheBootstrap("trusted-second", cacheRepoURL, srv.URL)
+	if _, err := p.CreateInstance(context.Background(), b); err != nil {
+		t.Fatalf("CreateInstance trusted: %v", err)
+	}
+	un, _ := mountAt(runnerOf(t, fake, "untrusted-first"), p.cfg.Cache.ToolcachePath)
+	tr, _ := mountAt(runnerOf(t, fake, "trusted-second"), p.cfg.Cache.ToolcachePath)
+	if tr.Name == "" || tr.Name == un.Name {
+		t.Fatalf("the trusted runner mounts %q, the untrusted one %q", tr.Name, un.Name)
+	}
+}
+
+// With the pool scope each pool has its own deps volume.
+func TestPoolScopedDependencyCache(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	p, fake, clk := newDepCacheProvider(t)
+	p.cfg.DepCache.Scope = config.DepCacheScopePool
+
+	a := depBootstrap("pool-a", srv.URL, "")
+	b := depBootstrap("pool-b", srv.URL, "")
+	b.PoolID = "pool-other"
+	for _, bs := range []params.BootstrapInstance{a, b} {
+		if _, err := p.CreateInstance(context.Background(), bs); err != nil {
+			t.Fatalf("CreateInstance %s: %v", bs.Name, err)
+		}
+	}
+	want := []string{
+		expectedTierDepsVolume(t, p, clk, testOSKey, spec.CacheTierTrusted, spec.DepPoolKey(a.PoolID)),
+		expectedTierDepsVolume(t, p, clk, testOSKey, spec.CacheTierTrusted, spec.DepPoolKey(b.PoolID)),
+	}
+	got := cacheVolsByKind(t, fake, spec.CacheKindDeps)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("deps volumes = %v, want %v", got, want)
+	}
+	v, _ := volByName(t, fake, want[0])
+	if v.Labels[spec.LabelPoolKey] == "" {
+		t.Fatalf("a pool-scoped deps volume lacks its pool key: %v", v.Labels)
+	}
+}
+
+// An organization pool gets a dependency cache only with both allow_org_shared
+// switches.
+func TestOrganizationDependencyCacheNeedsBothSwitches(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	p, fake, _ := newDepCacheProvider(t)
+	p.cfg.Cache.AllowOrgShared = true
+	p.cfg.DepCache.AllowOrgShared = true
+
+	b := cacheBootstrap("org-job", "https://github.com/example-org", srv.URL)
+	b.ExtraSpecs = json.RawMessage(`{"dep_cache": ["go"]}`)
+	if _, err := p.CreateInstance(context.Background(), b); err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	if got := cacheVolsByKind(t, fake, spec.CacheKindDeps); len(got) != 1 {
+		t.Fatalf("deps volumes = %v, want one", got)
+	}
+}
+
+// The gate variable follows [dep_cache].untrusted on the trusted tier.
+func TestDependencyCacheGateAllow(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	p, fake, _ := newDepCacheProvider(t)
+	p.cfg.DepCache.Untrusted = config.DepCacheUntrustedAllow
+
+	if _, err := p.CreateInstance(context.Background(), depBootstrap("allow-job", srv.URL, "")); err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	if c := runnerOf(t, fake, "allow-job"); !envHas(c, "GARM_DEP_CACHE_UNTRUSTED=allow") {
+		t.Fatalf("runner env lacks GARM_DEP_CACHE_UNTRUSTED=allow: %v", c.Config.Env)
+	}
+}
+
+func mustEpoch(t *testing.T, clk *testClock, rotate int) int64 {
+	t.Helper()
+	e, err := spec.DepEpoch(clk.now(), spec.RepoURLDigest(cacheRepoURL), rotate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
 func TestValidatePoolInfoReportsDepCache(t *testing.T) {
 	p, _, _ := newDepCacheProvider(t)
 	if err := p.ValidatePoolInfo(context.Background(), "", "", "", `{"dep_cache": ["go"]}`); err != nil {
 		t.Errorf("dep_cache go with the ceiling on = %v, want nil", err)
 	}
 	if err := p.ValidatePoolInfo(context.Background(), "", "", "", `{"dep_cache": ["npm"]}`); err == nil || !strings.Contains(err.Error(), "fork pull requests") {
-		t.Errorf("dep_cache npm = %v, want a rejection that states the trust requirement", err)
+		t.Errorf("dep_cache npm = %v, want a rejection that states the trust gate", err)
 	}
+	if err := p.ValidatePoolInfo(context.Background(), "", "", "", `{"dep_cache": ["go"], "cache_tier": "untrusted"}`); err != nil {
+		t.Errorf("dep_cache go on the untrusted tier with act = %v, want nil", err)
+	}
+	if err := p.ValidatePoolInfo(context.Background(), "", "", "", `{"cache_tier": "public"}`); err == nil {
+		t.Error("an unknown cache_tier was accepted")
+	}
+	p.cfg.HostGC.Mode = config.HostGCModeLog
+	if err := p.ValidatePoolInfo(context.Background(), "", "", "", `{"dep_cache": ["go"], "cache_tier": "untrusted"}`); err == nil {
+		t.Error("dep_cache on the untrusted tier without act was accepted")
+	}
+	p.cfg.HostGC.Mode = config.HostGCModeAct
 	p.cfg.DepCache.Enabled = false
 	if err := p.ValidatePoolInfo(context.Background(), "", "", "", `{"dep_cache": ["go"]}`); err == nil {
 		t.Error("dep_cache with the ceiling off was accepted")

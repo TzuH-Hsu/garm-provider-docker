@@ -43,17 +43,19 @@ type Protection struct {
 	AllowUnpinnedDind   bool             `json:"allow_unpinned_dind_image,omitempty"`
 	Images              []ProtectedImage `json:"images"`
 	Incomplete          bool             `json:"incomplete,omitempty"`
-	// DepCache is the entry's dependency cache pair, set only when [dep_cache] is
-	// enabled (ADR-008, Rotation and reclaim). A record without it protects no deps
-	// volume.
-	DepCache *DepCachePair `json:"dep_cache,omitempty"`
+	// DepCache is the entry's dependency cache tuples, one per tier, set only when
+	// [dep_cache] is enabled (ADR-008, Rotation and reclaim). A record without them
+	// protects no deps volume.
+	DepCache []DepCacheTuple `json:"dep_cache,omitempty"`
 }
 
-// DepCachePair is one entry's dependency cache generation and effective rotation. The
-// set keeps pairs whole, so a deps volume is protected only by one entry's pair, never
-// by a generation from one entry and a rotation from another.
-type DepCachePair struct {
+// DepCacheTuple is one entry's dependency cache generation, tier and that tier's
+// effective rotation. The set keeps tuples whole, so a deps volume is protected only
+// by one entry's tuple, never by a generation from one entry and a rotation from
+// another.
+type DepCacheTuple struct {
 	Generation string `json:"generation"`
+	Tier       string `json:"tier"`
 	RotateDays int    `json:"rotate_days"`
 }
 
@@ -69,6 +71,11 @@ func (p Protection) Fingerprint() string {
 func (p Protection) canonical() Protection {
 	c := p
 	c.Images = slices.Clone(p.Images)
+	c.DepCache = slices.Clone(p.DepCache)
+	slices.SortFunc(c.DepCache, func(a, b DepCacheTuple) int {
+		return strings.Compare(a.Tier+"\x00"+a.Generation+"\x00"+strconv.Itoa(a.RotateDays),
+			b.Tier+"\x00"+b.Generation+"\x00"+strconv.Itoa(b.RotateDays))
+	})
 	slices.SortFunc(c.Images, func(a, b ProtectedImage) int {
 		return strings.Compare(a.Lineage+"\x00"+a.Ref, b.Lineage+"\x00"+b.Ref)
 	})
@@ -140,8 +147,8 @@ type ProtectionSet struct {
 	ImageIDs map[string]bool
 	// AllowUnpinned lists the controllers with a live record that relaxes pinning.
 	AllowUnpinned map[string]bool
-	// DepPairs are the dependency cache pairs of the live records.
-	DepPairs map[DepCachePair]bool
+	// DepTuples are the dependency cache tuples of the live records.
+	DepTuples map[DepCacheTuple]bool
 }
 
 // MergeProtection builds the protection set at now from the listed records and the
@@ -154,7 +161,7 @@ func MergeProtection(records []ListedProtection, activeControllers []string, now
 		OSKeys:        map[string]bool{},
 		ImageIDs:      map[string]bool{},
 		AllowUnpinned: map[string]bool{},
-		DepPairs:      map[DepCachePair]bool{},
+		DepTuples:     map[DepCacheTuple]bool{},
 	}
 	published := map[string]bool{}
 	stale, incomplete := false, false
@@ -197,8 +204,8 @@ func (s ProtectionSet) add(r ListedProtection) {
 	if p.PnpmMajor != "" {
 		s.PnpmMajors[p.PnpmMajor] = true
 	}
-	if p.DepCache != nil {
-		s.DepPairs[*p.DepCache] = true
+	for _, t := range p.DepCache {
+		s.DepTuples[t] = true
 	}
 	if p.AllowUnpinnedRunner || p.AllowUnpinnedDind {
 		s.AllowUnpinned[r.ControllerID] = true
@@ -216,7 +223,8 @@ func (s ProtectionSet) add(r ListedProtection) {
 // ProtectsVolume reports whether a cache volume's identity is still selected by some
 // live entry at the daemon time now: a toolcache by its generation and OS key, a pnpm
 // store by its major and OS key, an externals volume by its image's content ID, a deps
-// volume by its pair, OS key and epoch (protectsDeps). Any other kind, or a label set
+// volume by its tuple, OS key and epoch (protectsDeps). A cache tier on a toolcache or
+// pnpm volume does not change how it is protected. Any other kind, or a label set
 // missing its identity, counts as protected, so it is never superseded.
 func (s ProtectionSet) ProtectsVolume(labels map[string]string, now time.Time) bool {
 	switch spec.CacheKind(labels[spec.LabelCacheKind]) {
@@ -244,18 +252,23 @@ func (s ProtectionSet) bothKnown(salts map[string]bool, salt, osKey string) bool
 }
 
 // protectsDeps reports whether a deps volume is still selected (ADR-008, Rotation and
-// reclaim): its generation and rotation are one live record's pair, its OS key is in
-// the set, and its epoch is the current one for its repository at now or the next.
-// With rotation off there is one epoch, which is always current. A label that is
-// missing or cannot be parsed cannot be matched, so the volume counts as protected.
+// reclaim): its generation, tier and rotation are one live record's tuple, its OS key
+// is in the set, and its epoch is the current one for its repository at now or the
+// next. With rotation off there is one epoch, which is always current. The pool key
+// adds nothing. A label that is missing or cannot be parsed cannot be matched, so the
+// volume counts as protected.
 func (s ProtectionSet) protectsDeps(labels map[string]string, now time.Time) bool {
 	gen, osKey, digest := labels[spec.LabelDepGeneration], labels[spec.LabelOSRelease], labels[spec.LabelRepoURLDigest]
+	tier := labels[spec.LabelCacheTier]
 	rotate, rerr := strconv.Atoi(labels[spec.LabelDepRotate])
 	epoch, eerr := strconv.ParseInt(labels[spec.LabelDepEpoch], 10, 64)
 	if gen == "" || osKey == "" || digest == "" || rerr != nil || eerr != nil || rotate < 0 {
 		return true
 	}
-	if !s.DepPairs[DepCachePair{Generation: gen, RotateDays: rotate}] || !s.OSKeys[osKey] {
+	if tier != string(spec.CacheTierTrusted) && tier != string(spec.CacheTierUntrusted) {
+		return true
+	}
+	if !s.DepTuples[DepCacheTuple{Generation: gen, Tier: tier, RotateDays: rotate}] || !s.OSKeys[osKey] {
 		return false
 	}
 	if rotate == 0 {

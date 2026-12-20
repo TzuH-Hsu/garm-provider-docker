@@ -14,8 +14,9 @@ const depBacklogPeriods = 2
 // DepBacklog summarises the superseded deps volumes with rotation on that a round has
 // not emptied (ADR-008, Rotation and reclaim). The round logs one WARN line from it.
 type DepBacklog struct {
-	// Keys counts the (repository, OS release, generation, rotation) keys that warrant
-	// the warning: more than one unemptied volume, or one at least two epochs behind.
+	// Keys counts the (repository, OS release, tier, generation, rotation, pool) keys
+	// that warrant the warning: more than one unemptied volume, or one at least two
+	// epochs behind.
 	Keys int
 	// Total counts the unemptied superseded volumes of those keys.
 	Total int
@@ -29,8 +30,8 @@ type DepBacklog struct {
 
 // depBacklogKey is a deps volume's key without the epoch.
 type depBacklogKey struct {
-	repo, osKey, generation string
-	rotate                  int
+	repo, osKey, tier, generation, poolKey string
+	rotate                                 int
 }
 
 // depBacklogEntry is one key's unemptied superseded volumes.
@@ -102,6 +103,9 @@ func depBacklogCandidate(v CacheVolume, events map[string]Record, now time.Time,
 	if err != nil || now.Sub(replaced) < grace {
 		return depBacklogKey{}, 0, 0, false
 	}
-	key := depBacklogKey{repo: l[spec.LabelRepo], osKey: l[spec.LabelOSRelease], generation: l[spec.LabelDepGeneration], rotate: rotate}
+	key := depBacklogKey{
+		repo: l[spec.LabelRepo], osKey: l[spec.LabelOSRelease], tier: l[spec.LabelCacheTier],
+		generation: l[spec.LabelDepGeneration], poolKey: l[spec.LabelPoolKey], rotate: rotate,
+	}
 	return key, epoch, current - epoch, true
 }

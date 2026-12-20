@@ -190,7 +190,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 
 	// Cache volumes carry no instance name or nonce, so a rollback leaves them warm for
 	// the next job.
-	plan, err := p.planCaches(ctx, bootstrap, runnerImage)
+	plan, err := p.planCaches(ctx, bootstrap, runnerImage, resolved.CacheTier)
 	if err != nil {
 		return guarded(err)
 	}
@@ -202,6 +202,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		bootstrap:   bootstrap,
 		runnerImage: runnerImage,
 		tools:       resolved.DepCacheTools,
+		tier:        resolved.CacheTier,
 		nonce:       nonce,
 	})
 	if err != nil {

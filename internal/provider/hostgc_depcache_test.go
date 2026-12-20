@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,45 +18,100 @@ const depRoundOSKey = "ubuntu-24.04"
 // withDepCacheRound turns [dep_cache] on for go at a 30-day rotation and labels the
 // runner image with the OS key the seeded deps volumes carry.
 func withDepCacheRound(p *Provider, fake *docker.FakeClient) {
-	p.cfg.DepCache = config.DepCache{
-		Enabled: true, AllowedTools: []string{config.DepToolGo},
-		Path: "/opt/dep-cache", Generation: "1", RotateDays: 30,
-	}
+	dc := config.DefaultDepCache()
+	dc.Enabled = true
+	p.cfg.DepCache = dc
 	fake.ImageLabels[p.cfg.RunnerImage] = map[string]string{spec.LabelOSRelease: depRoundOSKey}
 }
 
-// seedDepsVolume seeds a deps volume of cacheRepoURL at the given epoch and returns
-// its name.
+// seedDepsVolume seeds a trusted-tier deps volume of cacheRepoURL at the given epoch
+// and returns its name.
 func seedDepsVolume(t *testing.T, p *Provider, fake *docker.FakeClient, gen string, rotate int, epoch int64) string {
+	t.Helper()
+	return seedTierDepsVolume(t, p, fake, spec.CacheTierTrusted, gen, rotate, epoch)
+}
+
+// seedTierDepsVolume is seedDepsVolume on a tier.
+func seedTierDepsVolume(t *testing.T, p *Provider, fake *docker.FakeClient, tier spec.CacheTier, gen string, rotate int, epoch int64) string {
 	t.Helper()
 	id := spec.CacheVolumeIdentity{
 		ControllerID: p.controllerID, RepoKey: spec.RepoKey(cacheRepoURL),
-		RepoURLDigest: spec.RepoURLDigest(cacheRepoURL), OSKey: depRoundOSKey,
+		RepoURLDigest: spec.RepoURLDigest(cacheRepoURL), OSKey: depRoundOSKey, Tier: tier,
 	}
-	name := spec.DepsVolumeName(id.RepoKey, id.OSKey, gen, rotate, epoch)
-	seedVol(t, fake, name, id.DepsLabels(gen, rotate, epoch, time.Unix(0, 0)))
+	key := spec.DepsKey{Generation: gen, RotateDays: rotate, Epoch: epoch}
+	name := spec.DepsVolumeName(id, key)
+	seedVol(t, fake, name, id.DepsLabels(key, time.Unix(0, 0)))
 	return name
 }
 
 func currentDepEpoch(t *testing.T, clk *testClock) int64 {
 	t.Helper()
-	e, err := spec.DepEpoch(clk.now(), spec.RepoURLDigest(cacheRepoURL), 30)
+	return depEpochAt(t, clk, 30)
+}
+
+func depEpochAt(t *testing.T, clk *testClock, rotate int) int64 {
+	t.Helper()
+	e, err := spec.DepEpoch(clk.now(), spec.RepoURLDigest(cacheRepoURL), rotate)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return e
 }
 
-func TestProtectionRecordCarriesTheDepCachePair(t *testing.T) {
+func TestProtectionRecordCarriesOneDepCacheTuplePerTier(t *testing.T) {
 	p, fake, _, _ := newHostGCProvider(t)
 	prot, _ := p.currentProtection(context.Background())
 	if prot.DepCache != nil {
 		t.Fatalf("a record with [dep_cache] off carries %v", prot.DepCache)
 	}
 	withDepCacheRound(p, fake)
+	p.cfg.DepCache.UntrustedRotateDays = 14
 	prot, _ = p.currentProtection(context.Background())
-	if prot.DepCache == nil || *prot.DepCache != (hostgc.DepCachePair{Generation: "1", RotateDays: 30}) {
-		t.Fatalf("record pair = %v, want generation 1, rotation 30", prot.DepCache)
+	want := []hostgc.DepCacheTuple{
+		{Generation: "1", Tier: "trusted", RotateDays: 30},
+		{Generation: "1", Tier: "untrusted", RotateDays: 14},
+	}
+	if !slices.Equal(prot.DepCache, want) {
+		t.Fatalf("record tuples = %v, want %v", prot.DepCache, want)
+	}
+}
+
+// The untrusted tier rotates on its own period: act mode wipes its previous week's
+// volume and keeps the trusted tier's volume of the same repository.
+func TestHostGCActWipesASupersededUntrustedDepsVolume(t *testing.T) {
+	p, fake, clk, w := newActProvider(t)
+	withDepCacheRound(p, fake)
+	e7 := depEpochAt(t, clk, 7)
+	prev := seedTierDepsVolume(t, p, fake, spec.CacheTierUntrusted, "1", 7, e7-1)
+	cur := seedTierDepsVolume(t, p, fake, spec.CacheTierUntrusted, "1", 7, e7)
+	trustedCur := seedDepsVolume(t, p, fake, "1", 30, currentDepEpoch(t, clk))
+
+	eligibleAfterGrace(t, p, fake, clk)
+	if depEpochAt(t, clk, 7) != e7 {
+		t.Fatal("the grace moved the clock across an epoch boundary; pick another start")
+	}
+	runRound(t, p, fake, clk)
+	if got := w.wipes(); len(got) != 1 || got[0] != hostgc.WipeHelperName(prev) {
+		t.Fatalf("wipes = %v, want only %s", got, prev)
+	}
+	for _, v := range []string{cur, trustedCur} {
+		if !volPresent(t, fake, v) {
+			t.Fatalf("%s was removed", v)
+		}
+	}
+}
+
+// An untrusted-tier volume that carries the trusted tier's rotation is no tier's
+// current volume, so a round supersedes it.
+func TestHostGCDoesNotProtectAnUntrustedDepsVolumeByTheTrustedTuple(t *testing.T) {
+	p, fake, clk, w := newActProvider(t)
+	withDepCacheRound(p, fake)
+	stray := seedTierDepsVolume(t, p, fake, spec.CacheTierUntrusted, "1", 30, currentDepEpoch(t, clk))
+
+	eligibleAfterGrace(t, p, fake, clk)
+	runRound(t, p, fake, clk)
+	if got := w.wipes(); len(got) != 1 || got[0] != hostgc.WipeHelperName(stray) {
+		t.Fatalf("wipes = %v, want %s", got, stray)
 	}
 }
 

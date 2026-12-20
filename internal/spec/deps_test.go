@@ -18,25 +18,59 @@ func day(d int64, h int) time.Time {
 }
 
 func TestDepsVolumeName(t *testing.T) {
-	got := DepsVolumeName("example-repo-0123", "ubuntu-24.04", "1", 30, 694)
-	want := "garm-cache-deps-example-repo-0123-ubuntu-24.04-1-r30-e694"
-	if got != want {
-		t.Fatalf("DepsVolumeName = %q, want %q", got, want)
+	base := CacheVolumeIdentity{RepoKey: "example-repo-0123", OSKey: "ubuntu-24.04"}
+	untrusted := base
+	untrusted.Tier = CacheTierUntrusted
+	tests := []struct {
+		name string
+		id   CacheVolumeIdentity
+		key  DepsKey
+		want string
+	}{
+		{"trusted, repository scope", base, DepsKey{Generation: "1", RotateDays: 30, Epoch: 694},
+			"garm-cache-deps-example-repo-0123-ubuntu-24.04-1-r30-e694"},
+		{"untrusted tier", untrusted, DepsKey{Generation: "1", RotateDays: 7, Epoch: 2977},
+			"garm-cache-deps-example-repo-0123-ubuntu-24.04-1-r7-e2977-u"},
+		{"pool scope", base, DepsKey{Generation: "2", RotateDays: 0, Epoch: 0, PoolKey: "0a1b2c3d"},
+			"garm-cache-deps-example-repo-0123-ubuntu-24.04-2-r0-e0-p0a1b2c3d"},
+		{"pool scope, untrusted tier", untrusted, DepsKey{Generation: "1", RotateDays: 7, Epoch: 1, PoolKey: "0a1b2c3d"},
+			"garm-cache-deps-example-repo-0123-ubuntu-24.04-1-r7-e1-p0a1b2c3d-u"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := DepsVolumeName(tt.id, tt.key); got != tt.want {
+				t.Fatalf("DepsVolumeName = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
 // The longest name ADR-008 allows stays under the 255-byte limit: a full repokey, a
-// 64-character OS key, a 32-character generation, a 3-digit rotation, a 5-digit epoch
-// and a reconcile suffix.
+// 64-character OS key, a 32-character generation, a 3-digit rotation, a 5-digit epoch,
+// a pool key, the untrusted suffix and a reconcile suffix.
 func TestDepsVolumeNameLongestFits(t *testing.T) {
 	repoKey := strings.Repeat("s", repoSlugMaxLen) + "-" + strings.Repeat("a", repoKeyHashLen)
-	name := DepsVolumeName(repoKey, strings.Repeat("o", 64), strings.Repeat("g", 32), 365, 99999)
+	id := CacheVolumeIdentity{RepoKey: repoKey, OSKey: strings.Repeat("o", 64), Tier: CacheTierUntrusted}
+	name := DepsVolumeName(id, DepsKey{Generation: strings.Repeat("g", 32), RotateDays: 365, Epoch: 99999, PoolKey: DepPoolKey("p")})
 	name = AlternateCacheVolumeName(name, 1)
 	if err := ValidateDerivedName("deps cache volume", name); err != nil {
 		t.Fatalf("the longest deps volume name is rejected: %v", err)
 	}
-	if len(name) != 209 {
-		t.Fatalf("the longest deps volume name is %d bytes, want the 209 ADR-008 computes", len(name))
+	if len(name) != 221 {
+		t.Fatalf("the longest deps volume name is %d bytes, want the 221 ADR-008 computes", len(name))
+	}
+}
+
+func TestDepPoolKey(t *testing.T) {
+	k := DepPoolKey("4c2c0f0e-0d4a-4a52-9a0e-2f6c1f0b8f3a")
+	if len(k) != 8 || strings.Trim(k, "0123456789abcdef") != "" {
+		t.Fatalf("DepPoolKey = %q, want 8 lowercase hex characters", k)
+	}
+	if k == DepPoolKey("another-pool") {
+		t.Fatal("two pools share a pool key")
+	}
+	if k != DepPoolKey("4c2c0f0e-0d4a-4a52-9a0e-2f6c1f0b8f3a") {
+		t.Fatal("DepPoolKey is not deterministic")
 	}
 }
 
@@ -129,8 +163,7 @@ func TestDepEpochStartIsTheBoundary(t *testing.T) {
 func TestDepsLabels(t *testing.T) {
 	id := CacheVolumeIdentity{ControllerID: "ctrl", RepoKey: "rk", RepoURLDigest: "dg", OSKey: "ubuntu-24.04"}
 	at := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
-	got := id.DepsLabels("1", 30, 694, at)
-	want := map[string]string{
+	base := map[string]string{
 		LabelManaged:       "true",
 		LabelControllerID:  "ctrl",
 		LabelCache:         "true",
@@ -143,31 +176,65 @@ func TestDepsLabels(t *testing.T) {
 		LabelDepRotate:     "30",
 		LabelDepEpoch:      "694",
 	}
-	if len(got) != len(want) {
-		t.Fatalf("labels = %v, want %v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("label %s = %q, want %q", k, got[k], v)
+	with := func(extra map[string]string) map[string]string {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
 		}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
 	}
-	if _, ok := got[LabelInstanceName]; ok {
-		t.Error("a deps volume must never carry instance-name")
+	untrusted := id
+	untrusted.Tier = CacheTierUntrusted
+	tests := []struct {
+		name string
+		id   CacheVolumeIdentity
+		key  DepsKey
+		want map[string]string
+	}{
+		{"trusted tier is always labelled", id, DepsKey{Generation: "1", RotateDays: 30, Epoch: 694},
+			with(map[string]string{LabelCacheTier: "trusted"})},
+		{"untrusted tier", untrusted, DepsKey{Generation: "1", RotateDays: 30, Epoch: 694},
+			with(map[string]string{LabelCacheTier: "untrusted"})},
+		{"pool scope", id, DepsKey{Generation: "1", RotateDays: 30, Epoch: 694, PoolKey: "0a1b2c3d"},
+			with(map[string]string{LabelCacheTier: "trusted", LabelPoolKey: "0a1b2c3d"})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.id.DepsLabels(tt.key, at)
+			if len(got) != len(tt.want) {
+				t.Fatalf("labels = %v, want %v", got, tt.want)
+			}
+			for k, v := range tt.want {
+				if got[k] != v {
+					t.Errorf("label %s = %q, want %q", k, got[k], v)
+				}
+			}
+			if _, ok := got[LabelInstanceName]; ok {
+				t.Error("a deps volume must never carry instance-name")
+			}
+		})
 	}
 }
 
+func depsFull(tier CacheTier, poolKey string) map[string]string {
+	return CacheVolumeIdentity{ControllerID: "c", RepoKey: "rk", RepoURLDigest: "dg", OSKey: "os", Tier: tier}.
+		DepsLabels(DepsKey{Generation: "1", RotateDays: 30, Epoch: 5, PoolKey: poolKey}, time.Unix(0, 0))
+}
+
 func TestDepsIdentityIsStrict(t *testing.T) {
-	for _, k := range []string{LabelDepGeneration, LabelDepRotate, LabelDepEpoch} {
+	for _, k := range []string{LabelDepGeneration, LabelDepRotate, LabelDepEpoch, LabelCacheTier} {
 		if !slices.Contains(cacheIdentityLabelKeys, k) {
 			t.Errorf("%s is not an identity label", k)
 		}
 	}
-	full := CacheVolumeIdentity{ControllerID: "c", RepoKey: "rk", RepoURLDigest: "dg", OSKey: "os"}.
-		DepsLabels("1", 30, 5, time.Unix(0, 0))
+	full := depsFull(CacheTierTrusted, "")
 	if err := ValidateCacheVolumeKind(full); err != nil {
 		t.Fatalf("a full deps label set fails: %v", err)
 	}
-	for _, k := range []string{LabelRepo, LabelRepoURLDigest, LabelOSRelease, LabelDepGeneration, LabelDepRotate, LabelDepEpoch} {
+	for _, k := range []string{LabelRepo, LabelRepoURLDigest, LabelOSRelease, LabelCacheTier, LabelDepGeneration, LabelDepRotate, LabelDepEpoch} {
 		cut := map[string]string{}
 		for kk, v := range full {
 			if kk != k {
@@ -185,6 +252,34 @@ func TestDepsIdentityIsStrict(t *testing.T) {
 	other[LabelDepEpoch] = "6"
 	if err := ValidateAdoptedCacheVolume("v", other, full); err == nil {
 		t.Error("a volume of another epoch is adopted")
+	}
+}
+
+// A deps create adopts only a volume of its own tier and scope. The label filter
+// matches only the labels the create sets, so these checks are what keeps a
+// repository-scoped create off a pool-scoped volume.
+func TestDepsAdoptionKeepsTierAndScope(t *testing.T) {
+	tests := []struct {
+		name    string
+		got     map[string]string
+		want    map[string]string
+		adopted bool
+	}{
+		{"same", depsFull(CacheTierTrusted, ""), depsFull(CacheTierTrusted, ""), true},
+		{"trusted create, untrusted volume", depsFull(CacheTierUntrusted, ""), depsFull(CacheTierTrusted, ""), false},
+		{"untrusted create, trusted volume", depsFull(CacheTierTrusted, ""), depsFull(CacheTierUntrusted, ""), false},
+		{"repository create, pool volume", depsFull(CacheTierTrusted, "0a1b2c3d"), depsFull(CacheTierTrusted, ""), false},
+		{"pool create, repository volume", depsFull(CacheTierTrusted, ""), depsFull(CacheTierTrusted, "0a1b2c3d"), false},
+		{"pool create, another pool", depsFull(CacheTierTrusted, "ffffffff"), depsFull(CacheTierTrusted, "0a1b2c3d"), false},
+		{"pool create, same pool", depsFull(CacheTierTrusted, "0a1b2c3d"), depsFull(CacheTierTrusted, "0a1b2c3d"), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateAdoptedCacheVolume("v", tt.got, tt.want)
+			if (err == nil) != tt.adopted {
+				t.Fatalf("ValidateAdoptedCacheVolume = %v, want adopted %v", err, tt.adopted)
+			}
+		})
 	}
 }
 
@@ -208,24 +303,43 @@ func TestRunnerDepCacheCapable(t *testing.T) {
 }
 
 func TestDepCacheEnv(t *testing.T) {
-	got := DepCacheEnv("/opt/dep-cache", []string{"go"})
+	gate := DepCacheGate{
+		Tier:            CacheTierTrusted,
+		Untrusted:       "fail",
+		TrustedEvents:   []string{"push", "pull_request"},
+		UntrustedActors: []string{"dependabot[bot]", "renovate[bot]"},
+	}
+	got := DepCacheEnv("/opt/dep-cache", []string{"go"}, gate)
 	want := []string{
 		"GARM_DEP_CACHE_DIR=/opt/dep-cache",
 		"GARM_DEP_CACHE_TOOLS=go",
+		"GARM_DEP_CACHE_TIER=trusted",
+		"GARM_DEP_CACHE_UNTRUSTED=fail",
+		"GARM_DEP_CACHE_TRUSTED_EVENTS=push pull_request",
+		"GARM_DEP_CACHE_UNTRUSTED_ACTORS=dependabot[bot] renovate[bot]",
 		"GOMODCACHE=/opt/dep-cache/go/mod",
 		"GOCACHE=/opt/dep-cache/go/build",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("DepCacheEnv = %v, want %v", got, want)
 	}
-	if got := DepCacheEnv("", []string{"go"}); got != nil {
+	untrusted := gate
+	untrusted.Tier = CacheTierUntrusted
+	if got := DepCacheEnv("/opt/dep-cache", []string{"go"}, untrusted); !slices.Contains(got, "GARM_DEP_CACHE_TIER=untrusted") {
+		t.Fatalf("an untrusted-tier pool's env = %v, want the untrusted tier", got)
+	}
+	// An empty tier is the trusted tier, whose gate is the one that stops jobs.
+	if got := DepCacheEnv("/opt/dep-cache", []string{"go"}, DepCacheGate{}); !slices.Contains(got, "GARM_DEP_CACHE_TIER=trusted") {
+		t.Fatalf("an unset tier's env = %v, want the trusted tier", got)
+	}
+	if got := DepCacheEnv("", []string{"go"}, gate); got != nil {
 		t.Fatalf("DepCacheEnv without a path = %v, want nothing", got)
 	}
-	if got := DepCacheEnv("/opt/dep-cache", nil); got != nil {
+	if got := DepCacheEnv("/opt/dep-cache", nil, gate); got != nil {
 		t.Fatalf("DepCacheEnv without tools = %v, want nothing", got)
 	}
 	// A tool this release does not implement sets no variable of its own.
-	if got := DepCacheEnv("/opt/dep-cache", []string{"pip"}); slices.ContainsFunc(got, func(e string) bool { return strings.HasPrefix(e, "PIP_") }) {
+	if got := DepCacheEnv("/opt/dep-cache", []string{"pip"}, gate); slices.ContainsFunc(got, func(e string) bool { return strings.HasPrefix(e, "PIP_") }) {
 		t.Fatalf("DepCacheEnv set a pip variable: %v", got)
 	}
 }
@@ -270,7 +384,7 @@ func TestDepsVolumeIsWipeable(t *testing.T) {
 }
 
 func TestDepsRotateLabelIsDecimal(t *testing.T) {
-	l := CacheVolumeIdentity{}.DepsLabels("1", 7, 12, time.Unix(0, 0))
+	l := CacheVolumeIdentity{}.DepsLabels(DepsKey{Generation: "1", RotateDays: 7, Epoch: 12}, time.Unix(0, 0))
 	if _, err := strconv.Atoi(l[LabelDepRotate]); err != nil {
 		t.Fatal(err)
 	}

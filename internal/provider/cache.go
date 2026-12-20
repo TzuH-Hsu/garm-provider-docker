@@ -73,8 +73,11 @@ func (c *cachePlan) addCacheRef(name string, want map[string]string) {
 // or reuses its toolcache, pnpm store and diagnostic-log volumes (ADR-003, Keys and
 // scope). An organization or enterprise pool without allow_org_shared, or a URL that
 // cannot be classified, gets no persistent volume: RUNNER_TOOL_CACHE then points inside
-// the container. runnerImage must be present locally.
-func (p *Provider) planCaches(ctx context.Context, bootstrap params.BootstrapInstance, runnerImage string) (cachePlan, error) {
+// the container. runnerImage must be present locally. tier keys the toolcache and the
+// pnpm store: an untrusted-tier pool gets volumes of its own, and a trusted-tier pool
+// never adopts one of them (ADR-008, Trust tiers). The diagnostic-log volume is not
+// tiered.
+func (p *Provider) planCaches(ctx context.Context, bootstrap params.BootstrapInstance, runnerImage string, tier spec.CacheTier) (cachePlan, error) {
 	if !p.cfg.Cache.Enabled {
 		return cachePlan{}, nil
 	}
@@ -99,11 +102,12 @@ func (p *Provider) planCaches(ctx context.Context, bootstrap params.BootstrapIns
 		RepoKey:       repoKey,
 		RepoURLDigest: spec.RepoURLDigest(bootstrap.RepoURL),
 		OSKey:         osKey,
+		Tier:          tier,
 	}
 	// One timestamp for the last-used labels of all three volumes.
 	lastUsed := time.Now()
 
-	toolName := spec.ToolcacheVolumeName(repoKey, osKey, p.cfg.Cache.Generation)
+	toolName := spec.TieredVolumeName(spec.ToolcacheVolumeName(repoKey, osKey, p.cfg.Cache.Generation), tier)
 	if err := spec.ValidateDerivedName("toolcache cache volume", toolName); err != nil {
 		return cachePlan{}, err
 	}
@@ -115,7 +119,7 @@ func (p *Provider) planCaches(ctx context.Context, bootstrap params.BootstrapIns
 	plan.toolcacheVolume = toolRes.Name
 	plan.addCacheRef(toolRes.Name, toolLabels)
 
-	pnpmName := spec.PnpmVolumeName(repoKey, osKey, p.cfg.Cache.PnpmMajor)
+	pnpmName := spec.TieredVolumeName(spec.PnpmVolumeName(repoKey, osKey, p.cfg.Cache.PnpmMajor), tier)
 	if err := spec.ValidateDerivedName("pnpm store cache volume", pnpmName); err != nil {
 		return cachePlan{}, err
 	}
@@ -144,7 +148,7 @@ func (p *Provider) planCaches(ctx context.Context, bootstrap params.BootstrapIns
 	plan.addCacheRef(diagRes.Name, diagLabels)
 
 	slog.InfoContext(ctx, "CreateInstance: repo-scoped caches resolved",
-		"instance", bootstrap.Name, "repo_key", repoKey, "os_key", osKey,
+		"instance", bootstrap.Name, "repo_key", repoKey, "os_key", osKey, "cache_tier", tier.String(),
 		"toolcache_volume", toolRes.Name, "toolcache_hit", toolRes.Hit,
 		"pnpm_volume", pnpmRes.Name, "pnpm_hit", pnpmRes.Hit,
 		"diag_volume", diagRes.Name, "diag_hit", diagRes.Hit)

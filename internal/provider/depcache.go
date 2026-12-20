@@ -28,6 +28,10 @@ const (
 	depReasonScope             = "scope"
 	depReasonImageLabel        = "image_label"
 	depReasonHostGCUnavailable = "host_gc_unavailable"
+	// depReasonNoPoolID is a pool-scoped cache whose bootstrap names no pool: without
+	// a pool key the volume could only be shared by every pool, which is what the
+	// operator turned off.
+	depReasonNoPoolID = "no_pool_id"
 )
 
 // depCacheWorkflowPointer is the create log line's pointer to the workflow
@@ -48,13 +52,15 @@ type depCacheRequest struct {
 	bootstrap   params.BootstrapInstance
 	runnerImage string
 	tools       []string
+	tier        spec.CacheTier
 	nonce       string
 }
 
 // planDepCache resolves the allocation's dependency cache (ADR-008). A pool that asks
 // for no tool gets nothing. An ineligible allocation gets nothing and an INFO line with
-// the reason. An eligible one gets the volume of its repository, OS release,
-// generation, rotation and epoch, created if missing. An error means the eligibility
+// the reason. An eligible one gets the volume of its repository, OS release, tier,
+// generation, rotation and epoch (and pool, with the pool scope), created if missing,
+// and the variables of the tools and of the trust gate. An error means the eligibility
 // or the volume could not be established, and fails the allocation like planCaches.
 func (p *Provider) planDepCache(ctx context.Context, req depCacheRequest) (depCachePlan, error) {
 	dc := p.cfg.DepCache
@@ -78,7 +84,8 @@ func (p *Provider) planDepCache(ctx context.Context, req depCacheRequest) (depCa
 		p.logDepCacheIneligible(ctx, req, depReasonImageLabel)
 		return depCachePlan{}, nil
 	}
-	if dc.RotationOn() && !p.depCacheRoundsCanRun() {
+	rotate := dc.RotateDaysFor(req.tier.Untrusted())
+	if rotate != 0 && !p.depCacheRoundsCanRun() {
 		p.logDepCacheIneligible(ctx, req, depReasonHostGCUnavailable)
 		return depCachePlan{}, nil
 	}
@@ -88,21 +95,27 @@ func (p *Provider) planDepCache(ctx context.Context, req depCacheRequest) (depCa
 	}
 
 	digest := spec.RepoURLDigest(req.bootstrap.RepoURL)
-	epoch, err := p.depCacheEpoch(ctx, req.nonce, digest, dc.RotateDays)
+	epoch, err := p.depCacheEpoch(ctx, req.nonce, digest, rotate)
 	if err != nil {
 		return depCachePlan{}, err
+	}
+	key := spec.DepsKey{Generation: dc.Generation, RotateDays: rotate, Epoch: epoch}
+	if dc.PoolScoped() {
+		key.PoolKey = spec.DepPoolKey(req.bootstrap.PoolID)
 	}
 	return p.ensureDepCacheVolume(ctx, req, spec.CacheVolumeIdentity{
 		ControllerID:  p.controllerID,
 		RepoKey:       spec.RepoKey(req.bootstrap.RepoURL),
 		RepoURLDigest: digest,
 		OSKey:         osKey,
-	}, epoch)
+		Tier:          req.tier,
+	}, key)
 }
 
-// depCacheStaticReason returns why the allocation is ineligible from the config and
-// its URL alone, or "". The ceiling comes first: a pool whose dep_cache passed
-// ValidatePoolInfo can still meet a config that has since turned it off.
+// depCacheStaticReason returns why the allocation is ineligible from the config, its
+// URL and its pool alone, or "". The ceiling comes first: a pool whose dep_cache passed
+// ValidatePoolInfo can still meet a config that has since turned it off. Organization
+// and enterprise pools need both allow_org_shared switches.
 func (p *Provider) depCacheStaticReason(req depCacheRequest) string {
 	dc := p.cfg.DepCache
 	if !p.cfg.Cache.Enabled || !dc.Enabled {
@@ -114,8 +127,11 @@ func (p *Provider) depCacheStaticReason(req depCacheRequest) string {
 		}
 	}
 	scope := spec.DetectCacheEntityScope(req.bootstrap.RepoURL)
-	if !spec.CacheScopeAllowed(scope, p.cfg.Cache.AllowOrgShared) {
+	if !spec.CacheScopeAllowed(scope, p.cfg.Cache.AllowOrgShared && dc.AllowOrgShared) {
 		return depReasonScope
+	}
+	if dc.PoolScoped() && req.bootstrap.PoolID == "" {
+		return depReasonNoPoolID
 	}
 	return ""
 }
@@ -150,29 +166,42 @@ func (p *Provider) depCacheEpoch(ctx context.Context, nonce, digest string, rota
 	return epoch, nil
 }
 
+// depCacheGate is the trust gate's input for the allocation's tier.
+func (p *Provider) depCacheGate(tier spec.CacheTier) spec.DepCacheGate {
+	dc := p.cfg.DepCache
+	return spec.DepCacheGate{
+		Tier:            tier,
+		Untrusted:       dc.Untrusted,
+		TrustedEvents:   dc.TrustedEvents,
+		UntrustedActors: dc.UntrustedActors,
+	}
+}
+
 // ensureDepCacheVolume creates or reuses the volume and returns the mount and the
 // environment.
-func (p *Provider) ensureDepCacheVolume(ctx context.Context, req depCacheRequest, id spec.CacheVolumeIdentity, epoch int64) (depCachePlan, error) {
+func (p *Provider) ensureDepCacheVolume(ctx context.Context, req depCacheRequest, id spec.CacheVolumeIdentity, key spec.DepsKey) (depCachePlan, error) {
 	dc := p.cfg.DepCache
-	name := spec.DepsVolumeName(id.RepoKey, id.OSKey, dc.Generation, dc.RotateDays, epoch)
+	name := spec.DepsVolumeName(id, key)
 	if err := spec.ValidateDerivedName("deps cache volume", name); err != nil {
 		return depCachePlan{}, err
 	}
-	labels := id.DepsLabels(dc.Generation, dc.RotateDays, epoch, time.Now())
+	labels := id.DepsLabels(key, time.Now())
 	res, err := p.topo.EnsureCacheVolume(ctx, name, labels)
 	if err != nil {
 		return depCachePlan{}, fmt.Errorf("failed to ensure dependency cache volume for %q: %w", req.bootstrap.Name, err)
 	}
 	slog.InfoContext(ctx, "CreateInstance: dependency cache resolved",
 		"instance", req.bootstrap.Name, "dep_cache", depCacheMounted,
-		"tools", strings.Join(req.tools, " "), "rotate_days", dc.RotateDays, "epoch", epoch,
+		"tools", strings.Join(req.tools, " "), "cache_tier", req.tier.String(),
+		"gate", dc.GateMode(req.tier.Untrusted()), "scope", dc.Scope,
+		"rotate_days", key.RotateDays, "epoch", key.Epoch,
 		"hit", res.Hit, "workflow_requirements", depCacheWorkflowPointer)
 	slog.DebugContext(ctx, "CreateInstance: dependency cache volume",
 		"instance", req.bootstrap.Name, "volume", res.Name)
 	return depCachePlan{
 		volume: res.Name,
 		path:   dc.Path,
-		env:    spec.DepCacheEnv(dc.Path, req.tools),
+		env:    spec.DepCacheEnv(dc.Path, req.tools, p.depCacheGate(req.tier)),
 		labels: labels,
 	}, nil
 }
@@ -182,7 +211,8 @@ func (p *Provider) ensureDepCacheVolume(ctx context.Context, req depCacheRequest
 func (p *Provider) logDepCacheIneligible(ctx context.Context, req depCacheRequest, reason string) {
 	slog.InfoContext(ctx, "CreateInstance: dependency cache resolved; no volume, the tools use their job-local defaults",
 		"instance", req.bootstrap.Name, "dep_cache", depCacheIneligible, "reason", reason,
-		"tools", strings.Join(req.tools, " "), "rotate_days", p.cfg.DepCache.RotateDays)
+		"tools", strings.Join(req.tools, " "), "cache_tier", req.tier.String(),
+		"rotate_days", p.cfg.DepCache.RotateDaysFor(req.tier.Untrusted()))
 }
 
 // runnerImageLabels returns the labels and content ID of the locally present runner

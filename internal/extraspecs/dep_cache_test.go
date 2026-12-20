@@ -53,6 +53,10 @@ func TestResolveSortsTheDepCacheTools(t *testing.T) {
 func TestCheckDepCache(t *testing.T) {
 	on := testConfig()
 	on.DepCache = config.DepCache{Enabled: true, AllowedTools: []string{config.DepToolGo}}
+	onAct := on
+	onAct.HostGC.Mode = config.HostGCModeAct
+	onPip := onAct
+	onPip.DepCache.AllowedTools = []string{config.DepToolGo, config.DepToolPip, config.DepToolUV}
 	off := testConfig()
 	off.DepCache = config.DepCache{Enabled: false, AllowedTools: []string{config.DepToolGo}}
 
@@ -67,6 +71,13 @@ func TestCheckDepCache(t *testing.T) {
 		{name: "ceiling off", cfg: off, payload: `{"dep_cache": ["go"]}`, wantErr: "[dep_cache].enabled"},
 		{name: "go allowed", cfg: on, payload: `{"dep_cache": ["go"]}`},
 		{name: "tool outside allowed_tools", cfg: on, payload: `{"dep_cache": ["go", "pip"]}`, wantErr: "allowed_tools"},
+		{name: "explicit trusted tier", cfg: on, payload: `{"dep_cache": ["go"], "cache_tier": "trusted"}`},
+		{name: "untrusted tier needs act", cfg: on, payload: `{"dep_cache": ["go"], "cache_tier": "untrusted"}`, wantErr: `mode = "act"`},
+		{name: "untrusted tier with act", cfg: onAct, payload: `{"dep_cache": ["go"], "cache_tier": "untrusted"}`},
+		{name: "pip on the untrusted tier", cfg: onPip, payload: `{"dep_cache": ["pip"], "cache_tier": "untrusted"}`, wantErr: "untrusted-tier"},
+		{name: "uv on the untrusted tier", cfg: onPip, payload: `{"dep_cache": ["go", "uv"], "cache_tier": "untrusted"}`, wantErr: "untrusted-tier"},
+		{name: "pip on the trusted tier", cfg: onPip, payload: `{"dep_cache": ["pip"]}`},
+		{name: "untrusted tier without dep_cache needs nothing", cfg: off, payload: `{"cache_tier": "untrusted"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -88,8 +99,9 @@ func TestCheckDepCache(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("CheckDepCache = %v, want an error naming %q", err, tt.wantErr)
 			}
-			// Every rejection repeats the trust requirement, so the operator sees it.
-			if !strings.Contains(err.Error(), "fork pull requests") {
+			// Every rejection states the trust gate and how to route, so the operator
+			// sees it.
+			if !strings.Contains(err.Error(), "fork pull requests") || !strings.Contains(err.Error(), `cache_tier = "untrusted"`) {
 				t.Errorf("CheckDepCache error %q does not state the untrusted-trigger requirement", err)
 			}
 		})
@@ -99,7 +111,50 @@ func TestCheckDepCache(t *testing.T) {
 // The requirement is stated even when the pool is accepted: a pool editor needs it most
 // when the opt-in succeeds.
 func TestDepCacheRequirementIsDocumentedInTheSchema(t *testing.T) {
-	if !strings.Contains(SchemaJSON(), "must not run fork pull requests") {
-		t.Fatal("the extra_specs schema does not state that a dep_cache pool must not run untrusted triggers")
+	if !strings.Contains(SchemaJSON(), "trust gate") {
+		t.Fatal("the extra_specs schema does not state that a trusted-tier dep_cache pool fails untrusted triggers")
+	}
+}
+
+func TestParseCacheTier(t *testing.T) {
+	tests := []struct {
+		payload string
+		want    string
+		wantErr bool
+	}{
+		{payload: `{}`},
+		{payload: `{"cache_tier": "trusted"}`, want: "trusted"},
+		{payload: `{"cache_tier": "untrusted"}`, want: "untrusted"},
+		{payload: `{"cache_tier": "public"}`, wantErr: true},
+		{payload: `{"cache_tier": ""}`, wantErr: true},
+		{payload: `{"cache_tier": true}`, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.payload, func(t *testing.T) {
+			s, err := Parse(json.RawMessage(tt.payload))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Parse(%s) error = %v, wantErr %v", tt.payload, err, tt.wantErr)
+			}
+			if err == nil && s.CacheTier != tt.want {
+				t.Errorf("CacheTier = %q, want %q", s.CacheTier, tt.want)
+			}
+		})
+	}
+}
+
+// Resolve defaults the tier to trusted.
+func TestResolveCacheTier(t *testing.T) {
+	for payload, want := range map[string]bool{`{}`: false, `{"cache_tier": "trusted"}`: false, `{"cache_tier": "untrusted"}`: true} {
+		s, err := Parse(json.RawMessage(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Resolve(testConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.CacheTier.Untrusted() != want {
+			t.Errorf("%s: untrusted tier = %v, want %v", payload, r.CacheTier.Untrusted(), want)
+		}
 	}
 }

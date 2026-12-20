@@ -151,6 +151,7 @@ var cacheIdentityLabelKeys = []string{
 	LabelDepGeneration,
 	LabelDepRotate,
 	LabelDepEpoch,
+	LabelCacheTier,
 }
 
 // ValidateAdoptedCacheVolume returns an error unless an existing volume (labels got)
@@ -171,7 +172,10 @@ func ValidateAdoptedCacheVolume(name string, got, want map[string]string) error 
 			return fmt.Errorf("cache volume %q already exists but its %s=%q does not match the expected %q; refusing to adopt a different cache under a colliding name", name, k, got[k], w)
 		}
 	}
-	return nil
+	if err := validateCacheTier(name, got, want); err != nil {
+		return err
+	}
+	return validateDepsPoolScope(name, got, want)
 }
 
 // requiredCacheIdentityKeys returns the labels a cache volume of this kind must carry
@@ -192,7 +196,7 @@ func requiredCacheIdentityKeys(kind CacheKind) []string {
 		return []string{LabelRepo, LabelRepoURLDigest, LabelPoolKey, LabelStorageDriver, LabelDindMode, LabelSlot}
 	case CacheKindDeps:
 		// A new kind, so no volume predates the OS key: it is required too.
-		return []string{LabelRepo, LabelRepoURLDigest, LabelOSRelease, LabelDepGeneration, LabelDepRotate, LabelDepEpoch}
+		return []string{LabelRepo, LabelRepoURLDigest, LabelOSRelease, LabelCacheTier, LabelDepGeneration, LabelDepRotate, LabelDepEpoch}
 	default:
 		return nil
 	}
@@ -327,6 +331,12 @@ type CacheVolumeIdentity struct {
 	// OSKey is the value of LabelOSRelease on toolcache and pnpm volumes, omitted when
 	// empty. Diag logs are plain text and stay shared across OS releases, so they skip it.
 	OSKey string
+
+	// Tier is the pool's cache tier (ADR-008, Trust tiers). The untrusted tier adds
+	// LabelCacheTier=untrusted to the toolcache and pnpm labels; the trusted tier adds
+	// nothing there, so existing volumes stay selected. Deps labels always carry it.
+	// Diag logs are not tiered.
+	Tier CacheTier
 }
 
 // baseCacheLabels returns the labels the repo-keyed cache kinds share; externals volumes
@@ -355,6 +365,7 @@ func (c CacheVolumeIdentity) ToolcacheLabels(generation string, lastUsed time.Ti
 	labels := c.baseCacheLabels(CacheKindToolcache, lastUsed)
 	labels[LabelGeneration] = generation
 	c.addOSKey(labels)
+	c.addUntrustedTier(labels)
 	return labels
 }
 
@@ -363,7 +374,16 @@ func (c CacheVolumeIdentity) PnpmLabels(pnpmMajor string, lastUsed time.Time) ma
 	labels := c.baseCacheLabels(CacheKindPnpm, lastUsed)
 	labels[LabelPnpmMajor] = pnpmMajor
 	c.addOSKey(labels)
+	c.addUntrustedTier(labels)
 	return labels
+}
+
+// addUntrustedTier labels an untrusted-tier toolcache or pnpm volume. A trusted-tier
+// one stays unlabelled, as every volume created before tiers existed is.
+func (c CacheVolumeIdentity) addUntrustedTier(labels map[string]string) {
+	if c.Tier.Untrusted() {
+		labels[LabelCacheTier] = string(CacheTierUntrusted)
+	}
 }
 
 // addOSKey is not in baseCacheLabels because diag-logs volumes must not carry the key.
