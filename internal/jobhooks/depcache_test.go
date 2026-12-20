@@ -20,9 +20,10 @@ const (
 	depAnnotation   = "::warning title=Dependency cache::The persistent %s cache of this repository is damaged; this job uses a job-local cache. It is replaced at the repository's next rotation, or at once for every repository when the operator raises [dep_cache].generation."
 )
 
-// depTree is one run's dependency cache mount, runner temp and GITHUB_ENV file.
+// depTree is one run's dependency cache mount, runner temp, GITHUB_ENV file and
+// event payload.
 type depTree struct {
-	cache, temp, envFile string
+	cache, temp, envFile, payload string
 }
 
 func newDepTree(t *testing.T) depTree {
@@ -32,6 +33,7 @@ func newDepTree(t *testing.T) depTree {
 		cache:   filepath.Join(root, "dep-cache"),
 		temp:    filepath.Join(root, "runner-temp"),
 		envFile: filepath.Join(root, "github-env"),
+		payload: filepath.Join(root, "event.json"),
 	}
 	for _, d := range []string{tr.cache, tr.temp} {
 		if err := os.Mkdir(d, 0o755); err != nil {
@@ -39,15 +41,24 @@ func newDepTree(t *testing.T) depTree {
 		}
 	}
 	mustWrite(t, tr.envFile, "")
+	mustWrite(t, tr.payload, payloadPush)
 	return tr
 }
 
+// env is a trusted job's environment on a trusted-tier pool with the default gate.
 func (tr depTree) env(tools string) map[string]string {
 	return map[string]string{
-		"GARM_DEP_CACHE_DIR":   tr.cache,
-		"GARM_DEP_CACHE_TOOLS": tools,
-		"RUNNER_TEMP":          tr.temp,
-		"GITHUB_ENV":           tr.envFile,
+		"GARM_DEP_CACHE_DIR":              tr.cache,
+		"GARM_DEP_CACHE_TOOLS":            tools,
+		"GARM_DEP_CACHE_TIER":             "trusted",
+		"GARM_DEP_CACHE_UNTRUSTED":        "fail",
+		"GARM_DEP_CACHE_TRUSTED_EVENTS":   "push schedule workflow_dispatch merge_group pull_request",
+		"GARM_DEP_CACHE_UNTRUSTED_ACTORS": "dependabot[bot] renovate[bot]",
+		"GITHUB_EVENT_NAME":               "push",
+		"GITHUB_EVENT_PATH":               tr.payload,
+		"GITHUB_ACTOR":                    "maintainer",
+		"RUNNER_TEMP":                     tr.temp,
+		"GITHUB_ENV":                      tr.envFile,
 	}
 }
 
@@ -63,10 +74,28 @@ func (tr depTree) githubEnv(t *testing.T) []string {
 	return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
 }
 
+// depCacheScript is the shipped dep-cache.sh with the test's PATH, so the gate reads
+// the payload with jq when the host has it.
 func depCacheScript(t *testing.T) string {
 	t.Helper()
+	return depCacheScriptWithPath(t, os.Getenv("PATH"))
+}
+
+// depCacheScriptWithPath is the shipped dep-cache.sh with its fixed PATH replaced.
+func depCacheScriptWithPath(t *testing.T, path string) string {
+	t.Helper()
 	requireBash(t)
-	return filepath.Join(hooksDir(t), "dep-cache.sh")
+	raw, err := os.ReadFile(filepath.Join(hooksDir(t), "dep-cache.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fixed = "PATH=/usr/bin:/bin\n"
+	if strings.Count(string(raw), fixed) != 1 {
+		t.Fatalf("dep-cache.sh no longer has exactly one %q line", strings.TrimSpace(fixed))
+	}
+	dst := filepath.Join(t.TempDir(), "dep-cache.sh")
+	mustWrite(t, dst, strings.Replace(string(raw), fixed, "PATH="+shellQuote(path)+"\n", 1))
+	return dst
 }
 
 func isRealDir(t *testing.T, p string) bool {
@@ -401,6 +430,7 @@ func TestShippedDepCachePreCheckThroughTheDispatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := runHook(t, d, tr.env("go"))
+	r.mustNotHave(t, "Dependency cache trust gate")
 	r.wantCode(t, 0)
 	if got := r.linesWithPrefix("::warning title=Dependency cache::"); len(got) != 1 || got[0] != strings.Replace(depAnnotation, "%s", "go", 1) {
 		t.Fatalf("annotations = %q", got)

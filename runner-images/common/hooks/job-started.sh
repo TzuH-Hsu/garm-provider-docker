@@ -49,6 +49,7 @@ readonly KILL_AFTER_SECONDS=5
 readonly MAX_MESSAGE_BYTES=4096
 readonly TRUST_TIMEOUT_SECONDS=10
 readonly DEP_CACHE_TIMEOUT_SECONDS=10
+readonly DEP_GATE_EXIT=20
 
 hooks_dir="${BASH_SOURCE[0]%/*}"
 [ "$hooks_dir" = "${BASH_SOURCE[0]}" ] && hooks_dir=.
@@ -117,15 +118,36 @@ if [ -f "$hooks_dir/slot-trust.sh" ]; then
   esac
 fi
 
-# The dependency cache pre-check (dep-cache.sh, ADR-008) also runs whatever
-# GARM_JOB_HOOKS says: it creates the cache directories as the runner user, and a
-# job must not run on a damaged directory because the checks are off. It is the
-# one hook that keeps GITHUB_ENV, to point a damaged tool at a job-local
-# directory. Its output is parsed, never printed: only "Dependency cache:
+# The dependency cache trust gate and pre-check (dep-cache.sh, ADR-008) also run
+# whatever GARM_JOB_HOOKS says: an untrusted job must not run on a cache the
+# repository's trusted jobs share because the checks are off, and the pre-check
+# creates the cache directories as the runner user. It is the one hook that keeps
+# GITHUB_ENV, to point a damaged tool at a job-local directory.
+#
+# The gate is active when the runner has a dependency cache (GARM_DEP_CACHE_DIR)
+# and neither GARM_DEP_CACHE_TIER is "untrusted" nor GARM_DEP_CACHE_UNTRUSTED is
+# "allow", the rule dep-cache.sh applies. While it is, the job runs only when
+# dep-cache.sh exits 0: exit 20 (untrusted), a timeout, a crash, any other status
+# and a missing dep-cache.sh all fail the job with one annotation from a fixed
+# template, before any drop-in runs. The reason in it is rebuilt from a fixed set.
+#
+# Otherwise its output is parsed, never printed: only "Dependency cache:
 # redirected " followed by known tool names yields an annotation, and that
-# annotation is rebuilt from the validated names. Anything else is dropped. A
-# timeout, or the kill after it, prints one fixed line; any other status is
-# ignored.
+# annotation is rebuilt from the validated names. Anything else is dropped. With
+# the gate inactive, a timeout, or the kill after it, prints one fixed line; any
+# other status is ignored.
+dep_gate=0
+if [ -n "${GARM_DEP_CACHE_DIR:-}" ] && [ "${GARM_DEP_CACHE_TIER:-}" != untrusted ] &&
+  [ "${GARM_DEP_CACHE_UNTRUSTED:-}" != allow ]; then
+  dep_gate=1
+fi
+
+# stop_untrusted REASON fails the job at the trust gate.
+stop_untrusted() {
+  annotate error "Dependency cache trust gate" "This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted ($1), so it is stopped before its first step. Run untrusted triggers on a pool with cache_tier = \"untrusted\" or without dep_cache."
+  exit 1
+}
+
 if [ -f "$hooks_dir/dep-cache.sh" ]; then
   dep_rc=0
   dep_out=$(
@@ -136,12 +158,24 @@ if [ -f "$hooks_dir/dep-cache.sh" ]; then
     fi | { head -c "$MAX_MESSAGE_BYTES"; cat >/dev/null; }
     exit "${PIPESTATUS[0]}"
   ) || dep_rc=$?
+  dep_line=${dep_out%%$'\n'*}
+  if [ "$dep_gate" -eq 1 ] && [ "$dep_rc" -ne 0 ]; then
+    dep_reason=check_failed
+    if [ "$dep_rc" -eq "$DEP_GATE_EXIT" ]; then
+      case "$dep_line" in
+        "Dependency cache: untrusted event" | "Dependency cache: untrusted actor" | \
+          "Dependency cache: untrusted fork" | "Dependency cache: untrusted payload")
+          dep_reason=${dep_line#Dependency cache: untrusted }
+          ;;
+      esac
+    fi
+    stop_untrusted "$dep_reason"
+  fi
   case "$dep_rc" in
     124 | 137)
       printf '%s\n' "Dependency cache: pre-check timed out; tools run on the volume unchecked"
       ;;
     *)
-      dep_line=${dep_out%%$'\n'*}
       dep_tools=
       case "$dep_line" in
         "Dependency cache: redirected "*)
@@ -163,6 +197,8 @@ if [ -f "$hooks_dir/dep-cache.sh" ]; then
       fi
       ;;
   esac
+elif [ "$dep_gate" -eq 1 ]; then
+  stop_untrusted check_failed
 fi
 
 mode=$(printf '%s' "${GARM_JOB_HOOKS:-fail}" | tr '[:upper:]' '[:lower:]')

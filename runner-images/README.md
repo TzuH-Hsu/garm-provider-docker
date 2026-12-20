@@ -175,7 +175,8 @@ change the other.
 
 **Dependency cache (experimental).** Both images carry the label `garm.docker/dep-cache=1`, which tells the
 provider the image can take a per-repository dependency cache, and create `/opt/dep-cache` owned by the runner
-user as its default mount point. A derived image keeps both. An image without the label never gets the cache: the
+user as its default mount point. The label also promises the stock `dep-cache.sh` and job-started dispatcher,
+which hold the trust gate: a derived image that keeps the label keeps both. An image without the label never gets the cache: the
 provider logs `reason=image_label` and starts the runner without it
 ([config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
 
@@ -230,16 +231,27 @@ a trusted ref, and writes a signed attestation that the provider reads at teardo
 or `python3` to read the event payload. It prints one plain line and never fails the job. An image without it
 never attests, so the slot is wiped before every job. This is defense in depth, not a boundary.
 
-**The dependency cache pre-check (experimental).** `dep-cache.sh` also sits next to the dispatcher, and the
-dispatcher runs it after `slot-trust.sh`, before any check and whatever `GARM_JOB_HOOKS` says, under a 10 second
-timeout. It does nothing unless the provider mounted a dependency cache (`GARM_DEP_CACHE_DIR` and
-`GARM_DEP_CACHE_TOOLS` set; [config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
-For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory or not owned by
-the runner user, it points that job's `GOMODCACHE` or `GOCACHE` at `$RUNNER_TEMP/garm-dep-cache/go/` through
-`$GITHUB_ENV`, and the dispatcher prints one fixed warning annotation. It is the only hook code that receives
-`GITHUB_ENV`, and it writes only those two names, each to a directory under `$RUNNER_TEMP`; a unit test pins this.
-It never fails the job. On a timeout the dispatcher prints `Dependency cache: pre-check timed out; tools run on the
-volume unchecked`.
+**The dependency cache trust gate and pre-check (experimental).** `dep-cache.sh` also sits next to the
+dispatcher, and the dispatcher runs it after `slot-trust.sh`, before any check and whatever `GARM_JOB_HOOKS` says,
+under a 10 second timeout. It does nothing unless the provider mounted a dependency cache (`GARM_DEP_CACHE_DIR`;
+[config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
+
+First comes the trust gate. Unless `GARM_DEP_CACHE_TIER` is `untrusted` or `GARM_DEP_CACHE_UNTRUSTED` is `allow`,
+the job must have an event in `GARM_DEP_CACHE_TRUSTED_EVENTS`, an actor and a triggering actor outside
+`GARM_DEP_CACHE_UNTRUSTED_ACTORS`, and a readable event payload whose pull request, if any, comes from the
+repository itself; it reads the payload with `jq` or `python3` under a fixed `PATH`. An untrusted job makes it exit
+`20` with one line, `Dependency cache: untrusted <reason>`. While the gate is active the dispatcher lets the job run
+only on exit `0`: exit `20`, a timeout, a crash, any other status, or a missing `dep-cache.sh` prints one
+`::error title=Dependency cache trust gate::` annotation from a fixed template and exits 1 before any check, so no
+step runs. Any value of the tier or mode variables other than `untrusted` and `allow`, an empty one included, keeps
+the gate on.
+
+Then the pre-check. For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory
+or not owned by the runner user, it points that job's `GOMODCACHE` or `GOCACHE` at `$RUNNER_TEMP/garm-dep-cache/go/`
+through `$GITHUB_ENV`, and the dispatcher prints one fixed warning annotation. It is the only hook code that
+receives `GITHUB_ENV`, and it writes only those two names, each to a directory under `$RUNNER_TEMP`; a unit test
+pins this. The pre-check never fails the job. On a timeout while the gate is off the dispatcher prints
+`Dependency cache: pre-check timed out; tools run on the volume unchecked`.
 
 **Adding a check in a derived image.** Copy a file into the directory, root-owned and not writable by the runner
 user, and leave the rest of the hook in place:
