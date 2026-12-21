@@ -66,6 +66,9 @@ log() {
   printf '[entrypoint] %s\n' "$*" >&2
 }
 
+# The provider sends the last lines to GARM as the reason for an early exit, after
+# withholding any that look like they hold a credential: keep long paths and words such as
+# "credential" out of these messages.
 fail() {
   log "ERROR: $*"
   exit 1
@@ -154,7 +157,7 @@ ensure_docker_socket_group() {
 wait_for_credentials() {
   log "waiting up to ${CRED_WAIT_SECONDS}s for the delivery marker ${CRED_DIR}/${READY_MARKER}"
   wait_for_files "${CRED_WAIT_SECONDS}" "${READY_MARKER}" \
-    || fail "timed out waiting for credential delivery marker ${READY_MARKER} under ${CRED_DIR}"
+    || fail "timed out waiting for the delivery marker ${CRED_DIR}/${READY_MARKER}"
 }
 
 # Step 2: Docker readiness, DinD modes only. Independent of, and run
@@ -191,7 +194,7 @@ wait_for_externals_seeded() {
   local elapsed=0
   while [[ ! -e "${marker}" ]]; do
     (( elapsed >= EXTERNALS_WAIT_SECONDS )) \
-      && fail "timed out waiting for the externals cache to be seeded (marker ${marker} absent after ${EXTERNALS_WAIT_SECONDS}s); refusing to start the runner against a half-seeded externals tree"
+      && fail "timed out waiting for the externals cache to be seeded (no marker after ${EXTERNALS_WAIT_SECONDS}s); refusing to start the runner against a half-seeded externals tree"
     sleep "${POLL_INTERVAL_SECONDS}"
     elapsed=$(( elapsed + POLL_INTERVAL_SECONDS ))
   done
