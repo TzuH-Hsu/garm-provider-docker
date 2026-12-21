@@ -85,6 +85,8 @@ you ran it.
 | `internal/topology` | Creates and tears down each job's Docker resources |
 | `internal/docker` | Narrow Docker client interface, with a fake for tests |
 | `internal/metadata` | Calls GARM's metadata and status endpoints |
+| `internal/hostgc` | Host GC decisions (ADR-007): resource names, protection records, disk pressure, notices; no Docker calls |
+| `internal/timing` | Time windows that several packages derive from one constant |
 | `internal/logging` | Logging and safe handling of runner log lines |
 | `internal/verify` | Live tests, behind the `dockerverify` build tag |
 | `internal/jobhooks` | Tests of the runner image's job-started hook scripts (no production code) |

@@ -5,7 +5,7 @@
 //
 //   - the shared libraries a headless Chrome needs are installed, so a Chrome
 //     for Testing downloaded by a job (Puppeteer, Lighthouse CI) can start
-//     without apt (jobs have no passwordless sudo);
+//     without apt (the image carries them, so a job need not install packages);
 //
 //   - the CI tooling jobs expect is present (pipx, clang-format, clang-tidy,
 //     cmake, ninja) and the runner user can install tools into /usr/local/bin
@@ -174,7 +174,7 @@ func verifyRunnerImageContents(t *testing.T, root, name string) {
 	}
 
 	// The runner user can add tools to /usr/local/bin and /usr/local/lib (no
-	// sudo in jobs), but the files the base ships there stay root-owned.
+	// sudo needed), but the files the base ships there stay root-owned.
 	probe := "set -e; for d in /usr/local/bin /usr/local/lib; do " +
 		"touch \"$d/garm-write-probe\"; rm \"$d/garm-write-probe\"; done; " +
 		"mkdir /usr/local/lib/garm-dir-probe; rmdir /usr/local/lib/garm-dir-probe; " +

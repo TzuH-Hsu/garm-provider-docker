@@ -86,8 +86,12 @@ The push starts both workflows:
 
 1. Open the draft release. Check that it has both binaries, `SHA256SUMS` and
    the `.sigstore.json` bundle.
-2. Replace or extend the generated notes with the changelog section, and link
-   to [`CHANGELOG.md`](CHANGELOG.md).
+2. Check the generated notes. They list the pull requests merged since the
+   previous tag and link the full diff, and that is enough: the release's
+   narrative record, including upgrade and downgrade notes, is its section of
+   [`CHANGELOG.md`](CHANGELOG.md). If readers of the release page need those
+   notes in front of them, paste the section, and write its links as absolute
+   URLs on the tag, because relative links do not resolve there.
 3. Check that the images exist:
 
    ```sh
