@@ -21,6 +21,13 @@ const (
 	// hostGCNotStartedEvery is how often a caller that cannot start a round records
 	// that on a result container.
 	hostGCNotStartedEvery = 24 * time.Hour
+
+	// hostGCNoSpaceListWindows is how many windows a ListInstances warning about a full
+	// disk covers: one in each hour has it.
+	hostGCNoSpaceListWindows = int64(time.Hour / hostgc.Interval)
+
+	// callCreate is the name CreateInstance gives itself in housekeep.
+	callCreate = "CreateInstance"
 )
 
 // WithConfigPath records the absolute path of the provider config file. Host GC keys
@@ -60,7 +67,7 @@ func (p *Provider) housekeep(ctx context.Context, caller string) {
 		return
 	}
 	obsCtx, cancel := context.WithTimeout(ctx, hostGCObserveTimeout)
-	inline, err := p.observeHostGC(obsCtx)
+	inline, err := p.observeHostGC(obsCtx, caller)
 	cancel()
 	if err != nil {
 		slog.DebugContext(ctx, caller+": host GC observation stopped early (continuing)", "error", err)
@@ -74,7 +81,7 @@ func (p *Provider) housekeep(ctx context.Context, caller string) {
 // housekeeping inline instead of in a round: on a host whose PID 1 does not reap
 // orphans, when the runner image is absent (as the cache GC's own throttle does), or
 // when the round could not be started.
-func (p *Provider) observeHostGC(ctx context.Context) (inline bool, err error) {
+func (p *Provider) observeHostGC(ctx context.Context, caller string) (inline bool, err error) {
 	reaped, pid1 := orphanReaperCheck()
 	o, err := p.observeNow(ctx)
 	if errors.Is(err, errNoRunnerImage) {
@@ -94,6 +101,10 @@ func (p *Provider) observeHostGC(ctx context.Context) (inline bool, err error) {
 		return true, nil
 	}
 	won, err := p.claimHostGCRound(ctx, o)
+	if errors.Is(err, errNoSpace) && warnsOfNoSpace(caller, o.window) {
+		slog.WarnContext(ctx, caller+": "+hostGCNoSpace+". "+hostGCNoSpaceAdvice, "error", err)
+		return false, nil
+	}
 	if err != nil || !won {
 		return false, err
 	}
@@ -105,13 +116,33 @@ func (p *Provider) observeHostGC(ctx context.Context) (inline bool, err error) {
 	return false, nil
 }
 
+// What a full disk means for host GC, and what the operator can do about it.
+const (
+	hostGCNoSpace = "host GC cannot run: Docker has no space left to create the container that claims a round, " +
+		"so no round ran and nothing is reclaimed until there is space again"
+	hostGCNoSpaceAdvice = "Free some by hand: see \"The disk is full and host GC cannot run\" in docs/troubleshooting.md"
+)
+
+// warnsOfNoSpace reports whether caller warns in window that a full disk stops the
+// claim. Nothing can be stored in Docker then to say that an earlier call did, so the
+// bound is the calls' own: every create, which fails on that disk too, and the lists of
+// one window in each hour, by the daemon's clock.
+func warnsOfNoSpace(caller string, window int64) bool {
+	return caller == callCreate || window%hostGCNoSpaceListWindows == 0
+}
+
 // claimHostGCRound claims the window's round: creating the round stamp is the claim, a
-// peer gets 409. The winner then removes older stamps of its controller by ID.
+// peer gets 409. The winner then removes older stamps of its controller by ID. On a disk
+// with no space left the error is errNoSpace: the claim is what keeps two processes from
+// running a round at once, so without it there is none.
 func (p *Provider) claimHostGCRound(ctx context.Context, o hostGCObservation) (bool, error) {
 	name := hostgc.RoundStampName(p.controllerID, o.window)
 	won, err := p.createOwned(ctx, name, o.image, hostgc.OwnedLabels(p.controllerID, hostgc.RoleRoundStamp))
-	if err != nil || !won {
-		return false, err
+	if err != nil {
+		return false, withNoSpace("claiming the round", err)
+	}
+	if !won {
+		return false, nil
 	}
 	stamps, err := p.listOwned(ctx, hostgc.RoleRoundStamp, p.controllerID)
 	if err == nil {
