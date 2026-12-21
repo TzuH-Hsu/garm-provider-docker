@@ -250,8 +250,10 @@ cleanup such as `docker system prune` is commonly run from a timer.
 Run it as the user GARM runs the provider as, with access to the Docker socket
 in `docker_host` and to the `[logging]` file. It exits 0 when the round ran, was
 skipped because another process owns the window, or `mode` is `off`; 2 on a
-usage or config error; 3 when the daemon cannot be reached or the round fails;
-4 when the round ran past its 12 minute deadline.
+usage or config error; 3 when the daemon cannot be reached, has no space left
+for the round's claim
+([what to do](troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run)), or
+the round fails; 4 when the round ran past its 12 minute deadline.
 
 A systemd service and timer, every 15 minutes (the default probe interval):
 

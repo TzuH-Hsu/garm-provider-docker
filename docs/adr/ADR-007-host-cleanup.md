@@ -645,6 +645,16 @@ harmless.
   `advisory` tolerates. Phase 1 records what each tested driver reports.
 - **A failed create is a reading.** If the probe helper cannot be created because the daemon reports no space
   left on the device, the level is hard. Any other failure is `unknown`.
+- **A disk with no space for the claim gets no round.** The claim is a container too, and it comes first. When the
+  daemon has no space left for it, no round starts: nothing is measured, stored or reclaimed, in either mode, and
+  the newest result stays the one from before the disk filled. Both image stores then answer the create with "no
+  space left on device" (Engine 29.10.2). The round does not run without its claim, because the claim is what keeps
+  two processes from running one at once. The caller says so at WARN instead: every `CreateInstance`, whose own
+  create fails on that disk too, so GARM logs the warning with it; and `ListInstances` in the first 5 minute window
+  of each hour, since nothing can be stored to say that an earlier call warned. `host-gc run` prints the cause and
+  exits 3. An operator has to free the first space by hand: removing a volume works on such a disk, but on the
+  classic store removing an image fails too, because it rewrites a file
+  ([troubleshooting](../troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run)).
 - **Thresholds.** Free space is compared with `min(<percent> of the filesystem, <cap>)`, plus `job_reserve_gib`
   for each allocation whose claim network ([ADR-004](ADR-004-teardown-and-orphan-cleanup.md)) was created since
   the last probe. Allocations that already existed at the last probe have written into the reading, so they are
@@ -824,7 +834,8 @@ result container, which is why phase 1 sets a log file on every test host.
      removed its identities stay protected until its records are no longer live;
    - an image an operator tagged, a provider image while `allow_unpinned_*` is set, and a digest-pulled image of
      other software (unknown origin) all stay;
-   - a full disk, where the probe helper cannot be created, is reported as hard pressure;
+   - a disk with space for the round's claim but not for the probe helper is reported as hard pressure; one with no
+     space for the claim starts no round, and the call warns;
    - overlay2 on XFS with a per-container `size` option: the `/` reading is advisory and never sets the level;
    - a rollback to the previous runner image within `image_grace_hours` keeps it (it is current again) and
      needs no pull;
@@ -995,9 +1006,8 @@ Not verified: the cost of `GET /info` on a daemon with many images and container
 daemon's time); the cost of `/system/df?type=build-cache` on a busy builder; whether any Engine API call reports
 a daemon's default per-container `size` storage option (the design assumes none does, and `layer_filesystem`
 defaults to `advisory` for that reason); what `f_fsid` overlay reports for a container's root on each driver (to
-be recorded in phase 1); that a container create on a full disk fails with a no-space error rather than another
-error; that pnpm restores, rather than fails on, a store with files missing (the wipe relies on every partial
-pnpm store being valid); that a process re-executed with `Setsid` and released survives GARM's kill of the
+be recorded in phase 1); that pnpm restores, rather than fails on, a store with files missing (the wipe relies on
+every partial pnpm store being valid); that a process re-executed with `Setsid` and released survives GARM's kill of the
 caller on every supported way of running GARM (systemd unit, container), which the status watcher's tests cover
 for its own case; and the current default of the Buildkite stack's free-space parameter in its CloudFormation
 template (the script default is cited).
