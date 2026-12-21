@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -19,9 +21,10 @@ import (
 
 // currentProtection returns this provider entry's protection record and its
 // configured images by lineage (ADR-007, Protection records). An image that is not
-// present locally contributes no identity; any other inspect failure marks the record
-// incomplete.
-func (p *Provider) currentProtection(ctx context.Context) (hostgc.Protection, map[string]hostgc.ProtectedImage) {
+// present locally contributes only the OS key that prev, this entry's last record, has
+// for its lineage: the next job mounts the caches of that key again unless the new
+// image is of another OS release. Any other inspect failure marks the record incomplete.
+func (p *Provider) currentProtection(ctx context.Context, prev hostgc.Protection) (hostgc.Protection, map[string]hostgc.ProtectedImage) {
 	prot := hostgc.Protection{
 		Generation:          p.cfg.Cache.Generation,
 		PnpmMajor:           p.cfg.Cache.PnpmMajor,
@@ -31,6 +34,9 @@ func (p *Provider) currentProtection(ctx context.Context) (hostgc.Protection, ma
 	byLineage := map[string]hostgc.ProtectedImage{}
 	add := func(lineage, ref string, runner bool) {
 		img, complete := p.inspectProtectedImage(ctx, lineage, ref, runner)
+		if img.ImageID == "" {
+			img.OSKey = prev.OSKey(lineage)
+		}
 		prot.Incomplete = prot.Incomplete || !complete
 		prot.Images = append(prot.Images, img)
 		byLineage[lineage] = img
@@ -77,19 +83,69 @@ func (p *Provider) inspectProtectedImage(ctx context.Context, lineage, ref strin
 // records (ADR-007, Protection records; Records).
 func (p *Provider) publishProtection(ctx context.Context, o hostGCObservation) error {
 	key := hostgc.ConfigKey(p.configPath)
-	prot, current := p.currentProtection(ctx)
-	fp := prot.Fingerprint()
 	list, err := p.listOwned(ctx, hostgc.RoleProtection, p.controllerID, hostgc.LabelConfigKey+"="+key)
 	if err != nil {
 		return err
 	}
-	if n := newestSummary(list); n != nil && n.Labels[hostgc.LabelFingerprint] == fp && o.now.Sub(time.Unix(n.Created, 0)) < hostgc.Interval {
+	newest := newestSummary(list)
+	var prev hostgc.Protection
+	if newest != nil {
+		if prev, err = hostgc.ParseProtection(newest.Labels); err != nil {
+			slog.DebugContext(ctx, "host GC: could not read this entry's last protection record (continuing)", "error", err)
+		}
+	}
+	prot, current := p.currentProtection(ctx, prev)
+	if newest != nil && newest.Labels[hostgc.LabelFingerprint] == prot.Fingerprint() && o.now.Sub(time.Unix(newest.Created, 0)) < hostgc.Interval {
 		return nil
 	}
 	if err := p.createProtection(ctx, o, list, prot.Labels(p.controllerID, key)); err != nil {
 		return err
 	}
 	return p.writeImageRecords(ctx, o, key, current)
+}
+
+// publishFromAnyImage publishes this entry's record from the first of its configured
+// images that is present, for an entry whose top-level runner image is not: its pools
+// may select only flavors. With none present it publishes nothing, since a container
+// needs an image; the create that pulls one publishes then.
+func (p *Provider) publishFromAnyImage(ctx context.Context, o hostGCObservation) error {
+	refs := []string{p.cfg.RunnerImage}
+	for _, name := range slices.Sorted(maps.Keys(p.cfg.Flavors)) {
+		refs = append(refs, p.cfg.Flavors[name].RunnerImage)
+	}
+	refs = append(refs, p.cfg.DindImage)
+	var errs []error
+	for _, ref := range refs {
+		if ref == "" {
+			continue
+		}
+		_, _, err := p.cli.ImageInspectWithRaw(ctx, ref)
+		if err == nil {
+			o.image = ref
+			return p.publishProtection(ctx, o)
+		}
+		if !cerrdefs.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("inspecting %s: %w", ref, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// publishAfterPull publishes this entry's record again once a create has pulled an
+// image, which until then contributed no identity. It never fails the create.
+func (p *Provider) publishAfterPull(ctx context.Context) {
+	if !p.hostGCRounds() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, hostGCObserveTimeout)
+	defer cancel()
+	now, err := p.daemonNow(ctx)
+	if err == nil {
+		err = p.publishFromAnyImage(ctx, hostGCObservation{now: now, window: hostgc.Window(now)})
+	}
+	if err != nil {
+		slog.DebugContext(ctx, "host GC: could not publish this entry's protection record after a pull (continuing)", "error", err)
+	}
 }
 
 // createProtection creates this window's record, then removes the entry's older ones

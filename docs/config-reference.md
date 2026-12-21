@@ -718,7 +718,9 @@ evict_current_caches = "never"  # only "never" in this release
   housekeeping inline as before, the host gets no disk probe, and the newest
   result carries the `no_reaper` notice. The same fallback applies when the
   round cannot be started (`start_failed`) or the runner image is not present
-  locally. A call records either notice at most once a day.
+  locally. A call records either notice at most once a day. An entry without its
+  `runner_image` still publishes its protection record while one of its flavor
+  images or its DinD image is present.
 - **A `[logging]` file.** Recommended whenever `mode` is not `off`: a round's
   lines, including per-volume and per-image detail at `debug`, reach only that
   file. Without it the round still stores its summary, and the result carries

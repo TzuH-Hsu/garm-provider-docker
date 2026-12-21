@@ -388,7 +388,8 @@ func withReadyMarker(files []metadata.CredentialFileContent) []metadata.Credenti
 	return out
 }
 
-// ensureImage pulls imageRef if it is not present locally.
+// ensureImage pulls imageRef if it is not present locally, and then publishes this
+// provider entry's protection record, which now can name it (ADR-007).
 func (p *Provider) ensureImage(ctx context.Context, imageRef string) error {
 	if _, _, err := p.cli.ImageInspectWithRaw(ctx, imageRef); err == nil {
 		return nil // already present
@@ -405,6 +406,7 @@ func (p *Provider) ensureImage(ctx context.Context, imageRef string) error {
 	if _, err := io.Copy(io.Discard, rc); err != nil {
 		return fmt.Errorf("failed to complete pull of image %q: %w", imageRef, err)
 	}
+	p.publishAfterPull(ctx)
 	return nil
 }
 

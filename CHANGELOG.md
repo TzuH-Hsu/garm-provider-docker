@@ -38,6 +38,12 @@ Earlier versions are described on the
   runner and DinD image for one an operator had tagged: `mode = "log"` always
   reported `images_recorded=0`, `images_retired=0`, `images_eligible=0` and
   `images_untouched=0` there. Nothing was removed that should have stayed.
+- A provider entry whose top-level `runner_image` is not present on the host, for
+  example because its pools use only flavors, now publishes its host GC
+  protection record from another of its images that is. Before, the rounds of
+  another entry of the same controller counted its current caches as superseded.
+  An image not pulled yet keeps the OS key last published for it, and the create
+  that pulls an image publishes the record again.
 
 ### Security
 

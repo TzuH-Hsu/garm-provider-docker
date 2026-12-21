@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -160,6 +161,32 @@ func TestHostGCLogModeWipesNothing(t *testing.T) {
 	wantSummary(t, s, map[string]string{"eligible": "1", "wiped": "0", "reclaim": reclaimLogOnly, "images_removed": "0"})
 	if len(w.wipes()) != 0 || len(ownedContainers(t, fake, hostgc.RoleReclaimTombstone)) != 0 {
 		t.Fatal("log mode must create no tombstone and run no wipe")
+	}
+}
+
+// Two entries of one controller. The second has only a flavor's image locally, and its
+// calls are all that tells the first one's rounds about its caches.
+func TestHostGCActKeepsTheCachesOfASiblingEntryWithoutItsRunnerImage(t *testing.T) {
+	p, fake, clk, w := newActProvider(t)
+	const siblings, unselected = "garm-toolcache-sibling", "garm-toolcache-old"
+	supersede(t, p, fake, unselected)
+	seedVol(t, fake, siblings, toolcacheLabels(p.controllerID, "gen-sibling"))
+	b, err := New(fake, p.cfg, p.controllerID, WithConfigPath("/etc/garm/sibling.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.cfg.Cache.Generation = "gen-sibling"
+	b.cfg.RunnerImage = newRunnerRef // not present
+	b.cfg.Flavors = map[string]config.Flavor{"f": {RunnerImage: p.cfg.RunnerImage}}
+	ctx := context.Background()
+	for range 8 { // past the grace
+		b.housekeep(ctx, "ListInstances")
+		s := runRound(t, p, fake, clk)
+		wantSummary(t, s, map[string]string{"protection": hostgc.ProtectionOK, "provider_entries": "2"})
+		clk.advance(hostgc.Interval)
+	}
+	if got := w.wipes(); !slices.Equal(got, []string{hostgc.WipeHelperName(unselected)}) {
+		t.Fatalf("wiped %v, want only the volume no entry selects", got)
 	}
 }
 

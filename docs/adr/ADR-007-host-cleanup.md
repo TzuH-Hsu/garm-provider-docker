@@ -312,11 +312,14 @@ edit under the same path replaces the record instead of leaving a stale one.
 - **Contents:** `generation`, `pnpm_major`, `allow_unpinned_runner_image`, `allow_unpinned_dind_image`, and for the
   top-level and every flavor's runner image and for `dind_image`: the configured reference, the image's content
   ID and, for runner images, its OS key.
-- **Inspect results.** A configured image that is not present locally (NotFound) contributes nothing: no job can
-  use it before it is pulled, and the create that pulls it publishes it. Any other inspect error marks the record
-  **incomplete**.
+- **Inspect results.** A configured image that is not present locally (NotFound) contributes no content ID: no job
+  can use it before it is pulled, and the create that pulls it publishes the record again. A runner image that is
+  not present keeps the OS key the entry's previous record has for its lineage, so the toolcache and pnpm volumes
+  that the next job will most likely mount stay protected between an image upgrade and its first pull. Any other
+  inspect error marks the record **incomplete**.
 - **Storage.** A never-started container `garm-gcprot-<16 hex of sha256(controller ID, config key)>-<window>`,
-  labelled with the record (`role=gc-protect`, no `instance-name`), created from the current runner image. Any
+  labelled with the record (`role=gc-protect`, no `instance-name`), created from the current runner image or, when
+  that is not present, from the first flavor image or the DinD image that is, since pools may select only flavors. Any
   provider process of that entry, on either call, publishes when the newest record is older than the 5 minute
   interval: it creates the new window's record (409 means a peer did) and then removes older ones of the same key
   by ID.
@@ -335,6 +338,12 @@ edit under the same path replaces the record instead of leaving a stale one.
   identity). A removed provider entry
   therefore blocks volume wipes for up to 24 hours, and a controller on a provider version without records
   blocks them until it is upgraded or inactive.
+- **What a merge cannot see.** The check is per controller, so an entry that publishes nothing is invisible while a
+  sibling entry of the same controller publishes. That is an entry with `mode = "off"`, one on a version without
+  records, and one with none of its configured images present, 24 hours after its last record. Its caches then count
+  as superseded unless another entry selects the same identities, and a wipe costs its next job a cold cache; a
+  create that races the wipe is still safe if its version checks tombstones. The first two are the operator's to
+  avoid ([`config-reference.md`](../config-reference.md), Requirements of `act`).
 
 ### Records: retirement times and image history
 
