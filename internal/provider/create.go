@@ -40,7 +40,7 @@ var credentialDeliverCmd = []string{"tar", "-x", "-p", "-C", spec.CredentialDir}
 
 // CreateInstance provisions one runner's allocation (job network, volumes, caches,
 // runner and, in a DinD mode, a sidecar) and delivers its credentials into the running
-// container's tmpfs, so they never reach its environment or host disk (ADR-001,
+// container's tmpfs, so they never reach its environment or writable layer (ADR-001,
 // ADR-002). It returns the instance name as provider_id.
 //
 // An instance name that is already claimed returns the duplicate error (exit 31). Any
@@ -285,7 +285,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	p.deliverSlotTrustRequest(ctx, runnerID, dindRoot, instanceName, nonce)
 
 	// docker cp cannot write to a running container's user tmpfs, so the tar goes
-	// through exec stdin and never touches host disk (ADR-002).
+	// through exec stdin and is never written to a file (ADR-002).
 	code, err := p.cli.ExecStream(ctx, runnerID, credentialDeliverCmd, archive)
 	if err != nil {
 		return guarded(fmt.Errorf("failed to deliver credentials to %q: %w", instanceName, err))

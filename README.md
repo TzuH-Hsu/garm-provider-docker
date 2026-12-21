@@ -52,8 +52,11 @@ through GARM v0.2.1 and v0.2.2 on `linux/amd64`; see
   job ends.
 - **Docker-in-Docker only when you ask for it.** `allowed_dind_modes` defaults
   to `["none"]`, so a pool cannot get a privileged sidecar until you widen it.
-- **Credentials stay off disk.** Runner credentials arrive through a
-  memory-backed `tmpfs`, not environment variables. The host Docker socket is
+- **Credentials are delivered in memory.** Just-in-time runner credentials
+  arrive through a memory-backed `tmpfs`, not environment variables, and are
+  never written to the container's writable layer. Pools without just-in-time
+  configuration and hosts with swap have
+  [exceptions](docs/how-it-works.md#credentials). The host Docker socket is
   never mounted into a job.
 - **Caches that survive between jobs.** Toolcache and pnpm store volumes persist
   per repository, and are never deleted automatically.
@@ -185,7 +188,9 @@ Keep these in mind too:
 - A host compromise reaches every job on the host, and GARM and its GitHub
   credentials if they run there. Keep high-value secrets off this host.
 - Jobs have passwordless `sudo` inside their own container, and outbound
-  network access by default.
+  network access by default. Even with `[network].internal = true` they reach
+  services on the host that listen on all interfaces; see
+  [traffic from jobs to the host](docs/hosts.md#traffic-from-jobs-to-the-host).
 - Jobs for the same repository share caches, so one job can affect a later one.
 - With the opt-in DinD image cache, a pool's later jobs also see the images an
   earlier job left in its daemon. Only jobs on a trusted ref carry this state
