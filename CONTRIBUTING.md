@@ -88,9 +88,10 @@ you ran it.
 | `internal/logging` | Logging and safe handling of runner log lines |
 | `internal/verify` | Live tests, behind the `dockerverify` build tag |
 | `internal/jobhooks` | Tests of the runner image's job-started hook scripts (no production code) |
+| `internal/releasecheck` | Tests of `scripts/check-tag-on-main.sh` (no production code) |
 | `internal/version` | The version string that release builds stamp in |
 | `runner-images/` | Runner images, their entrypoint and job-started hook |
-| `scripts/` | CI checks (`check-go-version.sh`, `check-codenames.sh`, `govulncheck.sh`) and the live gate (`live-gate.sh`) |
+| `scripts/` | CI checks (`check-go-version.sh`, `check-codenames.sh`, `govulncheck.sh`), the release tag check (`check-tag-on-main.sh`) and the live gate (`live-gate.sh`) |
 | `examples/` | Example provider configs; a test loads both |
 | `docs/adr/` | Design decisions and their reasoning ([index](docs/adr/README.md)) |
 
