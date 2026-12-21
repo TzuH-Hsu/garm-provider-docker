@@ -28,6 +28,11 @@ cannot_tell() {
   exit 2
 }
 
+# A git hook sets GIT_DIR and related variables, which would point the commands
+# below at another repository than the current directory's.
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
+
 mode="${1:-}"
 rev="${2:-}"
 if [[ "${mode}" != "require" && "${mode}" != "report" ]] || [ -z "${rev}" ]; then

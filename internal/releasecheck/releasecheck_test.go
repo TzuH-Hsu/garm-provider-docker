@@ -6,6 +6,8 @@ package releasecheck
 
 import (
 	"errors"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,11 +88,12 @@ func clone(t *testing.T, upstream, ref string, extra ...string) string {
 	return dir
 }
 
-func run(t *testing.T, dir string, args ...string) (int, string) {
+// run starts the script in dir. extraEnv is added to a clean environment.
+func run(t *testing.T, dir string, extraEnv []string, args ...string) (int, string) {
 	t.Helper()
 	cmd := exec.Command("bash", append([]string{scriptPath(t)}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = gitEnv()
+	cmd.Env = append(gitEnv(), extraEnv...)
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
@@ -99,14 +102,88 @@ func run(t *testing.T, dir string, args ...string) (int, string) {
 	return cmd.ProcessState.ExitCode(), string(out)
 }
 
-func TestCheckTagOnMain(t *testing.T) {
+func requireTools(t *testing.T) {
+	t.Helper()
 	for _, tool := range []string{"bash", "git"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
 		}
 	}
-	// What a git hook would set. Without gitEnv, every command here fails.
-	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "not-a-repository"))
+}
+
+// snapshot maps every file below dir to its content.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("snapshot %s: %v", dir, err)
+	}
+	return files
+}
+
+// hookEnv is what git sets for a hook of the repository in dir.
+func hookEnv(dir string) map[string]string {
+	gitDir := filepath.Join(dir, ".git")
+	return map[string]string{
+		"GIT_DIR":              gitDir,
+		"GIT_COMMON_DIR":       gitDir,
+		"GIT_WORK_TREE":        dir,
+		"GIT_INDEX_FILE":       filepath.Join(gitDir, "index"),
+		"GIT_OBJECT_DIRECTORY": filepath.Join(gitDir, "objects"),
+		"GIT_PREFIX":           "",
+	}
+}
+
+// Tests run from a git hook must not touch the repository the hook belongs to.
+func TestInheritedGitEnvironmentIsIgnored(t *testing.T) {
+	requireTools(t)
+	other := t.TempDir()
+	git(t, other, "init", "--quiet", "--initial-branch=main")
+	git(t, other, "commit", "--quiet", "--allow-empty", "-m", "other")
+	before := snapshot(t, other)
+	for key, value := range hookEnv(other) {
+		t.Setenv(key, value)
+	}
+
+	dir := clone(t, newUpstream(t), "v1.0.0")
+	exit, out := run(t, dir, nil, "require", "HEAD")
+
+	if exit != exitOnMain {
+		t.Errorf("exit = %d, want %d\n%s", exit, exitOnMain, out)
+	}
+	if !maps.Equal(before, snapshot(t, other)) {
+		t.Error("the repository named by the inherited GIT_DIR was changed")
+	}
+}
+
+// The script answers for the repository in the current directory, even when
+// GIT_DIR names another one.
+func TestScriptIgnoresGitDir(t *testing.T) {
+	requireTools(t)
+	other := clone(t, newUpstream(t), "v1.0.0")
+	dir := clone(t, newUpstream(t), "v1.2.0-rc.1")
+	var env []string
+	for key, value := range hookEnv(other) {
+		env = append(env, key+"="+value)
+	}
+
+	exit, out := run(t, dir, env, "require", "HEAD")
+
+	if exit != exitNotOnMain {
+		t.Errorf("exit = %d, want %d\n%s", exit, exitNotOnMain, out)
+	}
+}
+
+func TestCheckTagOnMain(t *testing.T) {
+	requireTools(t)
 	upstream := newUpstream(t)
 
 	tests := []struct {
@@ -133,7 +210,7 @@ func TestCheckTagOnMain(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := clone(t, upstream, tt.ref, tt.clone...)
 
-			exit, out := run(t, dir, tt.args...)
+			exit, out := run(t, dir, nil, tt.args...)
 
 			if exit != tt.wantExit {
 				t.Errorf("exit = %d, want %d\n%s", exit, tt.wantExit, out)
@@ -145,7 +222,7 @@ func TestCheckTagOnMain(t *testing.T) {
 	}
 
 	t.Run("outside a repository", func(t *testing.T) {
-		exit, out := run(t, t.TempDir(), "require", "HEAD")
+		exit, out := run(t, t.TempDir(), nil, "require", "HEAD")
 		if exit != exitUnknown {
 			t.Errorf("exit = %d, want %d\n%s", exit, exitUnknown, out)
 		}
