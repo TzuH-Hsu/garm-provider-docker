@@ -7,6 +7,7 @@ import (
 )
 
 // GetVersion returns the provider's build-time version string.
-func (p *Provider) GetVersion(_ context.Context) string {
+func (p *Provider) GetVersion(ctx context.Context) string {
+	p.warnUnknownConfigKeys(ctx, "GetVersion")
 	return version.Version
 }

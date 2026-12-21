@@ -97,7 +97,9 @@ bad value stops them all.
 **Fix.** Correct the key the message names. You can test a config without
 GARM with the [version check](install.md#check-the-installed-version), which
 loads and validates it as a GARM call does. The loader ignores keys it does
-not know, so a misspelled key is not an error: it silently keeps its default.
+not know, so a misspelled key is not an error: it keeps its default, and the
+version check and every `CreateInstance` log
+`the provider config has keys this version does not know` with their names.
 Compare your file with [`examples/config.full.toml`](../examples/config.full.toml).
 
 ## Creates fail: no free network address pool
