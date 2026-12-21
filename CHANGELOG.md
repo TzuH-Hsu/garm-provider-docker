@@ -30,6 +30,18 @@ Earlier versions are described on the
   remove the never-started `garm-dind-trusted-*` containers with `docker rm`,
   and each slot is wiped before its next job.
 
+### Fixed
+
+- The host GC disk probe now reports one filesystem, `both`, when image layers
+  and volumes share one. Overlay gives each mount a filesystem ID of its own on
+  current kernels, so the probe listed such a disk twice, as `volumes` and
+  `layers`, and called the second reading advisory. The probe helper now also
+  makes a few empty directories in its own writable layer and checks that both
+  readings change together. When that is not shown (on btrfs, on a full disk, or
+  under very busy writers), the disk is still listed twice, as before. The
+  pressure level does not change
+  ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)).
+
 ## [0.2.17] - 2026-12-20
 
 ### Fixed
