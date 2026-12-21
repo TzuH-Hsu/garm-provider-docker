@@ -778,13 +778,14 @@ as eligible.
   ran, retired past its grace, beyond `keep_previous_images`) is removed with
   `docker image rm` semantics, children pruned, by each of its digest
   references. The round inspects the image again before each removal and skips
-  one that gained a tag; a tag added after that check survives the removal, on
-  both of Docker's image stores (ADR-007, Image removal). `images_removed` counts
+  one that gained a tag. ADR-007 (Image removal) says what happens to a tag or an
+  image mount added in the moment after that check. `images_removed` counts
   only images the daemon reports as deleted: an image that another digest
   reference keeps loses only the provider's reference.
   An image with a tag, an image of unknown origin, and every provider image
   while an `allow_unpinned_*` key is set are never removed. A removal the daemon
-  refuses (a container still uses the image) is counted in `remove_refused`.
+  refuses (a container in any state still uses or mounts the image) is counted in
+  `remove_refused`.
   Images are removed only while every controller's protection record is `ok` or
   `stale`.
 - **Budgets.** At most 4 wipes (8 under hard pressure) and 2 image removals per

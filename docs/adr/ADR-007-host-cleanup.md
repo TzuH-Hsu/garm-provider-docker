@@ -533,14 +533,14 @@ An image is removed only when all of these hold:
 5. **Not protected.** No live protection record of any controller lists its content ID.
 6. **Unused, by the daemon's own check.** The removal is `ImageRemove(<digest reference>, force=false,
    prune-children=true)`, once per digest reference. A container in any state (a stamp, a record container, an
-   exited runner awaiting teardown) makes the daemon refuse the last reference (fact 3), and a later round tries
-   again.
+   exited runner awaiting teardown), or one that only mounts the image (`--mount type=image`), makes the daemon
+   refuse the last reference (fact 3), and a later round tries again.
 
 **A tag must survive the removal call too.** On the containerd image store, `ImageRemove("repo@sha256:D")` also
 removes every tag of `repo` that names the same image, and then the image. No option of the call changes that
 (`noprune` makes no difference). Two measures keep a tag that an operator adds while a round runs:
 
-- The image is inspected again before each call. One that gained a tag is left alone, and one that cannot be
+- The image is inspected right before each call. One that gained a tag is left alone, and one that cannot be
   inspected is not removed. An inspect names every digest reference on both stores; an image list on the
   containerd store names only one repository in `RepoDigests`.
 - The call names the reference as `repo:garm-host-gc@sha256:D`, with a tag that nothing creates. The graph-driver
@@ -551,6 +551,26 @@ removes every tag of `repo` that names the same image, and then the image. No op
 This was measured on Engine 28.5.2, 29.0.0, 29.8.0 and 29.10.2 with the containerd store and on 29.10.2 with
 `overlay2`. It is the daemon's behaviour, not a documented promise. If a later Engine ignored the tag, the time
 between the inspect and the call would be the window in which a new tag in the same repository could be lost.
+
+**While any container mounts an image, the call is the plain `repo@sha256:D`.** With the added tag, the containerd
+store does not check image mounts and deletes a mounted image; with the plain reference it refuses. The round
+cannot check this itself: the API shows only the name a mount was made with, and a tag may have moved to another
+image or be gone since. So the steps before each call are:
+
+1. Inspect the image. With a tag, it stays.
+2. List all containers, in any state. When the list fails, the image stays.
+3. When none has a mount of type `image`, call with the added tag.
+4. When one has, whichever image it mounts, inspect again and call with the plain reference, so that the daemon's
+   own check decides.
+
+The `overlay2` store checks image mounts for both forms. On the containerd store two windows of a few milliseconds
+remain, and no API call closes the first. Each needs somebody to start using a retired image at that moment:
+
+- *Added tag:* a container that mounts the image, created between the list and the call, is not seen, and the image
+  is deleted. On Engine 29.10.2 that container still starts and reads its mount, also after a restart, but the next
+  one needs a pull. A container created *from* the image still makes the daemon refuse.
+- *Plain reference, so only while some container mounts an image:* a tag of the same repository added between the
+  second inspect and the call is deleted with the image, unless a container uses the image.
 
 An image counts as removed only when the daemon reports it as deleted. When another reference keeps it, for
 example a pull of the same digest from another repository, only the provider's reference goes.
