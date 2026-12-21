@@ -20,15 +20,9 @@ const (
 // travel to the runner in the trust request and are matched by a shell loop.
 const maxDindCacheTrustListLen = 32
 
-var (
-	// dindCacheEventPattern is a GitHub Actions event name, such as push or
-	// merge_group.
-	dindCacheEventPattern = regexp.MustCompile(`^[a-z][a-z_]{0,63}$`)
-
-	// dindCacheActorPattern is a GitHub login, optionally with the [bot] suffix of
-	// an app's bot account. No spaces: the runner hook splits the list on them.
-	dindCacheActorPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,62}(\[bot\])?$`)
-)
+// dindCacheActorPattern is a GitHub login, optionally with the [bot] suffix of
+// an app's bot account. No spaces: the runner hook splits the list on them.
+var dindCacheActorPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,62}(\[bot\])?$`)
 
 // defaultDindCacheTrustedEvents are the events whose jobs run code that is on the
 // default branch already, or about to land there through the merge queue.
@@ -50,15 +44,24 @@ func (d DindCache) validateTrust() error {
 	default:
 		return fmt.Errorf("untrusted %q is invalid: must be %q or %q", d.Untrusted, DindCacheUntrustedWipe, DindCacheUntrustedKeep)
 	}
-	if err := validateTrustList("trusted_events", d.TrustedEvents, dindCacheEventPattern); err != nil {
+	// slot-trust.sh has no fork test: a merged pull request's events run on the default
+	// branch, so listing one would let a fork's pull request keep the slot.
+	if err := validateTrustedEvents(d.TrustedEvents, writeAccessEvents()); err != nil {
 		return err
 	}
 	return validateTrustList("untrusted_actors", d.UntrustedActors, dindCacheActorPattern)
 }
 
-func validateTrustList(key string, list []string, pattern *regexp.Regexp) error {
+func validateTrustListLen(key string, list []string) error {
 	if len(list) > maxDindCacheTrustListLen {
 		return fmt.Errorf("%s has %d entries, at most %d are allowed", key, len(list), maxDindCacheTrustListLen)
+	}
+	return nil
+}
+
+func validateTrustList(key string, list []string, pattern *regexp.Regexp) error {
+	if err := validateTrustListLen(key, list); err != nil {
+		return err
 	}
 	for _, v := range list {
 		if !pattern.MatchString(v) {

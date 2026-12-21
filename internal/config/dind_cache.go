@@ -64,7 +64,8 @@ type DindCache struct {
 	ScrubTimeoutSeconds int `toml:"scrub_timeout_seconds"`
 
 	// TrustedEvents are the GitHub Actions events whose jobs may leave state for
-	// the next job, when they also run on the default branch.
+	// the next job, when they also run on the default branch. Only events that need
+	// write access to the repository may be listed (writeAccessEvents).
 	TrustedEvents []string `toml:"trusted_events"`
 
 	// UntrustedActors are actors, typically dependency bots, whose jobs never

@@ -120,7 +120,9 @@ containers, volumes, networks, plugins and swarm state, removes every tag, and k
 `retain = "all"`, the build cache). With the default `untrusted = "wipe"`, a slot is wiped instead unless a
 host-side record proves that its last job attested a trusted ref (an event in `trusted_events` on the default
 branch, by an actor not in `untrusted_actors`); a missing record, for example after `docker container prune`,
-means a wipe. A job that finds no usable slot falls back to a per-job `dind-state` volume.
+means a wipe. `trusted_events` accepts only events that need write access to the repository, and `schedule`; the
+config fails to load with any other, `pull_request` and `pull_request_target` included. A job that finds no
+usable slot falls back to a per-job `dind-state` volume.
 
 Because every tag is removed, a job finds a kept image only through a pull: `docker pull`, `docker compose
 pull` and `docker run --pull always` resolve the tag through the registry (or the mirror) with one manifest
