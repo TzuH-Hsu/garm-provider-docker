@@ -725,7 +725,11 @@ evict_current_caches = "never"  # only "never" in this release
 **Disk probe.** When due, the round runs one short helper from the runner
 image with no network. It mounts a probe volume (`garm-gc-probe-*`) read-only,
 reads `stat -f` for `/` and for that volume, and stores the reading on a
-`garm-gcprobe-*` container. Free space is compared with each threshold plus the
+`garm-gcprobe-*` container. It also makes a few empty directories in its own
+writable layer, to see whether both readings change together: if they do, image
+layers and volumes share a filesystem and it is reported once, as `both`.
+Otherwise it is reported as `volumes` and `layers`. That can also happen with one
+filesystem: on btrfs, on a full disk, or while other writers are very busy. Free space is compared with each threshold plus the
 job reserve; a level ends only when free space is 5% of the filesystem above its
 threshold, so it does not flap. A helper that cannot be created because the
 daemon reports no space left is hard pressure; any other failure keeps the
