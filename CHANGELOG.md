@@ -46,8 +46,11 @@ Earlier versions are described on the
   example because its pools use only flavors, now publishes its host GC
   protection record from another of its images that is. Before, the rounds of
   another entry of the same controller counted its current caches as superseded.
-  An image not pulled yet keeps the OS key last published for it, and the create
-  that pulls an image publishes the record again.
+  The create that pulls an image publishes the record again.
+- Host GC rounds no longer count a cache volume as superseded that a runner image
+  not pulled yet may use. The OS release of such an image is unknown, so the
+  toolcache and pnpm volumes of every OS release in its entry's `generation` and
+  `pnpm_major` stay until the image is pulled once or leaves the config.
 
 ### Security
 

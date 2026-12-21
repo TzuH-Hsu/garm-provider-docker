@@ -817,6 +817,13 @@ before and is again now may be wiped without a new grace:
 grace then starts again, and a retired image that only a record proved stays
 until you remove it.
 
+A single configured image that is never pulled on the host, for example a
+top-level `runner_image` whose pools use only flavors, holds back the toolcache
+and pnpm volumes of old OS releases in its `generation` and `pnpm_major` for the
+whole host, under `log` and `act`: the provider cannot know which OS its jobs
+will use. Pull it once, or remove it from the config, to end that. Each round
+logs the entry's config key and the images it means.
+
 The runner image must provide `sh`, `timeout`, `mv`,
 `rm` and `mkdir`, and `flock` for externals volumes; the provider's runner
 images do. Without them the wipe helper stops before it moves anything and the

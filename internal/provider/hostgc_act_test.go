@@ -190,6 +190,77 @@ func TestHostGCActKeepsTheCachesOfASiblingEntryWithoutItsRunnerImage(t *testing.
 	}
 }
 
+// Another entry's runner image is not local. While no record knows the image's OS, its
+// next job may mount a toolcache of any OS in its generation; once one is known, only
+// that OS. A volume of a generation nobody selects goes in every case.
+func TestHostGCActKeepsTheCachesOfARunnerImageOfUnknownOS(t *testing.T) {
+	const gen, otherOS, oldGen = "gen-new", "garm-toolcache-other-os", "garm-toolcache-old-gen"
+	const dindImage = "ghcr.io/example/dind@sha256:0000000000000000000000000000000000000000000000000000000000000002"
+	for name, tt := range map[string]struct {
+		flavor    bool   // a flavor's image is local, so one OS of the entry is known
+		knownOS   string // the OS an earlier record has for the runner image
+		moved     bool   // the reference changed since that record
+		wantWiped []string
+	}{
+		"only the DinD image is local":        {wantWiped: []string{oldGen}},
+		"a flavor's image is local too":       {flavor: true, wantWiped: []string{oldGen}},
+		"an earlier record knows that OS":     {knownOS: "debian-13", wantWiped: []string{oldGen}},
+		"an earlier record knows a second OS": {knownOS: "ubuntu-24.04", wantWiped: []string{oldGen, otherOS}},
+		"the image moved since that record":   {knownOS: "ubuntu-24.04", moved: true, wantWiped: []string{oldGen}},
+	} {
+		for _, controller := range []string{"the same controller", "another controller"} {
+			t.Run(name+", "+controller, func(t *testing.T) {
+				p, fake, clk, w := newActProvider(t)
+				supersede(t, p, fake, oldGen)
+				labels := toolcacheLabels(p.controllerID, gen)
+				labels[spec.LabelOSRelease] = "debian-13"
+				seedVol(t, fake, otherOS, labels)
+				id := p.controllerID
+				if controller == "another controller" {
+					id = "00000000-0000-0000-0000-0000000000bb"
+				}
+				b, err := New(fake, p.cfg, id, WithConfigPath("/etc/garm/other.toml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx := context.Background()
+				b.cfg.DindImage = dindImage
+				fake.PresentImages[dindImage] = true
+				if tt.flavor {
+					b.cfg.Flavors = map[string]config.Flavor{"f": {RunnerImage: p.cfg.RunnerImage}}
+				}
+				b.cfg.RunnerImage = oldRunnerRef
+				if tt.knownOS != "" {
+					fake.PresentImages[oldRunnerRef] = true
+					fake.ImageLabels[oldRunnerRef] = map[string]string{spec.LabelOSRelease: tt.knownOS}
+					b.housekeep(ctx, "ListInstances")
+					clk.advance(hostgc.Interval)
+					delete(fake.PresentImages, oldRunnerRef)
+				}
+				if tt.moved {
+					b.cfg.RunnerImage = newRunnerRef // not present
+				}
+				for range 8 { // past the grace
+					b.housekeep(ctx, "ListInstances")
+					s := runRound(t, p, fake, clk)
+					wantSummary(t, s, map[string]string{"protection": hostgc.ProtectionOK, "provider_entries": "2"})
+					clk.advance(hostgc.Interval)
+				}
+				var want []string
+				for _, v := range tt.wantWiped {
+					want = append(want, hostgc.WipeHelperName(v))
+				}
+				got := w.wipes()
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(got, want) {
+					t.Fatalf("wiped %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestHostGCActWipeAbortReleasesTheTombstoneAtOnce(t *testing.T) {
 	p, fake, clk, w := newActProvider(t)
 	w.code = spec.WipeExitAborted

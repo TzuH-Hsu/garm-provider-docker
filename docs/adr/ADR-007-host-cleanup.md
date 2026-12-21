@@ -314,9 +314,17 @@ edit under the same path replaces the record instead of leaving a stale one.
   ID and, for runner images, its OS key.
 - **Inspect results.** A configured image that is not present locally (NotFound) contributes no content ID: no job
   can use it before it is pulled, and the create that pulls it publishes the record again. A runner image that is
-  not present keeps the OS key the entry's previous record has for its lineage, so the toolcache and pnpm volumes
-  that the next job will most likely mount stay protected between an image upgrade and its first pull. Any other
-  inspect error marks the record **incomplete**.
+  not present keeps the OS key that the entry's previous record has for the same lineage and reference, unless
+  `allow_unpinned_runner_image` is set, since a tag may come back as an image of another OS. Any other inspect error
+  marks the record **incomplete**.
+- **Unknown OS.** A runner image that is not present and has no such key, for example after an image upgrade and
+  before its first pull, has an unknown OS: the record has no OS key for it, and its next job may mount the caches of
+  any OS release. The record therefore protects every toolcache volume of its generation and every pnpm volume of its
+  pnpm major. Records of v0.2.15 to v0.2.17 read the same way. The cost is that a single configured image that is
+  never pulled, for example a top-level `runner_image` whose pools use only flavors, holds back the old-OS toolcache
+  and pnpm volumes of that generation and major on the whole host. Pulling it once ends this, or removing it from the
+  config; each round logs such an entry's config key and images. Generation and pnpm major bumps, externals volumes
+  and images are still reclaimed.
 - **Storage.** A never-started container `garm-gcprot-<16 hex of sha256(controller ID, config key)>-<window>`,
   labelled with the record (`role=gc-protect`, no `instance-name`), created from the current runner image or, when
   that is not present, from the first flavor image or the DinD image that is, since pools may select only flavors. Any
@@ -396,7 +404,8 @@ A volume is wiped only when all of these hold, in this order:
    `controller-id` belongs to no active controller are logged with an operator command and never wiped.
 2. **Superseded for every live entry.** A toolcache volume is protected when its generation and OS key are both in
    the protection set, a pnpm volume when its major and OS key are, an externals volume when its image content ID
-   is. Superseded means not protected, under a safe merge.
+   is. A record with a runner image of unknown OS (above) counts as having every OS key for its own generation and
+   pnpm major. Superseded means not protected, under a safe merge.
 3. **Past the grace.** The latest event for the volume is `volume-superseded`, at least `volume_grace_minutes`
    (default 30, minimum `inflightCreateGrace` + 5 minutes, see below) ago. A volume that becomes protected again
    gets a `volume-protected` event, and its grace starts again if it is superseded later. Only a round writes that

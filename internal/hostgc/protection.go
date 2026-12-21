@@ -25,7 +25,7 @@ func FlavorLineage(name string) string { return lineageFlavorPref + name }
 
 // ProtectedImage is one configured image of a provider entry. ImageID is set only when
 // the image is present locally. OSKey is set only for runner images; for one that is not
-// present it is the lineage's last known key, if any.
+// present it is the key last known for the same reference, or empty: OS unknown.
 type ProtectedImage struct {
 	Lineage string `json:"lineage"`
 	Ref     string `json:"ref"`
@@ -45,14 +45,26 @@ type Protection struct {
 	Incomplete          bool             `json:"incomplete,omitempty"`
 }
 
-// OSKey returns the OS key the record has for lineage, or "".
-func (p Protection) OSKey(lineage string) string {
+// OSKey returns the OS key the record has for the image ref of lineage, or "".
+func (p Protection) OSKey(lineage, ref string) string {
 	for _, img := range p.Images {
-		if img.Lineage == lineage {
+		if img.Lineage == lineage && img.Ref == ref {
 			return img.OSKey
 		}
 	}
 	return ""
+}
+
+// UnknownOS returns the lineages of the runner images whose OS the record does not
+// know. A DinD image never has an OS key and mounts no toolcache or pnpm volume.
+func (p Protection) UnknownOS() []string {
+	var out []string
+	for _, img := range p.Images {
+		if img.OSKey == "" && img.Lineage != LineageDindImage {
+			out = append(out, img.Lineage)
+		}
+	}
+	return out
 }
 
 // Fingerprint identifies the record's contents, so a config edit under the same path
@@ -134,6 +146,10 @@ type ProtectionSet struct {
 	Generations map[string]bool
 	PnpmMajors  map[string]bool
 	OSKeys      map[string]bool
+	// AnyOSGenerations and AnyOSPnpmMajors are those of the records with a runner image
+	// of unknown OS (Protection.UnknownOS): its caches may be of any OS key.
+	AnyOSGenerations map[string]bool
+	AnyOSPnpmMajors  map[string]bool
 	// ImageIDs are content IDs, "sha256:<hex>".
 	ImageIDs map[string]bool
 	// AllowUnpinned lists the controllers with a live record that relaxes pinning.
@@ -144,12 +160,14 @@ type ProtectionSet struct {
 // controllers that created a managed container in the last LiveAge.
 func MergeProtection(records []ListedProtection, activeControllers []string, now time.Time) ProtectionSet {
 	set := ProtectionSet{
-		Status:        ProtectionOK,
-		Generations:   map[string]bool{},
-		PnpmMajors:    map[string]bool{},
-		OSKeys:        map[string]bool{},
-		ImageIDs:      map[string]bool{},
-		AllowUnpinned: map[string]bool{},
+		Status:           ProtectionOK,
+		Generations:      map[string]bool{},
+		PnpmMajors:       map[string]bool{},
+		OSKeys:           map[string]bool{},
+		AnyOSGenerations: map[string]bool{},
+		AnyOSPnpmMajors:  map[string]bool{},
+		ImageIDs:         map[string]bool{},
+		AllowUnpinned:    map[string]bool{},
 	}
 	published := map[string]bool{}
 	stale, incomplete := false, false
@@ -203,18 +221,25 @@ func (s ProtectionSet) add(r ListedProtection) {
 			s.OSKeys[img.OSKey] = true
 		}
 	}
+	if len(p.UnknownOS()) > 0 {
+		s.AnyOSGenerations[p.Generation] = true
+		s.AnyOSPnpmMajors[p.PnpmMajor] = true
+	}
 }
 
 // ProtectsVolume reports whether a cache volume's identity is still selected by some
 // live entry: a toolcache by its generation and OS key, a pnpm store by its major
-// and OS key, an externals volume by its image's content ID. Any other kind, or a
-// label set missing its identity, counts as protected, so it is never superseded.
+// and OS key, an externals volume by its image's content ID. An entry with a runner
+// image of unknown OS selects every OS key. Any other kind, or a label set missing its
+// identity, counts as protected, so it is never superseded.
 func (s ProtectionSet) ProtectsVolume(labels map[string]string) bool {
 	switch spec.CacheKind(labels[spec.LabelCacheKind]) {
 	case spec.CacheKindToolcache:
-		return s.bothKnown(s.Generations, labels[spec.LabelGeneration], labels[spec.LabelOSRelease])
+		g := labels[spec.LabelGeneration]
+		return s.AnyOSGenerations[g] || s.bothKnown(s.Generations, g, labels[spec.LabelOSRelease])
 	case spec.CacheKindPnpm:
-		return s.bothKnown(s.PnpmMajors, labels[spec.LabelPnpmMajor], labels[spec.LabelOSRelease])
+		m := labels[spec.LabelPnpmMajor]
+		return s.AnyOSPnpmMajors[m] || s.bothKnown(s.PnpmMajors, m, labels[spec.LabelOSRelease])
 	case spec.CacheKindExternals:
 		d := labels[spec.LabelImageDigest]
 		return d == "" || s.ImageIDs["sha256:"+d]
