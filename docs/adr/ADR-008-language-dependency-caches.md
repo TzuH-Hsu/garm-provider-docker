@@ -801,8 +801,10 @@ The loader rejects:
 - `allow_org_shared = true` with `[cache].allow_org_shared = false`, which could never take effect.
 - `untrusted` other than `"fail"` or `"allow"`; `scope` other than `"repository"` or `"pool"`.
 - `trusted_events` and `untrusted_actors` that break ADR-006's rules for its lists of the same names (at most 32
-  entries, event names `^[a-z][a-z_]{0,63}$`, GitHub logins optionally with `[bot]`), and `trusted_events` that
-  name `pull_request_target` or `issue_comment` (Trust gate). The lists are separate from `[dind_cache]`'s because
+  entries, GitHub logins optionally with `[bot]`, and events from an allowlist: the ones that need write access to
+  trigger, plus `schedule`). This list may also name `pull_request`, `pull_request_review` and
+  `pull_request_review_comment`, which `[dind_cache]` refuses, because this gate compares the pull request's head
+  repository with the job's own (Trust gate, Amendments). The lists are separate from `[dind_cache]`'s because
   their defaults differ: this one trusts same-repository pull requests.
 - `allowed_tools` names outside `go`, `pip`, `uv` and `npm`.
 - a `path` equal to, inside, or containing `toolcache_path` or `pnpm_store_path`, or `/` or the runner's work or

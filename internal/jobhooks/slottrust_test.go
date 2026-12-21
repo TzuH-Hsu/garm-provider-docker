@@ -199,6 +199,23 @@ func TestSlotTrustHonoursTheConfiguredLists(t *testing.T) {
 	assertAttestation(t, got, "event_not_trusted")
 }
 
+// The hook has no fork test. GitHub runs a merged pull request's events with GITHUB_REF
+// set to the branch it was merged into, so with such an event listed a fork's pull
+// request passes as trusted. This is why the loader refuses pull request events in
+// [dind_cache].trusted_events; allow them only once the hook compares the repositories.
+func TestSlotTrustDoesNotTellAForkPullRequestApart(t *testing.T) {
+	const payload = `{"repository": {"full_name": "example/app", "default_branch": "main"},
+		"pull_request": {"merged": true, "head": {"repo": {"full_name": "outsider/app"}}}}`
+	for _, event := range []string{"pull_request", "pull_request_review", "pull_request_review_comment"} {
+		t.Run(event, func(t *testing.T) {
+			tr := stageTrust(t, os.Getenv("PATH"))
+			got, _ := tr.run(t, trustRequest(event, ""), payload,
+				map[string]string{"GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "outsider"})
+			assertAttestation(t, got, "trusted")
+		})
+	}
+}
+
 func TestSlotTrustWithoutARequestWritesNothing(t *testing.T) {
 	tr := stageTrust(t, os.Getenv("PATH"))
 	got, r := tr.run(t, "", payloadMain, map[string]string{"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"})
@@ -231,8 +248,9 @@ func TestSlotTrustRejectsAMalformedRequest(t *testing.T) {
 }
 
 // longestTrustList returns n distinct entries of length size, the longest a list entry
-// can be: config allows 32 entries per list, events up to 64 characters and actors up to
-// 63 plus the [bot] suffix.
+// can be: config allows 32 entries per list and actors up to 63 characters plus the
+// [bot] suffix. Releases up to v0.2.17, which may run a newer image, also accept any event
+// name up to 64 characters.
 func longestTrustList(n, size int, suffix string) []string {
 	out := make([]string, n)
 	for i := range out {
@@ -242,7 +260,7 @@ func longestTrustList(n, size int, suffix string) []string {
 	return out
 }
 
-// largestTrustRequest is the largest request the provider writes for a valid config,
+// largestTrustRequest is the largest request any release writes for a valid config,
 // with untrusted as the last actor.
 func largestTrustRequest(untrusted string) string {
 	actors := longestTrustList(32, 68, "[bot]")

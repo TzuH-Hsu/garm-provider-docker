@@ -260,7 +260,7 @@ func TestDepCacheTrustedEventsAllowlistParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := slices.Contains(depCacheTrustableEvents, e)
+		want := slices.Contains(depCacheTrustableEvents(), e)
 		if (loadErr == nil) != want || res.Valid() != want {
 			t.Errorf("%s: loader accepts = %v, schema accepts = %v, want %v", e, loadErr == nil, res.Valid(), want)
 		}
