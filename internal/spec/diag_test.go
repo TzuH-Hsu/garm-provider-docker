@@ -134,7 +134,7 @@ func TestDiagPruneStampName(t *testing.T) {
 	}
 }
 
-// TestBuildStampContainer: the stamp mounts nothing (so it never pins a
+// TestBuildStampContainer: the config names no mount (so a stamp never pins a cache
 // volume against an operator's prune), joins no network, carries the given
 // labels, and does nothing if someone starts it.
 func TestBuildStampContainer(t *testing.T) {
