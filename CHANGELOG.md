@@ -29,6 +29,15 @@ Earlier versions are described on the
   what such a job left: once the jobs started under the old config have ended,
   remove the never-started `garm-dind-trusted-*` containers with `docker rm`,
   and each slot is wiped before its next job.
+- The runner image builds check the pnpm tarball against a pinned hash and fail
+  if it differs. If you build them yourself with another `PNPM_VERSION`, pass
+  the matching `PNPM_INTEGRITY` as well.
+- The documented `gh attestation verify` command now also requires the release
+  workflow and the version's tag, and comes before the install step. It works
+  for every release that has an attestation (v0.2.13 and later).
+- The release and image workflows refuse a tag whose commit is not on `main`,
+  use no Actions cache for what they publish, and pin the QEMU setup image and
+  the Dockerfile frontend by digest.
 
 ## [0.2.17] - 2026-12-20
 

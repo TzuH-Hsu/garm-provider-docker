@@ -159,8 +159,16 @@ you change its own `config.toml`.
    and the new one. Before `v1.0.0`, a minor release may include breaking
    changes.
 2. **Download and verify** the new binary as in the README's
-   [quick start](../README.md#quick-start), including
-   `gh attestation verify` for v0.2.13 and later.
+   [quick start](../README.md#quick-start). For v0.2.13 and later, that
+   includes checking that the release workflow built it from that version's
+   tag:
+
+   ```sh
+   gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \
+     --repo TzuH-Hsu/garm-provider-docker \
+     --signer-workflow TzuH-Hsu/garm-provider-docker/.github/workflows/release.yml \
+     --source-ref "refs/tags/${VERSION}"
+   ```
 3. **Check your config against the new binary** before it goes live: run the
    [version check](#check-the-installed-version) above with the downloaded
    file and your current config. The loader ignores keys it does not know, so
