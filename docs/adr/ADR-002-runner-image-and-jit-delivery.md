@@ -93,7 +93,7 @@ itself is not implemented: it would expose the token to `docker inspect` and to 
 
 When a pool sets `disable_jit_config`, the provider fetches a registration token from
 `runner-registration-token` instead, and delivers it the same way. The entrypoint runs
-`config.sh --ephemeral --disableupdate --token ...` as the runner user through `gosu` (the base image's
+`config.sh --ephemeral --disableupdate ...` as the runner user through `gosu` (the base image's
 `config.sh` refuses to run as root) and starts `run.sh`. It lets `config.sh` write the credential files
 normally and, only after success, moves them onto the tmpfs and replaces them with symlinks. Pre-linking
 before `config.sh` would leave dangling symlinks, and `Runner.Listener configure` reads `.credentials` at
@@ -113,11 +113,18 @@ identify a single runner. The entrypoint therefore reads the token and deletes
 `/run/garm/registration-token` before it does anything else, so the file is gone before `config.sh` runs and
 long before any job starts. It fails closed: a missing, empty or unreadable token, or a file that cannot be
 removed, stops the runner. The failure and signal traps remove the file too, in case either arrives before the
-read. The token is held in an unexported shell variable and is passed to `config.sh` with `--token`, which
-puts it on that process's command line, visible to other processes in the container, but only while
-`config.sh` runs. No job runs yet at that point. `config.sh` can read the token from the environment
-instead, but that would not change who can see it before a job starts, so the command line is kept.
-`exec` replaces the entrypoint with the runner, so neither the variable nor the arguments survive into it.
+read. The token is held in an unexported shell variable and is passed to `config.sh` as
+`ACTIONS_RUNNER_INPUT_TOKEN`, in the environment of that one process. The runner reads every
+`ACTIONS_RUNNER_INPUT_*` variable as the argument of that name, masks the token in its logs and removes the
+variable from the environment that its own child processes get (`CommandSettings.cs`, the same in runner
+2.336.0 and 2.338.0).
+
+Earlier versions passed `--token`. That put the token on the command line, which every user of the Docker host
+can read in `/proc/<pid>/cmdline` and which process monitoring may record. `/proc/<pid>/environ` can be read
+only by root and by a user with the runner's UID and GID. Inside the container the change makes no difference:
+other processes of the runner user can read either while `config.sh` runs, and no job runs yet at that point.
+`docker inspect` shows neither. `exec` replaces the entrypoint with the runner, so the variable does not
+survive into it.
 
 ### Status reporting
 

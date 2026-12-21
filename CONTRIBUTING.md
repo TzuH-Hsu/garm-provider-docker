@@ -89,6 +89,7 @@ you ran it.
 | `internal/timing` | Time windows that several packages derive from one constant |
 | `internal/logging` | Logging and safe handling of runner log lines |
 | `internal/verify` | Live tests, behind the `dockerverify` build tag |
+| `internal/entrypoint` | Tests of the runner image's entrypoint script (no production code) |
 | `internal/jobhooks` | Tests of the runner image's job-started hook scripts (no production code) |
 | `internal/releasecheck` | Tests of `scripts/check-tag-on-main.sh` (no production code) |
 | `internal/version` | The version string that release builds stamp in |

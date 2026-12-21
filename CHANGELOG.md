@@ -32,6 +32,14 @@ Earlier versions are described on the
 - The runner image builds check the pnpm tarball against a pinned hash and fail
   if it differs. If you build them yourself with another `PNPM_VERSION`, pass
   the matching `PNPM_INTEGRITY` as well.
+- On pools with `disable_jit_config`, the runner image passed the registration
+  token to the runner's `config.sh` as a command-line argument, which every local
+  user of the Docker host could read for the seconds that registration takes. The
+  token can register more runners in the same scope while it is valid. It is now
+  passed in that process's environment, which only root and a user with the
+  runner's UID and GID can read. Pools with just-in-time configuration, the
+  default, and scale sets never used this token. Low severity: it takes a local
+  account on the host. If you use such pools, update the runner image.
 - The documented `gh attestation verify` command now also requires the release
   workflow and the version's tag, and comes before the install step. It works
   for every release that has an attestation (v0.2.13 and later).
