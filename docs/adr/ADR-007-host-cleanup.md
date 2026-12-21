@@ -507,7 +507,9 @@ An image is removed only when all of these hold:
    An image without such evidence is of **unknown origin** and is never removed, whatever repository it comes
    from: an untagged, digest-pulled image of other software (for example a `docker` image pulled by digest)
    looks the same as an old runner image from the outside, and the repository name proves nothing about who
-   pulled it. Any image with a `RepoTags` entry is never removed either.
+   pulled it. An image with a tag is never removed either. A name with a digest and no tag is a digest
+   reference, in `RepoTags` as well as in `RepoDigests`: the containerd image store lists a digest-only pull in
+   both. Every other name counts as a tag, including one that cannot be parsed, so in doubt the image stays.
 3. **Retired, with a grace.** Recorded images: the lineage (the config key and the config field it came from:
    `runner_image`, `flavor:<name>` or `dind_image`) has a later `image-current` or `lineage-removed` record, at
    least `image_grace_hours` (default 24) ago. A removed flavor retires its lineage that way. A rollback that makes
@@ -520,7 +522,27 @@ An image is removed only when all of these hold:
 5. **Not protected.** No live protection record of any controller lists its content ID.
 6. **Unused, by the daemon's own check.** The removal is `ImageRemove(<digest reference>, force=false,
    prune-children=true)`, once per digest reference. A container in any state (a stamp, a record container, an
-   exited runner awaiting teardown) makes the daemon refuse it (fact 3), and a later round tries again.
+   exited runner awaiting teardown) makes the daemon refuse the last reference (fact 3), and a later round tries
+   again.
+
+**A tag must survive the removal call too.** On the containerd image store, `ImageRemove("repo@sha256:D")` also
+removes every tag of `repo` that names the same image, and then the image. No option of the call changes that
+(`noprune` makes no difference). Two measures keep a tag that an operator adds while a round runs:
+
+- The image is inspected again before each call. One that gained a tag is left alone, and one that cannot be
+  inspected is not removed. An inspect names every digest reference on both stores; an image list on the
+  containerd store names only one repository in `RepoDigests`.
+- The call names the reference as `repo:garm-host-gc@sha256:D`, with a tag that nothing creates. The graph-driver
+  store ignores the tag and removes only the digest reference. The containerd store removes the digest reference
+  only while `repo` has no other tag on the image, and otherwise answers 404 and removes nothing. So a tag that
+  lands between the inspect and the call survives as well.
+
+This was measured on Engine 28.5.2, 29.0.0, 29.8.0 and 29.10.2 with the containerd store and on 29.10.2 with
+`overlay2`. It is the daemon's behaviour, not a documented promise. If a later Engine ignored the tag, the time
+between the inspect and the call would be the window in which a new tag in the same repository could be lost.
+
+An image counts as removed only when the daemon reports it as deleted. When another reference keeps it, for
+example a pull of the same digest from another repository, only the provider's reference goes.
 
 ### Burst guard, time budget and serialisation with ADR-006
 

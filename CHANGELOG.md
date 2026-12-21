@@ -29,6 +29,15 @@ Earlier versions are described on the
   summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
   `tombstones_released`.
 
+### Fixed
+
+- Host GC rounds decide about images again on hosts that use Docker's containerd
+  image store, the default of a fresh Engine 29 install. That store lists an
+  image pulled by digest under `RepoTags` too, so v0.2.15 to v0.2.17 took every
+  runner and DinD image for one an operator had tagged: `mode = "log"` always
+  reported `images_recorded=0`, `images_retired=0`, `images_eligible=0` and
+  `images_untouched=0` there. Nothing was removed that should have stayed.
+
 ### Security
 
 - **Breaking for some configs:** `[dind_cache].trusted_events` now accepts only
