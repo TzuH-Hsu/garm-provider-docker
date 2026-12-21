@@ -258,8 +258,8 @@ active the dispatcher lets the job run only on exit `0`: exit `20`, a timeout, a
 missing `dep-cache.sh` prints one `::error title=Dependency cache trust gate::` annotation from a fixed template and
 exits 1 before any check, so no step runs.
 
-Then the pre-check. For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory
-or not owned by the runner user, it points that job's `GOMODCACHE` or `GOCACHE` at `$RUNNER_TEMP/garm-dep-cache/go/`
+Then the pre-check. For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory,
+not owned by the runner user, or not readable, writable and searchable by it, it points that job's `GOMODCACHE` or `GOCACHE` at `$RUNNER_TEMP/garm-dep-cache/go/`
 through `$GITHUB_ENV`, and the dispatcher prints one fixed warning annotation. It is the only hook code that
 receives `GITHUB_ENV`, and it writes only those two names, each to a directory under `$RUNNER_TEMP`; a unit test
 pins this. The pre-check never fails the job. On a timeout while the gate is off the dispatcher prints

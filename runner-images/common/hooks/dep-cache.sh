@@ -36,10 +36,10 @@
 #
 # For each enabled tool this script creates the tool's directories if they are
 # missing, then checks that each is a real directory (not a symlink, not a file)
-# owned by the runner user. A directory that fails is never repaired: the tool is
-# pointed at a fresh directory under $RUNNER_TEMP for this job instead, through
-# $GITHUB_ENV, so the job runs uncached rather than failing. Only Go is handled in
-# this release; other names are ignored.
+# that the runner user owns and can read, write and enter. A directory that fails is
+# never repaired: the tool is pointed at a fresh directory under $RUNNER_TEMP for this
+# job instead, through $GITHUB_ENV, so the job runs uncached rather than failing. Only
+# Go is handled in this release; other names are ignored.
 #
 # This is the one hook allowed to write $GITHUB_ENV (ADR-002, Amendments), and
 # only the names GOMODCACHE, GOCACHE, PIP_CACHE_DIR and UV_CACHE_DIR, each set to
@@ -227,10 +227,11 @@ fi
 
 [ -n "$tools" ] || exit 0
 
-# good_dir PATH: PATH is a real directory owned by the current user. -O follows a
-# symlink, so the symlink test comes first.
+# good_dir PATH: PATH is a real directory the current user owns and can list, enter
+# and write. The other tests follow a symlink, so the symlink test comes first. -w is
+# also false on a read-only file system.
 good_dir() {
-  [ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ]
+  [ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ] && [ -r "$1" ] && [ -w "$1" ] && [ -x "$1" ]
 }
 
 # ensure_dir PATH: create PATH (one level, never -p, so a planted symlink in a

@@ -1012,8 +1012,8 @@ protection records cannot be trusted or wipes keep failing. Volumes with
 line when it could not read the volumes or the records.
 
 **Damaged caches.** After the gate, `dep-cache.sh` checks the cache
-directories. When one is a symlink, not a directory, or not owned by the runner
-user, that job uses a job-local cache under `$RUNNER_TEMP` and the job log
+directories. When one is a symlink, not a directory, not owned by the runner
+user, or not readable, writable and searchable by it, that job uses a job-local cache under `$RUNNER_TEMP` and the job log
 shows a warning annotation. The volume is replaced at the repository's next
 rotation, or at once for every repository when you raise `generation`.
 

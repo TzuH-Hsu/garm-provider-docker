@@ -1264,3 +1264,8 @@ as untrusted either way.
   otherwise the reason is `payload`. Before, such a payload (`{}`, or one GitHub sends without the pull request)
   passed the fork test, which only ran when a pull request was present. A pull request whose head repository is
   missing or differs is still `fork`.
+- **The pre-check also tests access (phase 1).** Directory preparation checked the type and the owner of each
+  directory. A job of the repository could still leave one it owns without its write or search right (a `chmod` on
+  the cache), and every later job then failed in the tool until the next rotation. The pre-check now also requires
+  that the runner user can read, write and search the directory, which a read-only file system fails too, and
+  redirects the tool otherwise. It looks only at the directories it creates, not below them.

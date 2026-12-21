@@ -165,6 +165,15 @@ func TestDepCacheRedirectsDamage(t *testing.T) {
 			}
 			mustWrite(t, filepath.Join(tr.cache, "go", "build"), "x")
 		}},
+		{"go/build is read-only", func(t *testing.T, tr depTree, _ string) {
+			plantGoDirMode(t, tr, "build", 0o555)
+		}},
+		{"go/mod cannot be searched", func(t *testing.T, tr depTree, _ string) {
+			plantGoDirMode(t, tr, "mod", 0o600)
+		}},
+		{"go/mod cannot be read", func(t *testing.T, tr depTree, _ string) {
+			plantGoDirMode(t, tr, "mod", 0o300)
+		}},
 		{"the mount root is a symlink", func(t *testing.T, tr depTree, outside string) {
 			if err := os.Remove(tr.cache); err != nil {
 				t.Fatal(err)
@@ -207,6 +216,23 @@ func TestDepCacheRedirectsDamage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// plantGoDirMode creates the Go directories and leaves go/<sub> with mode, as a job's
+// chmod on the shared volume would.
+func plantGoDirMode(t *testing.T, tr depTree, sub string, mode os.FileMode) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	for _, d := range []string{"mod", "build"} {
+		if err := os.MkdirAll(filepath.Join(tr.cache, "go", d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(tr.cache, "go", sub)
+	mustChmod(t, dir, mode)
+	t.Cleanup(func() { mustChmod(t, dir, 0o755) })
 }
 
 // Without a usable RUNNER_TEMP or GITHUB_ENV there is nowhere safe to redirect to,
