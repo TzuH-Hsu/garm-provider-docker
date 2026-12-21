@@ -359,6 +359,15 @@ Decided during implementation. Each one is covered by unit tests.
     carries no repository and GitHub runs it on the default branch). It writes
     `/var/tmp/garm-slot-trust/attestation` with the verdict, a reason, and for a trusted verdict
     `mac = HMAC-SHA256(key, "garm-slot-trust v2|<instance>|<nonce>|trusted")`, using `openssl` or `python3`.
+  - *Events (from v0.2.18).* `trusted_events` is an allowlist: `push`, `schedule`, `workflow_dispatch`,
+    `merge_group`, `release` and `repository_dispatch`, the events that need write access to trigger, plus the
+    schedule. Before, any well-formed name was accepted. The default-branch condition does not cover the rest:
+    `pull_request_target`, `issue_comment`, `issues`, `workflow_run` and others run on the default branch for
+    people without write access. Pull request events are refused too. GitHub sets the ref of a merged pull
+    request's events to the branch it was merged into, and the hook does not compare the head repository with
+    the job's own, so a fork's merged pull request would attest a trusted ref; before the merge the ref is never
+    the default branch, so listing them kept nothing anyway. ADR-008's gate has that fork test, so its list may
+    accept them.
   - *Settle.* `DeleteInstance` reads both paths through the archive API, which works on a stopped runner,
     before teardown. A request still present means the hook never ran, so any attestation was written by job
     code: the slot stays marked. A request that cannot be checked, a missing, oversized or malformed
