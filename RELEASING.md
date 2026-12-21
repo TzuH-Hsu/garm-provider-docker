@@ -51,7 +51,8 @@ everything except `:latest`, so it rehearses the whole path.
    ```
 
    A dry run aimed at a tag (`--ref vX.Y.Z`) is still a dry run: publishing
-   needs a pushed tag.
+   needs a pushed tag. A dry run may use any branch; it only prints a notice
+   when the commit is not on `main`.
 
 ## Tag
 
@@ -67,7 +68,11 @@ git push origin vX.Y.Z
 Tags are protected: once pushed, a `v*` tag cannot be moved or deleted. If a
 release turns out to be broken, fix it in a new patch release.
 
-The push starts both workflows:
+The push starts both workflows. Each first runs
+[`scripts/check-tag-on-main.sh`](scripts/check-tag-on-main.sh) and stops
+before it builds or publishes anything if the tagged commit is not on `main`.
+This applies to pre-release tags too. Because the tag cannot be deleted, that
+version number is then used up: tag a commit on `main` with the next one.
 
 - **Release** builds static binaries (`CGO_ENABLED=0`, `-trimpath`) with the
   Go release that the `toolchain` line in `go.mod` names, and stamps the tag
@@ -121,7 +126,9 @@ gh release download "$VERSION" --repo TzuH-Hsu/garm-provider-docker \
   --pattern "garm-provider-docker_${VERSION}_linux_amd64" --pattern SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \
-  --repo TzuH-Hsu/garm-provider-docker
+  --repo TzuH-Hsu/garm-provider-docker \
+  --signer-workflow TzuH-Hsu/garm-provider-docker/.github/workflows/release.yml \
+  --source-ref "refs/tags/${VERSION}"
 docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-runner-noble:latest \
   --format '{{.Manifest.Digest}}'
 ```

@@ -171,6 +171,18 @@ image's own Node through a small `/usr/local/bin/pnpm` wrapper. The pnpm **major
 provider's `[cache].pnpm_major` (default `9`), because the store layout is tied to it. When you change one,
 change the other.
 
+The build checks the tarball against `ARG PNPM_INTEGRITY` before it extracts it, and fails on a mismatch. A
+version bump therefore changes both arguments, in both Dockerfiles; no bot does it. The same goes for a build
+with `--build-arg PNPM_VERSION=...`. Take the hash from the registry:
+
+```sh
+curl -fsSL https://registry.npmjs.org/pnpm/<version> | jq -r .dist.integrity
+```
+
+Then confirm it another way. For example, in an empty directory, `npm install --ignore-scripts pnpm@<version>`
+followed by `npm audit signatures` checks the registry's signature over that hash, which
+`package-lock.json` records.
+
 ## Job-started hook
 
 A job can leave a directory that the provider persists (the pnpm store, the toolcache) in a state that makes

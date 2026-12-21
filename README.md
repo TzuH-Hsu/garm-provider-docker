@@ -104,18 +104,27 @@ BASE=https://github.com/TzuH-Hsu/garm-provider-docker/releases/download/$VERSION
 curl -fsSLO "$BASE/garm-provider-docker_${VERSION}_linux_amd64"
 curl -fsSLO "$BASE/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
-sudo install -D -m 0755 "garm-provider-docker_${VERSION}_linux_amd64" \
-  /opt/garm/providers.d/garm-provider-docker
 ```
 
 Releases from v0.2.13 on also carry signed build provenance, attached as a
-`.sigstore.json` file; earlier releases have none. With the
-[GitHub CLI](https://cli.github.com/), check that a binary was built by this
-repository's release workflow:
+`.sigstore.json` file; earlier releases have none. Before you install the
+binary, use the [GitHub CLI](https://cli.github.com/) to check that this
+repository's release workflow built it from that version's tag:
 
 ```sh
 gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \
-  --repo TzuH-Hsu/garm-provider-docker
+  --repo TzuH-Hsu/garm-provider-docker \
+  --signer-workflow TzuH-Hsu/garm-provider-docker/.github/workflows/release.yml \
+  --source-ref "refs/tags/${VERSION}"
+```
+
+Keep the last two flags: with `--repo` alone, the command accepts an
+attestation from any workflow and any ref in the repository. If both checks
+pass, install the binary:
+
+```sh
+sudo install -D -m 0755 "garm-provider-docker_${VERSION}_linux_amd64" \
+  /opt/garm/providers.d/garm-provider-docker
 ```
 
 **2. Write the provider config.** A pinned runner image is the only required
