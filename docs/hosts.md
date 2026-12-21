@@ -169,6 +169,11 @@ Before turning on `act`:
 
 - **Watch a few `log` rounds first**, over at least one runner image upgrade:
   `eligible` and `images_eligible` are what `act` would delete.
+- **Upgrade every provider entry of the controller first**, and set each to
+  `log` or `act`. Providers up to v0.2.17 do not check for a wipe in progress,
+  and the caches of an entry with `mode = "off"` look superseded to the others.
+  If the config changed while `mode` was `off`, drop the old records too. See
+  [Requirements of `act`](config-reference.md#what-act-deletes).
 - **Keep each pool's `runner_bootstrap_timeout` at most 20 minutes.** The wipe
   protocol assumes a create pins its caches within 20 minutes of its start; a
   slower create fails closed and GARM retries it. GARM does not pass the value

@@ -29,6 +29,10 @@ Earlier versions are described on the
   reading that no round has renewed for 34 minutes no longer refuses. New
   summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
   `tombstones_released`.
+- **Before any provider entry uses `act`:** upgrade every entry of that
+  controller on the Docker host to this release and set each to `log` or `act`.
+  Providers up to v0.2.17 do not check for a wipe in progress, and an entry with
+  `mode = "off"` does not tell the others which caches it uses.
 
 ### Fixed
 

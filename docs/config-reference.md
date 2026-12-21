@@ -801,7 +801,22 @@ as eligible.
   leaving `act` for `log` or straight for `off` is safe; at worst a tombstone
   delays creates of one volume for its hold.
 
-**Requirements of `act`.** The runner image must provide `sh`, `timeout`, `mv`,
+**Requirements of `act`.** Before any provider entry of a controller uses `act`,
+upgrade every entry of that controller on the Docker host to a version that has
+`act`, and set `mode` to `log` or `act` in each. Providers up to v0.2.17 do not
+check wipe tombstones, so a create of theirs can mount a volume that is being
+wiped. An entry with `mode = "off"` publishes no protection record, so its
+current caches count as superseded and are wiped after the grace. A round
+detects neither: `protection` is `ok` once each controller has one record.
+
+If `generation`, `pnpm_major` or a runner image changed while `mode` was `off`,
+drop the old records before you leave `off`, or a volume that was superseded
+before and is again now may be wiped without a new grace:
+`docker volume prune -a --filter label=garm.docker/resource=gc-record`. Every
+grace then starts again, and a retired image that only a record proved stays
+until you remove it.
+
+The runner image must provide `sh`, `timeout`, `mv`,
 `rm` and `mkdir`, and `flock` for externals volumes; the provider's runner
 images do. Without them the wipe helper stops before it moves anything and the
 wipe is skipped (`lock_busy`).
