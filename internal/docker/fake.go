@@ -382,7 +382,7 @@ func (f *FakeClient) ImagePull(_ context.Context, refStr string, _ image.PullOpt
 	return io.NopCloser(strings.NewReader("")), nil
 }
 
-// ImageInspectWithRaw reports refStr as present if it is in PresentImages, else
+// ImageInspectWithRaw reports a ref in PresentImages, or the ID of one, as present, else
 // NotFound. The ID is a "sha256:<hex>" derived from the ref, stable per ref and
 // different across refs, like the real content-addressed ID. Config.Labels comes
 // from ImageLabels.
@@ -390,11 +390,16 @@ func (f *FakeClient) ImageInspectWithRaw(_ context.Context, imageID string) (ima
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if !f.PresentImages[imageID] {
+	if f.ImageInspectErr != nil {
+		return image.InspectResponse{}, nil, f.ImageInspectErr
+	}
+	key, ok := f.findImage(imageID)
+	if !ok {
 		return image.InspectResponse{}, nil, notFoundf("image %s not found", imageID)
 	}
-	insp := image.InspectResponse{ID: f.imageID(imageID)}
-	if labels, ok := f.ImageLabels[imageID]; ok {
+	insp := image.InspectResponse{ID: f.imageID(key)}
+	insp.RepoDigests, insp.RepoTags = f.repoFields(insp.ID)
+	if labels, ok := f.ImageLabels[key]; ok {
 		insp.Config = &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{Labels: maps.Clone(labels)}}
 	}
 	return insp, nil, nil

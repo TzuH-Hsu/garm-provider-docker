@@ -279,7 +279,7 @@ func (r *hostGCRound) decideImages(ctx context.Context, l hostGCListings, set ho
 		slog.DebugContext(ctx, "host GC round: image", "image_id", d.Image.ID, "origin", d.Origin,
 			"refs", strings.Join(d.Refs, ","), "protected", d.Protected, "retired", d.Retired, "kept", d.Kept, "eligible", d.Eligible)
 		if d.Origin == hostgc.OriginUnknown && !d.Protected {
-			untouched = append(untouched, strings.Join(d.Image.RepoDigests, ","))
+			untouched = append(untouched, strings.Join(d.Image.DigestRefs(), ","))
 		}
 		if d.WriteSeen && set.Status == hostgc.ProtectionOK {
 			rec := hostgc.Record{Kind: hostgc.KindImageEvidencedSeen, ControllerID: r.p.controllerID, ImageID: d.Image.ID}

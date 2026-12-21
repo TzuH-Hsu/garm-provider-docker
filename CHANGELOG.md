@@ -25,7 +25,8 @@ Earlier versions are described on the
   `runner_bootstrap_timeout` at most 20 minutes; the orphan sweep's warning names
   it when it tears down a runner that never started.
   `hard_pressure_action = "refuse"` (needs `act` and the probe) fails creates
-  while the disk stays under hard pressure after a round tried to reclaim. New
+  while the disk stays under hard pressure after a round tried to reclaim; a
+  reading that no round has renewed for 34 minutes no longer refuses. New
   summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
   `tombstones_released`.
 
@@ -81,6 +82,15 @@ Earlier versions are described on the
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
   pre-check receives `GITHUB_ENV`.
+
+### Fixed
+
+- Host GC rounds decide about images again on hosts that use Docker's containerd
+  image store, the default of a fresh Engine 29 install. That store lists an
+  image pulled by digest under `RepoTags` too, so v0.2.15 to v0.2.17 took every
+  runner and DinD image for one an operator had tagged: `mode = "log"` always
+  reported `images_recorded=0`, `images_retired=0`, `images_eligible=0` and
+  `images_untouched=0` there. Nothing was removed that should have stayed.
 
 ### Security
 

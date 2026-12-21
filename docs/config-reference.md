@@ -780,8 +780,12 @@ as eligible.
   this provider recorded or an externals volume of this controller proves it
   ran, retired past its grace, beyond `keep_previous_images`) is removed with
   `docker image rm` semantics, children pruned, by each of its digest
-  references. The round lists images again first and skips one that gained a
-  tag. An image with a tag, an image of unknown origin, and every provider image
+  references. The round inspects the image again before each removal and skips
+  one that gained a tag; a tag added after that check survives the removal, on
+  both of Docker's image stores (ADR-007, Image removal). `images_removed` counts
+  only images the daemon reports as deleted: an image that another digest
+  reference keeps loses only the provider's reference.
+  An image with a tag, an image of unknown origin, and every provider image
   while an `allow_unpinned_*` key is set are never removed. A removal the daemon
   refuses (a container still uses the image) is counted in `remove_refused`.
   Images are removed only while every controller's protection record is `ok` or
@@ -813,7 +817,11 @@ not create for want of space) **and** the newest round result has
 pressure with their free bytes, and the build cache when it holds more than a
 quarter of the used space; GARM logs it and retries. Anything else fails open:
 an unreadable result, an `unknown` level, soft pressure, or a round that did not
-try (`reclaim` of `skipped:*` or `log_only`). Refusing stops new runners from
+try (`reclaim` of `skipped:*` or `log_only`). A reading or a round result more
+than 34 minutes old, by the daemon's clock, also counts as unknown: rounds renew
+a hard reading every time they run, so an old one means that they stopped. The
+create then goes through and logs a warning that names both ages; check why
+rounds do not start or do not finish. Refusing stops new runners from
 filling a full disk; it does not stop the jobs already running.
 
 **Where to read it.**

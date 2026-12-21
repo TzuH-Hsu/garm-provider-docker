@@ -1,6 +1,7 @@
 package hostgc
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"time"
@@ -8,7 +9,10 @@ import (
 	"github.com/distribution/reference"
 )
 
-// Image is one local image as ImageList reports it.
+// Image is one local image as the daemon reports it. The two image stores fill the
+// fields differently. The containerd store lists a digest-only pull ("repo@sha256:...")
+// in RepoTags too, and its image list names only one repository in RepoDigests, so read
+// them through HasTag and DigestRefs.
 type Image struct {
 	ID          string
 	RepoDigests []string
@@ -81,7 +85,7 @@ func EvaluateImages(in ImageInput) ImageReport {
 
 	var evidenced []int
 	for _, img := range in.Images {
-		if hasRealTag(img.RepoTags) || len(realDigests(img.RepoDigests)) == 0 {
+		if img.HasTag() || len(img.DigestRefs()) == 0 {
 			continue
 		}
 		d := ImageDecision{Image: img, Protected: in.Protected[img.ID]}
@@ -90,7 +94,7 @@ func EvaluateImages(in ImageInput) ImageReport {
 			d.Retired = lineages.retiredSince(img.ID, in.Now, in.Grace)
 			d.Kept = lineages.kept(img.ID, in.Keep)
 		} else if in.EvidenceIDs[img.ID] {
-			d.Origin, d.Refs = OriginEvidenced, realDigests(img.RepoDigests)
+			d.Origin, d.Refs = OriginEvidenced, img.DigestRefs()
 			s, ok := seen[img.ID]
 			// The first sighting is recorded only while nothing protects the image, so
 			// its grace never starts while the image is current.
@@ -222,7 +226,7 @@ func (ls lineageSet) recordedRefs(img Image) []string {
 			if r.Kind != KindImageCurrent || r.ImageID != img.ID {
 				continue
 			}
-			for _, d := range realDigests(img.RepoDigests) {
+			for _, d := range img.DigestRefs() {
 				if sameDigestRef(d, r.ImageRef) && !slices.Contains(refs, d) {
 					refs = append(refs, d)
 				}
@@ -262,29 +266,79 @@ func (ls lineageSet) kept(imageID string, keep int) bool {
 	return false
 }
 
-// HasTag reports whether img carries a tag. A tagged image is never removed: an
-// operator may have tagged it since the round listed it.
-func HasTag(img Image) bool { return hasRealTag(img.RepoTags) }
-
-// hasRealTag reports whether tags names a tag; "<none>:<none>" does not.
-func hasRealTag(tags []string) bool {
-	for _, t := range tags {
-		if t != "" && t != "<none>:<none>" {
-			return true
+// HasTag reports whether img carries a tag, or a name that is neither a digest
+// reference nor the daemon's placeholder for no name. Such an image is never removed.
+// A name with both a tag and a digest counts as a tag: no pull creates one, and the
+// containerd store treats it as a tag.
+func (img Image) HasTag() bool {
+	for _, names := range [][]string{img.RepoTags, img.RepoDigests} {
+		for _, n := range names {
+			if n == "<none>:<none>" || n == "<none>@<none>" {
+				continue
+			}
+			if !isDigestRef(n) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// realDigests drops the daemon's "<none>@<none>" placeholder.
-func realDigests(ds []string) []string {
+// DigestRefs returns img's digest references from both fields, sorted.
+func (img Image) DigestRefs() []string {
 	var out []string
-	for _, d := range ds {
-		if d != "" && d != "<none>@<none>" {
-			out = append(out, d)
+	for _, n := range slices.Concat(img.RepoDigests, img.RepoTags) {
+		if isDigestRef(n) && !slices.Contains(out, n) {
+			out = append(out, n)
 		}
 	}
+	sort.Strings(out)
 	return out
+}
+
+// HasDigestRef reports whether img still carries the digest reference ref.
+func (img Image) HasDigestRef(ref string) bool {
+	return slices.ContainsFunc(img.DigestRefs(), func(d string) bool { return sameDigestRef(d, ref) })
+}
+
+// isDigestRef reports whether name is a repository and a digest, without a tag.
+func isDigestRef(name string) bool {
+	named, err := reference.ParseNormalizedNamed(name)
+	if err != nil {
+		return false
+	}
+	_, tagged := named.(reference.Tagged)
+	_, digested := named.(reference.Digested)
+	return digested && !tagged
+}
+
+// noSuchTag is the tag RemovalRef adds. Nothing ever creates it.
+const noSuchTag = "garm-host-gc"
+
+// RemovalRef is the form of the digest reference ref that ImageRemove is called with:
+// the same repository and digest, with a tag that does not exist. The graph-driver
+// store ignores the tag. The containerd store answers a plain "repo@digest" by removing
+// every tag of that repository on the image, but with a tag it removes the digest
+// reference only while the repository has no other tag, and else answers NotFound. So a
+// tag created after the caller's last check survives the call.
+func RemovalRef(ref string) (string, error) {
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return "", fmt.Errorf("parsing %q: %w", ref, err)
+	}
+	digested, ok := named.(reference.Digested)
+	if !ok {
+		return "", fmt.Errorf("%q is not a digest reference", ref)
+	}
+	tagged, err := reference.WithTag(reference.TrimNamed(named), noSuchTag)
+	if err != nil {
+		return "", fmt.Errorf("building the removal reference of %q: %w", ref, err)
+	}
+	out, err := reference.WithDigest(tagged, digested.Digest())
+	if err != nil {
+		return "", fmt.Errorf("building the removal reference of %q: %w", ref, err)
+	}
+	return reference.FamiliarString(out), nil
 }
 
 // sameDigestRef reports whether two references name the same repository and digest,

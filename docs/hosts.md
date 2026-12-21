@@ -183,7 +183,8 @@ Before turning on `act`:
   next create removes it.
 - **`hard_pressure_action = "refuse"`** stops new runners while the disk stays
   under hard pressure after a round tried to reclaim; it needs `act` and the
-  probe. The refused create's reason is in GARM's log. See
+  probe. The refused create's reason is in GARM's log. If rounds stop running,
+  creates go through again after 34 minutes. See
   [`[host_gc]`](config-reference.md#host_gc-host-space-management).
 
 ### Running rounds from a timer (optional)

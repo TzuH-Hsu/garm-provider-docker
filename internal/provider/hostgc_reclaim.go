@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"slices"
@@ -147,23 +146,9 @@ func (r *hostGCRound) wipeVolumes(ctx context.Context) {
 }
 
 // removeImages removes the eligible images in random order, up to the cap and while
-// the budget allows. The images are listed again first, so an image tagged or removed
-// since the round's listing is left alone.
+// the budget allows. An image that changed since the listing uses none of the cap.
 func (r *hostGCRound) removeImages(ctx context.Context) {
-	a := r.plan
-	if len(a.images) == 0 {
-		return
-	}
-	fresh, err := r.listImages(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "host GC round: could not list images again before removing any; none removed", "error", err)
-		return
-	}
-	byID := map[string]hostgc.Image{}
-	for _, img := range fresh {
-		byID[img.ID] = img
-	}
-	order := slices.Clone(a.images)
+	order := slices.Clone(r.plan.images)
 	rand.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
 	canStart := r.before(hostGCImageReserve)
 	done := 0
@@ -171,13 +156,9 @@ func (r *hostGCRound) removeImages(ctx context.Context) {
 		if done >= hostGCMaxImageRemovals || ctx.Err() != nil || !canStart() {
 			return
 		}
-		img, ok := byID[d.Image.ID]
-		if !ok || hostgc.HasTag(img) {
-			slog.DebugContext(ctx, "host GC round: image changed since the listing; not removing it", "image_id", d.Image.ID)
-			continue
+		if r.removeImage(ctx, d) {
+			done++
 		}
-		done++
-		r.removeImage(ctx, d, img)
 	}
 }
 

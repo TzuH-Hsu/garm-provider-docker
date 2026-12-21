@@ -5,20 +5,126 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/hostgc"
 )
 
 // refuseProvider is an act provider with hard_pressure_action = "refuse" whose probe
 // reads hard pressure, after one round that tried to reclaim.
 func refuseProvider(t *testing.T) (*Provider, *docker.FakeClient, map[string]string) {
 	t.Helper()
+	p, fake, _, s := refuseProviderAt(t)
+	return p, fake, s
+}
+
+// refuseProviderAt is refuseProvider with the daemon's clock.
+func refuseProviderAt(t *testing.T) (*Provider, *docker.FakeClient, *testClock, map[string]string) {
+	t.Helper()
 	p, fake, clk, w := newActProvider(t)
 	p.cfg.HostGC.HardPressureAction = config.HardPressureActionRefuse
 	w.avail = availHard
 	s := runRound(t, p, fake, clk)
-	return p, fake, s
+	return p, fake, clk, s
+}
+
+// The runner image changed to one that is not local while the last reading was hard:
+// no round can start, so nothing refreshes the reading, and only its age lets the
+// create through that pulls the image.
+func TestRefuseEndsWhenNoRoundCanRefreshTheReading(t *testing.T) {
+	p, _, clk, _ := refuseProviderAt(t)
+	p.cfg.RunnerImage = newRunnerRef // not present
+	ctx := context.Background()
+	p.housekeep(ctx, "CreateInstance")
+	if err := p.refuseUnderHardPressure(ctx, "job-1"); err == nil {
+		t.Fatal("a recent hard reading must refuse")
+	}
+	clk.advance(hostGCPressureMaxAge)
+	p.housekeep(ctx, "CreateInstance")
+	if err := p.refuseUnderHardPressure(ctx, "job-1"); err == nil {
+		t.Fatal("a reading at the bound must still refuse")
+	}
+	clk.advance(time.Second)
+	log := captureLog(t)
+	p.housekeep(ctx, "CreateInstance")
+	if err := p.refuseUnderHardPressure(ctx, "job-1"); err != nil {
+		t.Fatalf("a reading older than the bound counts as unknown: %v", err)
+	}
+	if !strings.Contains(log.String(), "too old") {
+		t.Fatalf("the log must say why the create goes through: %q", log.String())
+	}
+}
+
+// Rounds start, claiming their windows, but die before they probe.
+func TestRefuseEndsWhenRoundsStartButDie(t *testing.T) {
+	p, _, clk, _ := refuseProviderAt(t)
+	ctx := context.Background()
+	for i := 0; i < 48*12; i++ {
+		clk.advance(hostgc.Interval)
+		p.housekeep(ctx, "CreateInstance") // the stubbed start runs no round
+	}
+	if err := p.refuseUnderHardPressure(ctx, "job-1"); err != nil {
+		t.Fatalf("a 48 hour old reading must not refuse: %v", err)
+	}
+}
+
+// Rounds probe, but die before they store a result: the last one that says a round
+// tried is from an earlier episode.
+func TestRefuseNeedsARecentRoundResult(t *testing.T) {
+	p, fake, clk, _ := refuseProviderAt(t)
+	clk.advance(48 * time.Hour)
+	labels := hostgc.OwnedLabels(p.controllerID, hostgc.RoleProbeResult)
+	labels[probeLabelLevel] = string(hostgc.LevelHard)
+	name := hostgc.ProbeResultName(p.controllerID, hostgc.Window(clk.now()))
+	if won, err := p.createOwned(context.Background(), name, p.cfg.RunnerImage, labels); err != nil || !won {
+		t.Fatalf("store the probe: %v, %v", won, err)
+	}
+	if n := len(ownedContainers(t, fake, hostgc.RoleResult)); n != 1 {
+		t.Fatalf("%d results, want the old one", n)
+	}
+	if err := p.refuseUnderHardPressure(context.Background(), "job-1"); err != nil {
+		t.Fatalf("a 48 hour old round result must not refuse: %v", err)
+	}
+}
+
+// Under continuing hard pressure every round probes again, so refusing never lapses,
+// even at the largest gap between two readings that hostGCPressureMaxAge allows for.
+func TestRefuseHoldsWhileRoundsKeepReadingHard(t *testing.T) {
+	p, fake, clk, _ := refuseProviderAt(t)
+	ctx := context.Background()
+	for i := 0; i < 24; i++ {
+		clk.advance(2*hostgc.Interval - time.Second)
+		if err := p.refuseUnderHardPressure(ctx, "job-1"); err == nil {
+			t.Fatalf("round %d: continuing hard pressure must keep refusing", i)
+		}
+		// A peer's round holds the guard, then the own round runs before its reading lands.
+		clk.advance(2 * hostgc.RoundDeadline)
+		if err := p.refuseUnderHardPressure(ctx, "job-1"); err == nil {
+			t.Fatalf("round %d: rounds still running must not end the refusal", i)
+		}
+		if s := runRound(t, p, fake, clk); s["probe"] != "fresh" || s["pressure"] != "hard" {
+			t.Fatalf("round %d under hard pressure must probe again: %v", i, s)
+		}
+	}
+}
+
+func TestRefuseFailsOpenWithoutTheDaemonsTime(t *testing.T) {
+	p, fake, _ := refuseProvider(t)
+	fake.InfoErr = errors.New("daemon busy")
+	if err := p.refuseUnderHardPressure(context.Background(), "job-1"); err != nil {
+		t.Fatalf("an age that cannot be told must fail open: %v", err)
+	}
+}
+
+// The daemon's clock was set back by a month after the reading.
+func TestRefuseFailsOpenOnAReadingFromTheFuture(t *testing.T) {
+	p, _, clk, _ := refuseProviderAt(t)
+	clk.advance(-31 * 24 * time.Hour)
+	if err := p.refuseUnderHardPressure(context.Background(), "job-1"); err != nil {
+		t.Fatalf("a reading from the future must not refuse for a month: %v", err)
+	}
 }
 
 func TestRefuseFailsCreateUnderHardPressureAfterARoundTried(t *testing.T) {
