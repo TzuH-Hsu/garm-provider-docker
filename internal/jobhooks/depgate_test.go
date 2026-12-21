@@ -19,6 +19,9 @@ const (
 	payloadSameRun        = `{"workflow_run":{"head_repository":{"full_name":"example/repo"}},"repository":{"full_name":"example/repo"}}`
 	payloadEmpty          = `{}`
 	payloadNullPR         = `{"pull_request":null,"repository":{"full_name":"example/repo"}}`
+	payloadMergedForkPR   = `{"action":"closed","pull_request":{"merged":true,"base":{"ref":"main","repo":{"full_name":"example/repo"}},"head":{"ref":"main","repo":{"full_name":"fork/repo"}}},"repository":{"full_name":"example/repo"}}`
+	payloadMergedGonePR   = `{"action":"closed","pull_request":{"merged":true,"base":{"ref":"main","repo":{"full_name":"example/repo"}},"head":{"ref":"main","repo":null}},"repository":{"full_name":"example/repo"}}`
+	payloadMergedSamePR   = `{"action":"closed","pull_request":{"merged":true,"base":{"ref":"main","repo":{"full_name":"example/repo"}},"head":{"ref":"topic","repo":{"full_name":"example/repo"}}},"repository":{"full_name":"example/repo"}}`
 	depPayloadNotAnObject = `["example/repo"]`
 	payloadBroken         = `{"repository":`
 
@@ -32,6 +35,15 @@ const (
 func depGateAnnotation(reason string) string {
 	return depGateTitle + "This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted (" +
 		reason + `), so it is stopped before its first step. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.`
+}
+
+// mergedPR is the environment of a merged pull request's event, whose ref is the base
+// branch, on a pool that trusts every event the loader accepts.
+func mergedPR(event string) map[string]string {
+	return map[string]string{
+		"GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/main", "GITHUB_BASE_REF": "main",
+		"GARM_DEP_CACHE_TRUSTED_EVENTS": allowlisted,
+	}
 }
 
 // gateCase is one job the gate decides on. An empty want means trusted.
@@ -50,6 +62,13 @@ var gateCases = []gateCase{
 	{name: "same-repository pull request", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request"}, payload: payloadSamePR},
 	{name: "fork pull request", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request"}, payload: payloadForkPR, want: "fork"},
 	{name: "pull request whose head repository is gone", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request"}, payload: payloadGonePR, want: "fork"},
+	// After a merge, GitHub sets the ref of the pull request's events to the base
+	// branch, so only the head repository still tells a fork's from the repository's.
+	{name: "merged fork pull request", env: mergedPR("pull_request"), payload: payloadMergedForkPR, want: "fork"},
+	{name: "merged pull request whose fork is gone", env: mergedPR("pull_request"), payload: payloadMergedGonePR, want: "fork"},
+	{name: "review of a merged fork pull request", env: mergedPR("pull_request_review"), payload: payloadMergedForkPR, want: "fork"},
+	{name: "review comment on a merged pull request whose fork is gone", env: mergedPR("pull_request_review_comment"), payload: payloadMergedGonePR, want: "fork"},
+	{name: "merged same-repository pull request", env: mergedPR("pull_request"), payload: payloadMergedSamePR},
 	{name: "pull request without the repository", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request"}, payload: payloadNoRepoPR, want: "fork"},
 	{name: "a pull request in a push payload is still checked", payload: payloadForkPR, want: "fork"},
 	{name: "pull_request_target", env: map[string]string{"GITHUB_EVENT_NAME": "pull_request_target"}, payload: payloadSamePR, want: "event"},
