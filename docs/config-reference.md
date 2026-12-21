@@ -1037,8 +1037,9 @@ record carries one (generation, tier, rotation) tuple per tier, and the host GC
 round (`act`) empties a superseded volume: one from an older epoch, another
 `generation`, a rotation or tier no record names, an OS release no runner image
 uses, or any `deps` volume once `[dep_cache]` is off. The current epoch and the
-next one are protected. As with every cache volume, the provider empties
-volumes and never removes them by name.
+next one are protected, for every OS release while one of the entry's runner
+images was never pulled on the host. As with every cache volume, the provider
+empties volumes and never removes them by name.
 
 To list them:
 

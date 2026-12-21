@@ -71,7 +71,8 @@ func (p Protection) OSKey(lineage, ref string) string {
 }
 
 // UnknownOS returns the lineages of the runner images whose OS the record does not
-// know. A DinD image never has an OS key and mounts no toolcache or pnpm volume.
+// know. A DinD image never has an OS key and mounts no toolcache, pnpm or
+// deps volume.
 func (p Protection) UnknownOS() []string {
 	var out []string
 	for _, img := range p.Images {
@@ -296,9 +297,9 @@ func (s ProtectionSet) bothKnown(salts map[string]bool, salt, osKey string) bool
 // protectsDeps reports whether a deps volume is still selected (ADR-008, Rotation and
 // reclaim): its generation, tier and rotation are one live record's tuple, its OS key
 // is in the set or that record has a runner image of unknown OS, and its epoch is the
-// current one for its repository at now or the next. With rotation off there is one epoch, which is always current. The pool key
-// adds nothing. A label that is missing or cannot be parsed cannot be matched, so the
-// volume counts as protected.
+// current one for its repository at now or the next. With rotation off there is one
+// epoch, which is always current. The pool key adds nothing. A label that is missing or
+// cannot be parsed cannot be matched, so the volume counts as protected.
 func (s ProtectionSet) protectsDeps(labels map[string]string, now time.Time) bool {
 	gen, osKey, digest := labels[spec.LabelDepGeneration], labels[spec.LabelOSRelease], labels[spec.LabelRepoURLDigest]
 	tier := labels[spec.LabelCacheTier]

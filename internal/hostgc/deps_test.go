@@ -97,7 +97,7 @@ func TestARunnerImageOfUnknownOSProtectsItsDepsVolumesOfEveryOS(t *testing.T) {
 		return []ProtectedImage{{Lineage: LineageRunnerImage, Ref: "r", OSKey: osKey}}
 	}
 	set := MergeProtection([]ListedProtection{
-		{ControllerID: "c1", ConfigKey: "unknown", Created: t0, Protection: Protection{Generation: "1", PnpmMajor: "9", Images: images(""), DepCache: []DepCacheTuple{trusted("1", 30)}}},
+		{ControllerID: "c1", ConfigKey: "unknown", Created: t0, Protection: Protection{Generation: "1", PnpmMajor: "9", Images: images(""), DepCache: []DepCacheTuple{trusted("1", 30), untrusted("1", 7), trusted("3", 0)}}},
 		{ControllerID: "c1", ConfigKey: "known", Created: t0, Protection: Protection{Generation: "1", PnpmMajor: "9", Images: images("noble"), DepCache: []DepCacheTuple{trusted("2", 30)}}},
 	}, []string{"c1"}, t0)
 	now := depDay(30*700 + 5)
@@ -110,7 +110,10 @@ func TestARunnerImageOfUnknownOSProtectsItsDepsVolumesOfEveryOS(t *testing.T) {
 		{"next epoch", depsLabels("1", 30, 701, "trixie"), true},
 		{"previous epoch", depsLabels("1", 30, 699, "trixie"), false},
 		{"generation of the record with a known OS", depsLabels("2", 30, 700, "trixie"), false},
-		{"tier of no record", tierDepsLabels(spec.CacheTierUntrusted, "1", 30, 700, "trixie"), false},
+		{"untrusted tier with the trusted rotation", tierDepsLabels(spec.CacheTierUntrusted, "1", 30, 700, "trixie"), false},
+		{"untrusted tier, current epoch", tierDepsLabels(spec.CacheTierUntrusted, "1", 7, 3000, "trixie"), true},
+		{"untrusted tier, previous epoch", tierDepsLabels(spec.CacheTierUntrusted, "1", 7, 2999, "trixie"), false},
+		{"rotation off", depsLabels("3", 0, 0, "trixie"), true},
 	} {
 		if got := set.ProtectsVolume(tt.labels, now); got != tt.want {
 			t.Errorf("%s: ProtectsVolume = %v, want %v", tt.name, got, tt.want)

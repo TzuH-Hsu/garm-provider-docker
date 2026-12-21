@@ -319,12 +319,13 @@ edit under the same path replaces the record instead of leaving a stale one.
   marks the record **incomplete**.
 - **Unknown OS.** A runner image that is not present and has no such key, for example after an image upgrade and
   before its first pull, has an unknown OS: the record has no OS key for it, and its next job may mount the caches of
-  any OS release. The record therefore protects every toolcache volume of its generation and every pnpm volume of its
-  pnpm major. Records of v0.2.15 to v0.2.17 read the same way. The cost is that a single configured image that is
-  never pulled, for example a top-level `runner_image` whose pools use only flavors, holds back the old-OS toolcache
-  and pnpm volumes of that generation and major on the whole host. Pulling it once ends this, or removing it from the
-  config; each round logs such an entry's config key and images. Generation and pnpm major bumps, externals volumes
-  and images are still reclaimed.
+  any OS release. The record therefore protects every toolcache volume of its generation, every pnpm volume of its
+  pnpm major, and the `deps` volumes of its own tuples in the current and next epoch (Amendments). Records of v0.2.15
+  to v0.2.17 read the same way. The cost is that a single configured image that is never pulled, for example a
+  top-level `runner_image` whose pools use only flavors, holds back the old-OS volumes of that generation, major and
+  those tuples on the whole host. Pulling it once ends this, or removing it from the config; each round logs such an
+  entry's config key and images. For a `deps` volume with rotation on, the end of its epoch ends it too. Generation
+  and pnpm major bumps, externals volumes and images are still reclaimed.
 - **Storage.** A never-started container `garm-gcprot-<16 hex of sha256(controller ID, config key)>-<window>`,
   labelled with the record (`role=gc-protect`, no `instance-name`), created from the current runner image or, when
   that is not present, from the first flavor image or the DinD image that is, since pools may select only flavors. Any

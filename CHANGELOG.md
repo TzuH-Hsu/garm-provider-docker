@@ -103,7 +103,8 @@ Earlier versions are described on the
 - Host GC rounds no longer count a cache volume as superseded that a runner image
   not pulled yet may use. The OS release of such an image is unknown, so the
   toolcache and pnpm volumes of every OS release in its entry's `generation` and
-  `pnpm_major` stay until the image is pulled once or leaves the config.
+  `pnpm_major`, and the `deps` volumes in their current epoch, stay until the
+  image is pulled once or leaves the config.
 
 ### Security
 
