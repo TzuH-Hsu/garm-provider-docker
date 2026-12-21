@@ -10,6 +10,17 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Added
+
+- A runner that exits before it is listening for jobs is reported to GARM with
+  its exit code, whether it ran out of memory, and its last output, screened for
+  credentials; `garm-cli runner show` prints the message. Before, GARM was told
+  only that the container had stopped, and nothing at all when that happened
+  after `[status_report] timeout_seconds`. The status watcher now waits for such
+  an exit until 10 minutes after it started, instead of ending at the timeout.
+  The runner's status stays `installing`. GARM accepts no report once a runner is
+  `idle`, so later exits are still only in the provider's log.
+
 ## [0.2.17] - 2026-12-20
 
 ### Fixed
