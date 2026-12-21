@@ -213,6 +213,8 @@ insecure_registries = ["registry.lan.example:5001"]
   # job's slot is wiped first. Defense in depth, not a boundary: keep routing
   # untrusted jobs to a pool without the cache. "keep" turns the check off.
   untrusted = "wipe"          # "wipe" or "keep"
+  # trusted_events may also list "release" and "repository_dispatch"; any other
+  # event, pull_request and pull_request_target included, is an error.
   trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group"]
   untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 

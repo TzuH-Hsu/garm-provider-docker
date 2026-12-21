@@ -52,7 +52,12 @@ These are documented and are not vulnerabilities by themselves:
   (an event in `trusted_events`, an actor and triggering actor not in
   `untrusted_actors`, and the default branch) with an HMAC keyed by a per-job
   secret; any other job, a job whose hook did not run, or a missing or
-  invalid attestation leaves the slot to be wiped before the next job. This
+  invalid attestation leaves the slot to be wiped before the next job.
+  `trusted_events` accepts only `push`, `schedule`, `workflow_dispatch`,
+  `merge_group`, `release` and `repository_dispatch`. The config fails to load
+  with any other event, because people without write access can trigger many of
+  them on the default branch (`pull_request_target`, `issue_comment`,
+  `workflow_run`) and the hook cannot tell a fork's pull request apart. This
   is defense in depth, not a boundary: job code that runs before the hook can
   read the key and sign anything, and a trusted job can still leave poisoned
   images or build cache for later trusted jobs of the same repository and
