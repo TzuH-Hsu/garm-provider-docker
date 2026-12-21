@@ -215,7 +215,9 @@ Which status is stuck says where to look.
 **Stays `installing`.** The watcher gave up before the runner logged
 `Listening for Jobs`. `garm-cli runner show <runner name>` shows its reason,
 for example a timeout, or `runner exited with code 1 before it was listening for
-jobs` followed by the runner's last output. Then:
+jobs` followed by the runner's last output. A runner that exited is gone from
+GARM about 2 to 10 minutes later; look for its name in the `[logging]` file
+then. Otherwise:
 
 - Read `docker logs <runner name>`: a runner that cannot reach GitHub, or an
   entrypoint that timed out waiting for its credentials or the DinD daemon,

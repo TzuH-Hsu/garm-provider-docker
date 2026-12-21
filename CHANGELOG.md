@@ -34,12 +34,24 @@ Earlier versions are described on the
 
 - A runner that exits before it is listening for jobs is reported to GARM with
   its exit code, whether it ran out of memory, and its last output, screened for
-  credentials; `garm-cli runner show` prints the message. Before, GARM was told
-  only that the container had stopped, and nothing at all when that happened
-  after `[status_report] timeout_seconds`. The status watcher now waits for such
-  an exit until 10 minutes after it started, instead of ending at the timeout.
+  credentials; `garm-cli runner show` prints the message until GARM removes the
+  runner, roughly 2 to 10 minutes after the exit. The provider's log keeps it
+  if `[logging] file` is set. Before, GARM was told only that the container had
+  stopped, and nothing at all when that happened after
+  `[status_report] timeout_seconds`. The status watcher now waits for such an
+  exit until 10 minutes after it started, instead of ending at the timeout.
   The runner's status stays `installing`. GARM accepts no report once a runner is
   `idle`, so later exits are still only in the provider's log.
+
+### Changed
+
+- The screen for runner output in the provider's log, and now in GARM's
+  messages, also withholds a line with `Basic` credentials, a `pwd=` value or
+  the password flag of `docker login`, and replaces invisible Unicode characters
+  such as bidi overrides.
+- The runner image's entrypoint words two of its timeout errors, for the
+  credentials and for the externals cache, so that this screen no longer
+  withholds them. This needs the new runner image.
 
 ## [0.2.17] - 2026-12-20
 

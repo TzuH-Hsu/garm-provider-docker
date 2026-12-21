@@ -159,8 +159,9 @@ GARM's instance callback, then `idle` once the runner logs `Listening for Jobs`,
 waiting 90 seconds by default. The provider process makes the call, so the runner
 container never sees the instance token. If the runner exits before it is `idle`,
 the provider sends GARM the exit code and the runner's last output as a message;
-`garm-cli runner show` prints it. GARM accepts no report after `idle`, so a later
-exit is only in the provider's log.
+`garm-cli runner show` prints it until GARM removes the runner, a few minutes
+later. GARM accepts no report after `idle`, so a later exit is only in the
+provider's log.
 
 GARM v0.2.1 scale sets need this: they move a runner to `active` only from `idle`,
 so a runner left at `pending` stalls the scale set when it picks up a job. Upstream

@@ -413,13 +413,17 @@ was listening for jobs, at <time>; last output: ...`. It has the exit code, "out
 of memory" when Docker's OOM flag is set, how far the runner got, and up to 1000
 bytes of the runner's last output, screened like the
 [exited-runner line](#logging-persistent-log-file). Read it with
-`garm-cli runner show`. A runner that missed `timeout_seconds` is still watched
+`garm-cli runner show` within a few minutes: the provider removes an exited
+runner 2 minutes or more after its exit, GARM then deletes its own record of the
+runner, and the message goes with it, roughly 2 to 10 minutes after the exit. The
+lasting record is the provider's log, so set
+[`[logging] file`](#logging-persistent-log-file) to keep it. A runner that missed `timeout_seconds` is still watched
 for its exit until 10 minutes after the watcher started, because the image's
 entrypoint gives up on the Docker daemon only after 120 seconds. A runner that was
-deleted, or that finished its job, is not reported. The status stays `installing`,
-so GARM alone decides when to remove the runner. In a pool, GARM counts
-`runner_bootstrap_timeout` from the last report, so a late exit report postpones
-the removal of the dead runner by as much.
+deleted, or that finished its job, is not reported. The status stays `installing`:
+`failed` would make a scale set replace the runner within seconds, again and
+again if the image is broken. In a pool, an exit report postpones the removal of
+the dead runner by up to 5 minutes.
 
 An exit after `idle` is not reported to GARM: GARM (v0.2.1 and v0.2.2) refuses the
 instance token once the runner is `idle`. Look for the exited-runner line in the
@@ -945,7 +949,8 @@ still counts, and only the phase's name reaches the log.
 
 The tail is the runner's own output, so it is screened before it is logged: any
 line that might carry a credential (a token, JIT config or `.credentials`
-content, an authorization header, a metadata or callback URL, a URL with
+content, an authorization header or `Basic` credentials, a `pwd=` value, the
+password flag of `docker login`, a metadata or callback URL, a URL with
 userinfo or a query string, key material, or 20 or more letters, digits or
 `+/=_-` in a row) is replaced whole by
 `[line withheld: it may carry a credential]`, and `log_tail_withheld` counts
