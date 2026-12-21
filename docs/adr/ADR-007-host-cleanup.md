@@ -410,7 +410,8 @@ A volume is wiped only when all of these hold, in this order:
    (default 30, minimum `inflightCreateGrace` + 5 minutes, see below) ago. A volume that becomes protected again
    gets a `volume-protected` event, and its grace starts again if it is superseded later. Only a round writes that
    event: a volume that was protected and superseded again while no round ran (`mode = "off"`) keeps its first
-   event, and may be eligible at once.
+   event, and may be eligible at once. The same holds while rounds ran but `protection` was not `ok`, since such a
+   round decides no volume.
 4. **Claimed by a tombstone.** The round creates a never-started container
    `garm-reclaim-<16 hex of sha256(volume name)>` with `managed=true`, `role=reclaim-tombstone`, its
    `controller-id`, the volume's name and `CreatedAt`, and no `instance-name`. A 409 means another wipe holds it.

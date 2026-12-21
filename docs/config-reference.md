@@ -815,7 +815,8 @@ drop the old records before you leave `off`, or a volume that was superseded
 before and is again now may be wiped without a new grace:
 `docker volume prune -a --filter label=garm.docker/resource=gc-record`. Every
 grace then starts again, and a retired image that only a record proved stays
-until you remove it.
+until you remove it. The same applies to a change made while rounds reported a
+`protection` other than `ok`.
 
 A single configured image that is never pulled on the host, for example a
 top-level `runner_image` whose pools use only flavors, holds back the toolcache
