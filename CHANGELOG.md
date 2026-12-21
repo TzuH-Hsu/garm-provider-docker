@@ -25,7 +25,8 @@ Earlier versions are described on the
   `runner_bootstrap_timeout` at most 20 minutes; the orphan sweep's warning names
   it when it tears down a runner that never started.
   `hard_pressure_action = "refuse"` (needs `act` and the probe) fails creates
-  while the disk stays under hard pressure after a round tried to reclaim. New
+  while the disk stays under hard pressure after a round tried to reclaim; a
+  reading that no round has renewed for 34 minutes no longer refuses. New
   summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
   `tombstones_released`.
 

@@ -717,8 +717,8 @@ result container, which is why phase 1 sets a log file on every test host.
   socket. Forging them can only shorten a grace or claim an origin; every deletion still requires the live checks
   (ownership, supersession against fresh protection, no references, non-force). Whoever holds the socket can
   delete anything anyway.
-- `hard_pressure_action = "refuse"` makes free space an input to admission. It fails open on unknown readings,
-  so a broken probe cannot stop CI.
+- `hard_pressure_action = "refuse"` makes free space an input to admission. It fails open on unknown readings
+  and on readings that no round has renewed (Q3), so neither a broken probe nor rounds that stopped can stop CI.
 
 ## Consequences
 
@@ -836,7 +836,15 @@ that is cheap to keep when there is room.
 - `log`: an ERROR line each round; creates continue. Running jobs may fail when the disk fills.
 - `refuse`: `CreateInstance` fails with a clear error while the last probe says `hard` with a known reading, after
   a round has tried to reclaim. The error names the build cache when it is a large part of the cause. GARM
-  retries, and jobs wait in the queue until space returns. Fails open on unknown readings.
+  retries, and jobs wait in the queue until space returns. Fails open on unknown readings, and a reading or a
+  round result more than 34 minutes old counts as unknown.
+
+The 34 minutes are two rounds' intervals plus two round deadlines. While rounds run, a hard reading is renewed by
+every round, whatever `probe_interval_minutes` says, and the next reading is at most that far away: a call may come
+only at the end of the next window, and a peer's round may hold the guard for its full deadline before the own
+round runs. An older reading means that rounds have stopped, for example because `runner_image` now names an image
+that only a create would pull, or because they die before they finish. Without the limit such a host would refuse
+every create for ever.
 
 The default stays `log` until the probe (filesystem choice, the `/` reading under a quota, the reserve) and the build-cache
 reporting are implemented and have shown, in the log-only phase, that their readings are right. After that, the
