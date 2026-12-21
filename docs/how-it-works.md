@@ -125,11 +125,21 @@ again. See [hosts](hosts.md#host-gc-rounds) for running rounds from a timer and
 The instance token stays with the provider and never enters the container. The
 provider uses it to fetch `.runner`, `.credentials` and `.credentials_rsaparams`,
 which reach the runner only through a memory-backed `tmpfs` at `/run/garm`,
-streamed in with `docker exec` after the container is created. They are not in the
-environment, on host disk or in the container's writable layer. Without JIT the
-provider delivers a registration token the same way, and the entrypoint deletes
-it as soon as it has read it. See
-[ADR-002](adr/ADR-002-runner-image-and-jit-delivery.md).
+streamed in with `docker exec` after the container is created. They are never in
+the environment or in the container's writable layer.
+
+There are two exceptions to keeping credentials in memory:
+
+- **Without JIT** (pools with `disable_jit_config`) the provider delivers a
+  registration token the same way, and the entrypoint deletes it as soon as it has
+  read it. The runner's own registration then writes the three credential files to
+  the container's writable layer, which is on the host's disk, and the entrypoint
+  moves them to the `tmpfs` right after. If the container is killed in between,
+  they stay there until the container is removed.
+- **Swap.** The kernel can swap `tmpfs` pages out to disk. On a host with swap,
+  encrypt it or turn it off.
+
+See [ADR-002](adr/ADR-002-runner-image-and-jit-delivery.md).
 
 ## IPv4-only localhost
 

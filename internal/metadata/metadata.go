@@ -1,7 +1,7 @@
 // Package metadata fetches a runner's credentials from GARM's per-instance
 // metadata service (ADR-002). The provider performs this fetch itself, so neither
 // the instance token nor the fetched credentials reach the runner container's
-// environment or host disk. Results are returned as in-memory bytes only.
+// environment or writable layer. Results are returned as in-memory bytes only.
 package metadata
 
 import (
