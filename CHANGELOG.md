@@ -10,6 +10,26 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Security
+
+- **Breaking for some configs:** `[dind_cache].trusted_events` now accepts only
+  `push`, `schedule`, `workflow_dispatch`, `merge_group`, `release` and
+  `repository_dispatch`. Before, any well-formed event name was accepted, so a
+  config could list an event that people without write access can trigger on the
+  default branch, such as `pull_request_target`, `issue_comment` or
+  `workflow_run`, and such a job's images were kept for later jobs.
+  `pull_request`, `pull_request_review` and `pull_request_review_comment` are
+  refused too, because the runner image's hook cannot tell a fork's merged pull
+  request apart. The JSON schema has the same list.
+- **Upgrading:** with `[dind_cache] enabled = true` and any other event in
+  `trusted_events`, the config fails to load after the upgrade, and every
+  provider command fails with it, creates and deletes included; the error names
+  the event. The default list is not affected. Remove the event from
+  `trusted_events` before you upgrade. If it was listed, a slot may still hold
+  what such a job left: once the jobs started under the old config have ended,
+  remove the never-started `garm-dind-trusted-*` containers with `docker rm`,
+  and each slot is wiped before its next job.
+
 ### Added
 
 - A runner that exits before it is listening for jobs is reported to GARM with

@@ -544,7 +544,7 @@ untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 | `retain` | string | `"pulled"` | `pulled` keeps only images whose digest came from a registry. `all` also keeps the build cache of images the jobs built. Every tag is removed either way: a pulled image stays under a `garm-slot-hold-<image ID>` tag, and a job's `docker pull` resolves its usual tag again and reuses the image. |
 | `scrub_timeout_seconds` | integer | `300` | `30`–`600`. The scrub helper is killed after this, and the job falls back to a per-job data root. |
 | `untrusted` | string | `"wipe"` | `wipe`: a slot's state carries forward only from a job that attested a trusted ref; any other job's slot is wiped before the next job. `keep`: no trust check, every job's state carries forward. |
-| `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group"]` | GitHub Actions event names whose jobs may attest a trusted ref. At most 32, each `^[a-z][a-z_]{0,63}$`. |
+| `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group"]` | GitHub Actions events whose jobs may attest a trusted ref. Each must be one of `push`, `schedule`, `workflow_dispatch`, `merge_group`, `release` or `repository_dispatch`; with any other event the config fails to load. See "Which events may be listed" below. |
 | `untrusted_actors` | array of strings | `["dependabot[bot]", "renovate[bot]"]` | Logins whose jobs never attest a trusted ref, matched against both the actor and the triggering actor. At most 32 GitHub logins, optionally with `[bot]`. |
 
 The table is validated only when `enabled = true`, and none of its keys can be
@@ -591,6 +591,17 @@ default branch, and protected branches keep a cache of their own.
   when its event is in `trusted_events`, neither its actor nor its triggering
   actor is in `untrusted_actors`, and its ref is the repository's default
   branch (the merge queue's base for `merge_group`).
+- **Which events may be listed.**
+  `trusted_events` accepts only events that need write access to the repository
+  to trigger, and `schedule`. The default branch alone does not make a job
+  trusted: `pull_request_target`, `issue_comment`, `issues`, `workflow_run` and
+  others run there for people without write access. `pull_request`,
+  `pull_request_review` and `pull_request_review_comment` are refused as well:
+  before the merge their ref is never the default branch, and after it their ref
+  is the branch merged into, where the hook cannot tell a fork's pull request
+  from the repository's own. `release` is accepted but has no effect, because
+  its ref is a tag. List `repository_dispatch` only when whatever sends it does
+  not pass on a pull request or a comment for the workflow to build.
 - At teardown the provider reads both files. Only when the request is gone
   and the attestation says trusted with a valid signature does it replace the
   slot's mark with a trusted record, a never-started `garm-dind-trusted-*`
