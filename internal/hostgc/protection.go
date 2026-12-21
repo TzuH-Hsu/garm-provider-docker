@@ -26,7 +26,7 @@ func FlavorLineage(name string) string { return lineageFlavorPref + name }
 
 // ProtectedImage is one configured image of a provider entry. ImageID is set only when
 // the image is present locally. OSKey is set only for runner images; for one that is not
-// present it is the lineage's last known key, if any.
+// present it is the key last known for the same reference, or empty: OS unknown.
 type ProtectedImage struct {
 	Lineage string `json:"lineage"`
 	Ref     string `json:"ref"`
@@ -60,14 +60,26 @@ type DepCacheTuple struct {
 	RotateDays int    `json:"rotate_days"`
 }
 
-// OSKey returns the OS key the record has for lineage, or "".
-func (p Protection) OSKey(lineage string) string {
+// OSKey returns the OS key the record has for the image ref of lineage, or "".
+func (p Protection) OSKey(lineage, ref string) string {
 	for _, img := range p.Images {
-		if img.Lineage == lineage {
+		if img.Lineage == lineage && img.Ref == ref {
 			return img.OSKey
 		}
 	}
 	return ""
+}
+
+// UnknownOS returns the lineages of the runner images whose OS the record does not
+// know. A DinD image never has an OS key and mounts no toolcache or pnpm volume.
+func (p Protection) UnknownOS() []string {
+	var out []string
+	for _, img := range p.Images {
+		if img.OSKey == "" && img.Lineage != LineageDindImage {
+			out = append(out, img.Lineage)
+		}
+	}
+	return out
 }
 
 // Fingerprint identifies the record's contents, so a config edit under the same path
@@ -154,6 +166,12 @@ type ProtectionSet struct {
 	Generations map[string]bool
 	PnpmMajors  map[string]bool
 	OSKeys      map[string]bool
+	// AnyOSGenerations and AnyOSPnpmMajors are those of the records with a runner image
+	// of unknown OS (Protection.UnknownOS): its caches may be of any OS key.
+	AnyOSGenerations map[string]bool
+	AnyOSPnpmMajors  map[string]bool
+	// AnyOSDepTuples are the dependency cache tuples of the same records.
+	AnyOSDepTuples map[DepCacheTuple]bool
 	// ImageIDs are content IDs, "sha256:<hex>".
 	ImageIDs map[string]bool
 	// AllowUnpinned lists the controllers with a live record that relaxes pinning.
@@ -166,13 +184,16 @@ type ProtectionSet struct {
 // controllers that created a managed container in the last LiveAge.
 func MergeProtection(records []ListedProtection, activeControllers []string, now time.Time) ProtectionSet {
 	set := ProtectionSet{
-		Status:        ProtectionOK,
-		Generations:   map[string]bool{},
-		PnpmMajors:    map[string]bool{},
-		OSKeys:        map[string]bool{},
-		ImageIDs:      map[string]bool{},
-		AllowUnpinned: map[string]bool{},
-		DepTuples:     map[DepCacheTuple]bool{},
+		Status:           ProtectionOK,
+		Generations:      map[string]bool{},
+		PnpmMajors:       map[string]bool{},
+		OSKeys:           map[string]bool{},
+		AnyOSGenerations: map[string]bool{},
+		AnyOSPnpmMajors:  map[string]bool{},
+		AnyOSDepTuples:   map[DepCacheTuple]bool{},
+		ImageIDs:         map[string]bool{},
+		AllowUnpinned:    map[string]bool{},
+		DepTuples:        map[DepCacheTuple]bool{},
 	}
 	published := map[string]bool{}
 	stale, incomplete := false, false
@@ -229,20 +250,30 @@ func (s ProtectionSet) add(r ListedProtection) {
 			s.OSKeys[img.OSKey] = true
 		}
 	}
+	if len(p.UnknownOS()) > 0 {
+		s.AnyOSGenerations[p.Generation] = true
+		s.AnyOSPnpmMajors[p.PnpmMajor] = true
+		for _, t := range p.DepCache {
+			s.AnyOSDepTuples[t] = true
+		}
+	}
 }
 
 // ProtectsVolume reports whether a cache volume's identity is still selected by some
 // live entry at the daemon time now: a toolcache by its generation and OS key, a pnpm
 // store by its major and OS key, an externals volume by its image's content ID, a deps
-// volume by its tuple, OS key and epoch (protectsDeps). A cache tier on a toolcache or
-// pnpm volume does not change how it is protected. Any other kind, or a label set
-// missing its identity, counts as protected, so it is never superseded.
+// volume by its tuple, OS key and epoch (protectsDeps). An entry with a runner image of
+// unknown OS selects every OS key. A cache tier on a toolcache or pnpm volume does not
+// change how it is protected. Any other kind, or a label set missing its identity,
+// counts as protected, so it is never superseded.
 func (s ProtectionSet) ProtectsVolume(labels map[string]string, now time.Time) bool {
 	switch spec.CacheKind(labels[spec.LabelCacheKind]) {
 	case spec.CacheKindToolcache:
-		return s.bothKnown(s.Generations, labels[spec.LabelGeneration], labels[spec.LabelOSRelease])
+		g := labels[spec.LabelGeneration]
+		return s.AnyOSGenerations[g] || s.bothKnown(s.Generations, g, labels[spec.LabelOSRelease])
 	case spec.CacheKindPnpm:
-		return s.bothKnown(s.PnpmMajors, labels[spec.LabelPnpmMajor], labels[spec.LabelOSRelease])
+		m := labels[spec.LabelPnpmMajor]
+		return s.AnyOSPnpmMajors[m] || s.bothKnown(s.PnpmMajors, m, labels[spec.LabelOSRelease])
 	case spec.CacheKindExternals:
 		d := labels[spec.LabelImageDigest]
 		return d == "" || s.ImageIDs["sha256:"+d]
@@ -264,8 +295,8 @@ func (s ProtectionSet) bothKnown(salts map[string]bool, salt, osKey string) bool
 
 // protectsDeps reports whether a deps volume is still selected (ADR-008, Rotation and
 // reclaim): its generation, tier and rotation are one live record's tuple, its OS key
-// is in the set, and its epoch is the current one for its repository at now or the
-// next. With rotation off there is one epoch, which is always current. The pool key
+// is in the set or that record has a runner image of unknown OS, and its epoch is the
+// current one for its repository at now or the next. With rotation off there is one epoch, which is always current. The pool key
 // adds nothing. A label that is missing or cannot be parsed cannot be matched, so the
 // volume counts as protected.
 func (s ProtectionSet) protectsDeps(labels map[string]string, now time.Time) bool {
@@ -279,7 +310,8 @@ func (s ProtectionSet) protectsDeps(labels map[string]string, now time.Time) boo
 	if tier != string(spec.CacheTierTrusted) && tier != string(spec.CacheTierUntrusted) {
 		return true
 	}
-	if !s.DepTuples[DepCacheTuple{Generation: gen, Tier: tier, RotateDays: rotate}] || !s.OSKeys[osKey] {
+	tuple := DepCacheTuple{Generation: gen, Tier: tier, RotateDays: rotate}
+	if !s.AnyOSDepTuples[tuple] && (!s.DepTuples[tuple] || !s.OSKeys[osKey]) {
 		return false
 	}
 	if rotate == 0 {

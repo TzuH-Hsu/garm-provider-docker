@@ -156,6 +156,50 @@ func (s sentinel) Error() string { return string(s) }
 
 const errSentinel = sentinel("broken")
 
+// The second record is what v0.2.15 to v0.2.17 write, field for field, for an entry with
+// a flavor whose image is not local.
+func TestARunnerImageOfUnknownOSProtectsEveryOSOfItsEntry(t *testing.T) {
+	known := listed("c1", time.Minute, Protection{Generation: "1", PnpmMajor: "9", Images: []ProtectedImage{{Lineage: LineageRunnerImage, Ref: "x", ImageID: "sha256:aa", OSKey: "noble"}}})
+	older, err := ParseProtection(map[string]string{LabelProtection: `{"generation":"2","pnpm_major":"10","images":[` +
+		`{"lineage":"dind_image","ref":"d","image_id":"sha256:dd"},{"lineage":"flavor:f","ref":"z"},` +
+		`{"lineage":"runner_image","ref":"y","image_id":"sha256:bb","os_key":"noble"}]}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := MergeProtection([]ListedProtection{known, listed("c2", time.Minute, older)}, []string{"c1", "c2"}, t0)
+	if set.Status != ProtectionOK {
+		t.Fatalf("status = %q, want ok", set.Status)
+	}
+	for _, tt := range []struct {
+		kind        spec.CacheKind
+		label, salt string
+		want        bool
+	}{
+		{spec.CacheKindToolcache, spec.LabelGeneration, "2", true},
+		{spec.CacheKindToolcache, spec.LabelGeneration, "1", false},
+		{spec.CacheKindPnpm, spec.LabelPnpmMajor, "10", true},
+		{spec.CacheKindPnpm, spec.LabelPnpmMajor, "9", false},
+	} {
+		l := map[string]string{spec.LabelCacheKind: string(tt.kind), tt.label: tt.salt, spec.LabelOSRelease: "trixie"}
+		if got := set.ProtectsVolume(l, time.Time{}); got != tt.want {
+			t.Errorf("%s %s of an OS no record names: protected = %v, want %v", tt.kind, tt.salt, got, tt.want)
+		}
+	}
+
+	// An unknown OS does not make an unreadable image acceptable.
+	older.Incomplete = true
+	if s := MergeProtection([]ListedProtection{known, listed("c2", time.Minute, older)}, []string{"c1", "c2"}, t0).Status; s != ProtectionIncomplete {
+		t.Errorf("status with an incomplete record = %q", s)
+	}
+
+	// A DinD image has no OS key either, but mounts no cache.
+	set = MergeProtection([]ListedProtection{listed("c1", time.Minute, Protection{Generation: "1", Images: []ProtectedImage{
+		{Lineage: LineageRunnerImage, Ref: "x", ImageID: "sha256:aa", OSKey: "noble"}, {Lineage: LineageDindImage, Ref: "d"}}})}, nil, t0)
+	if set.ProtectsVolume(map[string]string{spec.LabelCacheKind: string(spec.CacheKindToolcache), spec.LabelGeneration: "1", spec.LabelOSRelease: "trixie"}, time.Time{}) {
+		t.Error("a DinD image must not protect a toolcache")
+	}
+}
+
 func TestIsOwnedRejectsAllocationsAndOtherRoles(t *testing.T) {
 	l := OwnedLabels("c1", RoleResult)
 	if !IsOwned(l, "c1", RoleResult) || !IsOwned(l, "", RoleResult) {

@@ -90,6 +90,34 @@ func TestProtectsDepsVolume(t *testing.T) {
 	}
 }
 
+// A record with a runner image of unknown OS protects its own tuples' volumes of every
+// OS, and nothing else: not another record's tuple, and no epoch that is over.
+func TestARunnerImageOfUnknownOSProtectsItsDepsVolumesOfEveryOS(t *testing.T) {
+	images := func(osKey string) []ProtectedImage {
+		return []ProtectedImage{{Lineage: LineageRunnerImage, Ref: "r", OSKey: osKey}}
+	}
+	set := MergeProtection([]ListedProtection{
+		{ControllerID: "c1", ConfigKey: "unknown", Created: t0, Protection: Protection{Generation: "1", PnpmMajor: "9", Images: images(""), DepCache: []DepCacheTuple{trusted("1", 30)}}},
+		{ControllerID: "c1", ConfigKey: "known", Created: t0, Protection: Protection{Generation: "1", PnpmMajor: "9", Images: images("noble"), DepCache: []DepCacheTuple{trusted("2", 30)}}},
+	}, []string{"c1"}, t0)
+	now := depDay(30*700 + 5)
+	for _, tt := range []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{"current epoch", depsLabels("1", 30, 700, "trixie"), true},
+		{"next epoch", depsLabels("1", 30, 701, "trixie"), true},
+		{"previous epoch", depsLabels("1", 30, 699, "trixie"), false},
+		{"generation of the record with a known OS", depsLabels("2", 30, 700, "trixie"), false},
+		{"tier of no record", tierDepsLabels(spec.CacheTierUntrusted, "1", 30, 700, "trixie"), false},
+	} {
+		if got := set.ProtectsVolume(tt.labels, now); got != tt.want {
+			t.Errorf("%s: ProtectsVolume = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
 // A deps volume whose identity cannot be read counts as protected.
 func TestUnreadableDepsVolumeIsProtected(t *testing.T) {
 	set := depSet([]DepCacheTuple{trusted("1", 30)})

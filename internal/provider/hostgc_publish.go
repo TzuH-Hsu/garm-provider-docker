@@ -21,9 +21,9 @@ import (
 
 // currentProtection returns this provider entry's protection record and its
 // configured images by lineage (ADR-007, Protection records). An image that is not
-// present locally contributes only the OS key that prev, this entry's last record, has
-// for its lineage: the next job mounts the caches of that key again unless the new
-// image is of another OS release. Any other inspect failure marks the record incomplete.
+// present locally contributes no identity. prev, this entry's last record, gives its OS
+// key only when the reference is unchanged and pinned, so that it names the same image;
+// otherwise the OS stays unknown. Any other inspect failure marks the record incomplete.
 func (p *Provider) currentProtection(ctx context.Context, prev hostgc.Protection) (hostgc.Protection, map[string]hostgc.ProtectedImage) {
 	prot := hostgc.Protection{
 		Generation:          p.cfg.Cache.Generation,
@@ -43,8 +43,8 @@ func (p *Provider) currentProtection(ctx context.Context, prev hostgc.Protection
 	byLineage := map[string]hostgc.ProtectedImage{}
 	add := func(lineage, ref string, runner bool) {
 		img, complete := p.inspectProtectedImage(ctx, lineage, ref, runner)
-		if img.ImageID == "" {
-			img.OSKey = prev.OSKey(lineage)
+		if img.ImageID == "" && !p.cfg.AllowUnpinnedRunnerImage {
+			img.OSKey = prev.OSKey(lineage, ref)
 		}
 		prot.Incomplete = prot.Incomplete || !complete
 		prot.Images = append(prot.Images, img)

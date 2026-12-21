@@ -820,7 +820,16 @@ drop the old records before you leave `off`, or a volume that was superseded
 before and is again now may be wiped without a new grace:
 `docker volume prune -a --filter label=garm.docker/resource=gc-record`. Every
 grace then starts again, and a retired image that only a record proved stays
-until you remove it.
+until you remove it. The same applies to a change made while rounds reported a
+`protection` other than `ok`.
+
+A single configured image that is never pulled on the host, for example a
+top-level `runner_image` whose pools use only flavors, holds back the toolcache
+and pnpm volumes of old OS releases in its `generation` and `pnpm_major`, and
+the dependency cache volumes of old OS releases that its `[dep_cache]` selects,
+for the whole host, under `log` and `act`: the provider cannot know which OS its
+jobs will use. Pull it once, or remove it from the config, to end that. Each
+round logs the entry's config key and the images it means.
 
 The runner image must provide `sh`, `timeout`, `mv`,
 `rm` and `mkdir`, and `flock` for externals volumes; the provider's runner

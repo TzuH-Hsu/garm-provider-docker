@@ -714,18 +714,18 @@ it needs a size measurement that rotation avoids (Alternatives).
 - **Ownership and the helper:** `cache-kind=deps` joins `toolcache`, `pnpm` and `externals` in the round's
   ownership check and in `BuildVolumeWipeContainer`'s kind switch. The helper already runs as `0:0` (fact 13),
   which it needs: Go's module directories are read-only, and the helper must not depend on the image's `USER`.
-- **Protection records carry tuples, not salts.** Each record gains, when `[dep_cache].enabled` is true, one
-  tuple per tier, `(dep_generation, tier, effective rotation)`. The set keeps these tuples whole. Unlike the flat
+- **Protection records carry tuples, not salts.** Each record gains, when `[dep_cache].enabled` is true, one tuple
+  per tier, `(dep_generation, tier, effective rotation)`. The set keeps these tuples whole. Unlike the flat
   generation set (fact 13), a tuple cannot be assembled from two entries: a `deps` volume is protected only when
   its `dep-generation`, `cache-tier` and `dep-rotate` are one record's tuple, its `os-release` is in the set's OS
-  keys, and its `dep-epoch` equals the epoch the round computes for its `repo-url-digest` and rotation at the
-  round's daemon time, or the one after it (Clock steps). The pool scope adds nothing to the tuple: a pool-scoped
-  volume is protected like the others and becomes superseded at its epoch's end. A repository served by entries
-  with different rotations has one volume per rotation, each protected by its own tuple. The tuple is per provider
-  entry, not per pool: removing
-  `dep_cache` from a repository's pools leaves the current volume protected until its epoch ends, and with
-  `rotate_days = 0` it never ends, so only turning the ceiling off or raising `generation` releases it. Turning
-  `[dep_cache]` off in every provider entry removes the tuples and supersedes every `deps` volume at once.
+  keys or that record has a runner image of unknown OS (ADR-007), and its `dep-epoch` equals the epoch the round
+  computes for its `repo-url-digest` and rotation at the round's daemon time, or the one after it (Clock steps).
+  The pool scope adds nothing to the tuple: a pool-scoped volume is protected like the others and becomes
+  superseded at its epoch's end. A repository served by entries with different rotations has one volume per
+  rotation, each protected by its own tuple. The tuple is per provider entry, not per pool: removing `dep_cache`
+  from a repository's pools leaves the current volume protected until its epoch ends, and with `rotate_days = 0` it
+  never ends, so only turning the ceiling off or raising `generation` releases it. Turning `[dep_cache]` off in
+  every provider entry removes the tuples and supersedes every `deps` volume at once.
 - **Old releases.** A round from a release without this ADR does not consider the `deps` kind, and its helper
   refuses it (fact 13); mixed versions on one host never wipe a `deps` volume early.
 - **Grace and in-flight creates:** a create that computed the old epoch just before the boundary pins it within

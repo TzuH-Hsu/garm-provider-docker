@@ -181,6 +181,12 @@ func (r *hostGCRound) mergeProtection(ctx context.Context, l hostGCListings) hos
 	r.sum.Set("active_controllers", len(l.active))
 	r.sum.Set("provider_entries", set.Entries)
 	r.sum.Set("protection", set.Status)
+	for _, rec := range l.protections {
+		if lineages := rec.Protection.UnknownOS(); rec.Live(r.o.now) && len(lineages) > 0 {
+			slog.InfoContext(ctx, "host GC round: a provider entry has runner images of unknown OS; the toolcache, pnpm and dependency cache volumes of every OS that its config selects stay until the images are pulled once or leave its config",
+				"controller", rec.ControllerID, "config_key", rec.ConfigKey, "images", lineages)
+		}
+	}
 
 	orphans := hostgc.OrphanProtections(l.protections, r.o.now)
 	ids := make([]container.Summary, 0, len(orphans))

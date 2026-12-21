@@ -433,36 +433,53 @@ func TestHousekeepPublishesNothingWhenNoImageCanBeRead(t *testing.T) {
 	}
 }
 
-// The runner image moved to a digest that only the next create pulls. Until then the
-// record keeps the OS key the entry last published for it, so the caches the next job
-// will mount stay protected.
-func TestPublishProtectionKeepsTheOSKeyOfAnImageNotYetPulled(t *testing.T) {
-	p, fake, clk, _ := newHostGCProvider(t)
-	const flavorImage = "ghcr.io/example/flavor@sha256:0000000000000000000000000000000000000000000000000000000000000001"
-	fake.ImageLabels[p.cfg.RunnerImage] = map[string]string{spec.LabelOSRelease: "ubuntu-24.04"}
-	fake.ImageLabels[flavorImage] = map[string]string{spec.LabelOSRelease: "debian-13"}
-	fake.PresentImages[flavorImage] = true
-	p.cfg.Flavors = map[string]config.Flavor{"f": {RunnerImage: flavorImage}}
-	ctx := context.Background()
-	p.housekeep(ctx, "ListInstances")
+// An image that is not local keeps the OS key of the entry's last record only while the
+// reference surely names the same image. Otherwise the key may name the wrong OS, and
+// the caches of the right one would not be protected.
+func TestPublishProtectionKeepsTheOSKeyOfTheSameImageOnly(t *testing.T) {
+	const next = "ghcr.io/example/runner@sha256:feedface"
+	for name, tt := range map[string]struct {
+		next          string // the new reference, or "" for the same one
+		allowUnpinned bool
+		want          string
+	}{
+		"the same reference":                     {want: "ubuntu-24.04"},
+		"the same reference, which may be a tag": {allowUnpinned: true},
+		"another reference":                      {next: next},
+		"another reference, which may be a tag":  {next: next, allowUnpinned: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, fake, clk, _ := newHostGCProvider(t)
+			const flavorImage = "ghcr.io/example/flavor@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+			fake.ImageLabels[p.cfg.RunnerImage] = map[string]string{spec.LabelOSRelease: "ubuntu-24.04"}
+			fake.ImageLabels[flavorImage] = map[string]string{spec.LabelOSRelease: "debian-13"}
+			fake.PresentImages[flavorImage] = true
+			p.cfg.AllowUnpinnedRunnerImage = tt.allowUnpinned
+			p.cfg.Flavors = map[string]config.Flavor{"f": {RunnerImage: flavorImage}}
+			ctx := context.Background()
+			p.housekeep(ctx, "ListInstances")
 
-	next := "ghcr.io/example/runner@sha256:feedface"
-	p.cfg.RunnerImage = next
-	for range 3 { // the key survives record after record
-		clk.advance(hostgc.Interval)
-		p.housekeep(ctx, "ListInstances")
-		_, prot := entryProtection(t, fake, hostGCTestConfigPath)
-		if top := prot.Images[slices.IndexFunc(prot.Images, func(i hostgc.ProtectedImage) bool { return i.Lineage == hostgc.LineageRunnerImage })]; top.Ref != next || top.ImageID != "" || top.OSKey != "ubuntu-24.04" {
-			t.Fatalf("top-level image = %+v, want the last known OS key and no image ID", top)
-		}
-	}
+			delete(fake.PresentImages, p.cfg.RunnerImage)
+			if tt.next != "" {
+				p.cfg.RunnerImage = tt.next
+			}
+			for range 3 { // the same answer record after record
+				clk.advance(hostgc.Interval)
+				p.housekeep(ctx, "ListInstances")
+				_, prot := entryProtection(t, fake, hostGCTestConfigPath)
+				if top := prot.Images[slices.IndexFunc(prot.Images, func(i hostgc.ProtectedImage) bool { return i.Lineage == hostgc.LineageRunnerImage })]; top.Ref != p.cfg.RunnerImage || top.ImageID != "" || top.OSKey != tt.want {
+					t.Fatalf("top-level image = %+v, want OS key %q and no image ID", top, tt.want)
+				}
+			}
 
-	fake.PresentImages[next] = true
-	fake.ImageLabels[next] = map[string]string{spec.LabelOSRelease: "ubuntu-26.04"}
-	clk.advance(hostgc.Interval)
-	p.housekeep(ctx, "ListInstances")
-	if _, prot := entryProtection(t, fake, hostGCTestConfigPath); slices.ContainsFunc(prot.Images, func(i hostgc.ProtectedImage) bool { return i.OSKey == "ubuntu-24.04" }) {
-		t.Fatalf("once pulled, the image's own key replaces the old one: %+v", prot.Images)
+			fake.PresentImages[p.cfg.RunnerImage] = true
+			fake.ImageLabels[p.cfg.RunnerImage] = map[string]string{spec.LabelOSRelease: "ubuntu-26.04"}
+			clk.advance(hostgc.Interval)
+			p.housekeep(ctx, "ListInstances")
+			if _, prot := entryProtection(t, fake, hostGCTestConfigPath); len(prot.UnknownOS()) != 0 || slices.ContainsFunc(prot.Images, func(i hostgc.ProtectedImage) bool { return i.OSKey == "ubuntu-24.04" }) {
+				t.Fatalf("once pulled, the image's own key counts: %+v", prot.Images)
+			}
+		})
 	}
 }
 
