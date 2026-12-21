@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
@@ -15,15 +16,31 @@ import (
 
 // exitWatchWindow is how long after its start a detached watcher keeps waiting for a
 // runner that never became idle to exit. It covers the image entrypoint's own waits,
-// whose failures come after the default timeout_seconds. It is no longer because GARM
-// pools time a stuck runner out from its last status report, so a later report would
-// postpone its removal by as much (ADR-002, Status reporting).
+// whose failures come after the default timeout_seconds, and bounds how long a process
+// holding the instance token lives for a runner that never comes up (ADR-002, Status
+// reporting).
 const exitWatchWindow = config.MaxStatusReportTimeoutSeconds * time.Second
 
 // runnerExitSettle is how long the detached watcher waits after a runner stopped before
 // it reads why. A teardown stops the container and then removes it, so a runner that is
 // gone by then was deleted and did not fail. A variable so tests can shorten it.
 var runnerExitSettle = 3 * time.Second
+
+// exitWaitBackoff is the first pause between two attempts to wait for a runner's exit.
+// It doubles up to exitWaitBackoffMax. A variable so tests can shorten it.
+var exitWaitBackoff = time.Second
+
+const exitWaitBackoffMax = 30 * time.Second
+
+// statusWatchBounds returns when a detached watcher started at now stops waiting for
+// the runner's exit, and when it must have ended whatever is still in flight.
+func statusWatchBounds(now, deadline time.Time) (exitUntil, hardStop time.Time) {
+	exitUntil = now.Add(exitWatchWindow)
+	if deadline.After(exitUntil) {
+		exitUntil = deadline
+	}
+	return exitUntil, exitUntil.Add(statusWatchGrace)
+}
 
 // reportRunnerExit tells GARM why the runner exited, as a message on a repeated
 // installing status. handled is false when the container is in fact still up. A runner
@@ -68,20 +85,40 @@ func (p *Provider) reportRunnerExit(ctx context.Context, r *metadata.StatusRepor
 }
 
 // watchForExit waits until the given time for a runner that never became idle to exit,
-// and reports it. It holds one blocking request to the daemon and no log stream.
+// and reports it. It holds one blocking request to the daemon and no log stream. A wait
+// that fails, as when the daemon restarts, is repeated with a growing pause.
 func (p *Provider) watchForExit(ctx context.Context, r *metadata.StatusReporter, req statusWatchRequest, until time.Time) {
 	waitCtx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
 
-	statusCh, errCh := p.cli.ContainerWait(waitCtx, req.ContainerID, container.WaitConditionNotRunning)
-	select {
-	case <-waitCtx.Done():
-	case err := <-errCh:
-		if waitCtx.Err() == nil {
-			slog.WarnContext(ctx, "status watcher: cannot wait for the runner to exit",
-				"instance", req.Instance, "error", req.redact(err.Error()))
+	warned := false
+	for backoff := exitWaitBackoff; ; backoff = min(2*backoff, exitWaitBackoffMax) {
+		statusCh, errCh := p.cli.ContainerWait(waitCtx, req.ContainerID, container.WaitConditionNotRunning)
+		select {
+		case <-waitCtx.Done():
+			return
+		case err := <-errCh:
+			if waitCtx.Err() != nil {
+				return
+			}
+			if cerrdefs.IsNotFound(err) {
+				slog.InfoContext(ctx, "status watcher: the runner was removed; nothing to report", "instance", req.Instance)
+				return
+			}
+			if !warned {
+				warned = true
+				slog.WarnContext(ctx, "status watcher: cannot wait for the runner to exit; retrying until the watch ends",
+					"instance", req.Instance, "error", req.redact(err.Error()))
+			}
+		case <-statusCh:
+			if p.reportRunnerExit(ctx, r, req, runnerExitSettle) {
+				return
+			}
 		}
-	case <-statusCh:
-		p.reportRunnerExit(ctx, r, req, runnerExitSettle)
+		select {
+		case <-waitCtx.Done():
+			return
+		case <-time.After(backoff):
+		}
 	}
 }

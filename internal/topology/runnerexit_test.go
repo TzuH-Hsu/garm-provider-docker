@@ -49,6 +49,18 @@ func TestDescribeRunnerExitMessage(t *testing.T) {
 			wantNormal: true,
 		},
 		{
+			name:     "job completed but the runner failed",
+			exitCode: 1,
+			lines:    []string{"2026-12-21 01:00:09Z: Job build completed with result: Succeeded"},
+			want:     []string{"runner exited with code 1 after its job completed"},
+		},
+		{
+			name:  "job completed but out of memory",
+			oom:   true,
+			lines: []string{"2026-12-21 01:00:09Z: Job build completed with result: Succeeded"},
+			want:  []string{"runner exited with code 0 (out of memory) after its job completed"},
+		},
+		{
 			name:     "credential lines are withheld and counted",
 			exitCode: 1,
 			lines:    []string{"Authorization: Bearer abc", "eyJhbGciOiJIUzI1NiJ9.payload", "plain line"},

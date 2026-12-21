@@ -156,11 +156,12 @@ func (p *Provider) runInProcessWatcher(ctx context.Context, req statusWatchReque
 	return nil
 }
 
-// Seams for tests: whether an orphaned watcher would be reaped, and how a
-// detached watcher is started.
+// Seams for tests: whether an orphaned watcher would be reaped, how a detached
+// watcher is started, and what it runs.
 var (
-	orphanReaperCheck = orphansAreReaped
-	detachWatcher     = startDetachedWatcher
+	orphanReaperCheck   = orphansAreReaped
+	detachWatcher       = startDetachedWatcher
+	detachedStatusWatch = runStatusWatch
 )
 
 // startStatusWatcher is the production statusWatcherFunc. It detaches the watcher when
@@ -221,12 +222,9 @@ func RunStatusWatcher(in io.Reader) int {
 		return 2
 	}
 
-	exitUntil := time.Now().Add(exitWatchWindow)
-	if req.Deadline.After(exitUntil) {
-		exitUntil = req.Deadline
-	}
-	hardStop := exitUntil.Add(statusWatchGrace)
-	time.AfterFunc(time.Until(hardStop)+time.Second, func() { os.Exit(3) })
+	exitUntil, hardStop := statusWatchBounds(time.Now(), req.Deadline)
+	killer := time.AfterFunc(time.Until(hardStop)+time.Second, func() { os.Exit(3) })
+	defer killer.Stop()
 	ctx, cancel := context.WithDeadline(context.Background(), hardStop)
 	defer cancel()
 
@@ -234,7 +232,7 @@ func RunStatusWatcher(in io.Reader) int {
 	if err != nil {
 		return 2
 	}
-	runStatusWatch(ctx, &Provider{cli: cli}, req, exitUntil)
+	detachedStatusWatch(ctx, &Provider{cli: cli}, req, exitUntil)
 	return 0
 }
 
@@ -298,10 +296,15 @@ func runStatusWatch(ctx context.Context, p *Provider, req statusWatchRequest, ex
 	if err := postStatus(ctx, reporter, status, message); err != nil {
 		slog.WarnContext(ctx, "status watcher: failed to report runner status",
 			"instance", req.Instance, "status", status, "error", req.redact(err.Error()))
-		return
+		// After a refusal no later report can succeed. An outage passes, and the
+		// runner's exit is still worth reporting then.
+		if errors.Is(err, metadata.ErrStatusRefused) {
+			return
+		}
+	} else {
+		slog.InfoContext(ctx, "status watcher: reported runner status",
+			"instance", req.Instance, "status", status, "detail", message, "wait_error", req.redact(fmt.Sprint(waitErr)))
 	}
-	slog.InfoContext(ctx, "status watcher: reported runner status",
-		"instance", req.Instance, "status", status, "detail", message, "wait_error", req.redact(fmt.Sprint(waitErr)))
 
 	if !ok && detached {
 		p.watchForExit(ctx, reporter, req, exitUntil)
