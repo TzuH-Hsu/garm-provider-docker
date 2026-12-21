@@ -81,7 +81,8 @@ const (
 // newClient is the constructor behind NewClient and NewStatusReporter. Both
 // endpoints take the same token, so both get the same URL validation and CA bundle.
 func newClient(field, baseURL, instanceToken string, caCertBundle []byte, opts ...Option) (*Client, error) {
-	if err := validateTokenURL(field, baseURL); err != nil {
+	base, err := parseTokenURL(field, baseURL)
+	if err != nil {
 		return nil, err
 	}
 
@@ -100,11 +101,6 @@ func newClient(field, baseURL, instanceToken string, caCertBundle []byte, opts .
 			RootCAs:    pool,
 			MinVersion: tls.VersionTLS12,
 		}
-	}
-
-	base, err := url.Parse(baseURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid %s %q: %w", field, baseURL, err)
 	}
 
 	c := &Client{
@@ -136,14 +132,14 @@ func (c *Client) redact(err error) error {
 	return errors.New(logging.Redact(err.Error(), c.instanceToken))
 }
 
-// checkRedirect applies validateTokenURL's rule to every hop and refuses a hop that
+// checkRedirect applies parseTokenURL's rule to every hop and refuses a hop that
 // leaves the original origin, so the token never reaches a downgraded or foreign
 // target.
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("stopped after %d redirects fetching metadata", maxRedirects)
 	}
-	if err := validateMetadataURL(req.URL.String()); err != nil {
+	if _, err := parseTokenURL(metadataURLField, req.URL.String()); err != nil {
 		// The error embeds the redirect URL, which may hold the token.
 		return c.redact(fmt.Errorf("refusing metadata redirect: %w", err))
 	}
@@ -168,35 +164,46 @@ func originKey(u *url.URL) string {
 	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
-// validateMetadataURL is validateTokenURL for the metadata-url.
-func validateMetadataURL(raw string) error {
-	return validateTokenURL(metadataURLField, raw)
-}
+// parseTokenURL parses and checks a URL the Bearer token is sent to: https, or plain
+// http to a loopback host only, and no userinfo. field names the URL in errors, which
+// are logged and so never show a value that could hold a password.
+func parseTokenURL(field, raw string) (*url.URL, error) {
+	shown := logging.QuoteURL(raw)
 
-// validateTokenURL checks a URL the Bearer token is sent to: https, or plain http to
-// a loopback host only, and no userinfo. field names the URL in errors.
-func validateTokenURL(field, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid %s %q: %w", field, raw, err)
+		if logging.HasPossibleUserinfo(raw) {
+			return nil, fmt.Errorf("%s %s is not a valid URL", field, shown)
+		}
+		return nil, fmt.Errorf("%s %s is not a valid URL: %w", field, shown, withoutURL(err))
 	}
 	if u.Host == "" {
-		return fmt.Errorf("%s %q has no host", field, raw)
+		return nil, fmt.Errorf("%s %s has no host", field, shown)
 	}
 	if u.User != nil {
-		return fmt.Errorf("%s %q must not embed userinfo credentials", field, raw)
+		return nil, fmt.Errorf("%s %s must not embed userinfo credentials", field, shown)
 	}
 	switch u.Scheme {
 	case "https":
-		return nil
+		return u, nil
 	case "http":
 		if isLoopbackHost(u.Hostname()) {
-			return nil
+			return u, nil
 		}
-		return fmt.Errorf("%s %q uses cleartext http to a non-loopback host; https is required to protect the instance token", field, raw)
+		return nil, fmt.Errorf("%s %s uses cleartext http to a non-loopback host; https is required to protect the instance token", field, shown)
 	default:
-		return fmt.Errorf("%s %q must use https (or http to a loopback host), got scheme %q", field, raw, u.Scheme)
+		return nil, fmt.Errorf("%s %s must use https (or http to a loopback host), got scheme %q", field, shown, u.Scheme)
 	}
+}
+
+// withoutURL returns the cause inside a *url.Error, whose own text repeats the URL.
+// After a redirect that is the target's URL, userinfo included.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 // isLoopbackHost reports whether host is a loopback address or "localhost".
@@ -247,7 +254,7 @@ func (c *Client) doGet(ctx context.Context, url string) (body []byte, retryable 
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, true, fmt.Errorf("request to %s failed: %w", url, err)
+		return nil, true, fmt.Errorf("request to %s failed: %w", url, withoutURL(err))
 	}
 	defer resp.Body.Close()
 

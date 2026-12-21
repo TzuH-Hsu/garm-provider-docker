@@ -9,6 +9,7 @@ package logging
 import (
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -83,4 +84,21 @@ func Redact(s, secret string) string {
 		return s
 	}
 	return strings.ReplaceAll(s, secret, redactedPlaceholder)
+}
+
+// QuoteURL returns raw quoted for an error or log message, or a note instead of the
+// value when raw could hold a password (user:password@). It looks for '@', and for
+// '%', which can encode one, instead of parsing raw, because a URL that does not
+// parse can hold a password too.
+func QuoteURL(raw string) string {
+	if HasPossibleUserinfo(raw) {
+		return "(value not shown: it may contain a password)"
+	}
+	return strconv.Quote(raw)
+}
+
+// HasPossibleUserinfo reports whether QuoteURL hides raw. A caller must then also
+// leave out the error of parsing raw, which repeats parts of it.
+func HasPossibleUserinfo(raw string) bool {
+	return strings.ContainsAny(raw, "@%")
 }
