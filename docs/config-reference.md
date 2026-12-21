@@ -723,7 +723,9 @@ evict_current_caches = "never"  # only "never" in this release
   housekeeping inline as before, the host gets no disk probe, and the newest
   result carries the `no_reaper` notice. The same fallback applies when the
   round cannot be started (`start_failed`) or the runner image is not present
-  locally. A call records either notice at most once a day.
+  locally. A call records either notice at most once a day. An entry without its
+  `runner_image` still publishes its protection record while one of its flavor
+  images or its DinD image is present.
 - **A `[logging]` file.** Recommended whenever `mode` is not `off`: a round's
   lines, including per-volume and per-image detail at `debug`, reach only that
   file. Without it the round still stores its summary, and the result carries
@@ -781,13 +783,14 @@ as eligible.
   ran, retired past its grace, beyond `keep_previous_images`) is removed with
   `docker image rm` semantics, children pruned, by each of its digest
   references. The round inspects the image again before each removal and skips
-  one that gained a tag; a tag added after that check survives the removal, on
-  both of Docker's image stores (ADR-007, Image removal). `images_removed` counts
+  one that gained a tag. ADR-007 (Image removal) says what happens to a tag or an
+  image mount added in the moment after that check. `images_removed` counts
   only images the daemon reports as deleted: an image that another digest
   reference keeps loses only the provider's reference.
   An image with a tag, an image of unknown origin, and every provider image
   while an `allow_unpinned_*` key is set are never removed. A removal the daemon
-  refuses (a container still uses the image) is counted in `remove_refused`.
+  refuses (a container in any state still uses or mounts the image) is counted in
+  `remove_refused`.
   Images are removed only while every controller's protection record is `ok` or
   `stale`.
 - **Budgets.** At most 4 wipes (8 under hard pressure) and 2 image removals per
@@ -804,7 +807,22 @@ as eligible.
   leaving `act` for `log` or straight for `off` is safe; at worst a tombstone
   delays creates of one volume for its hold.
 
-**Requirements of `act`.** The runner image must provide `sh`, `timeout`, `mv`,
+**Requirements of `act`.** Before any provider entry of a controller uses `act`,
+upgrade every entry of that controller on the Docker host to a version that has
+`act`, and set `mode` to `log` or `act` in each. Providers up to v0.2.17 do not
+check wipe tombstones, so a create of theirs can mount a volume that is being
+wiped. An entry with `mode = "off"` publishes no protection record, so its
+current caches count as superseded and are wiped after the grace. A round
+detects neither: `protection` is `ok` once each controller has one record.
+
+If `generation`, `pnpm_major` or a runner image changed while `mode` was `off`,
+drop the old records before you leave `off`, or a volume that was superseded
+before and is again now may be wiped without a new grace:
+`docker volume prune -a --filter label=garm.docker/resource=gc-record`. Every
+grace then starts again, and a retired image that only a record proved stays
+until you remove it.
+
+The runner image must provide `sh`, `timeout`, `mv`,
 `rm` and `mkdir`, and `flock` for externals volumes; the provider's runner
 images do. Without them the wipe helper stops before it moves anything and the
 wipe is skipped (`lock_busy`).

@@ -29,6 +29,10 @@ Earlier versions are described on the
   reading that no round has renewed for 34 minutes no longer refuses. New
   summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
   `tombstones_released`.
+- **Before any provider entry uses `act`:** upgrade every entry of that
+  controller on the Docker host to this release and set each to `log` or `act`.
+  Providers up to v0.2.17 do not check for a wipe in progress, and an entry with
+  `mode = "off"` does not tell the others which caches it uses.
 
 - An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
   1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
@@ -91,6 +95,12 @@ Earlier versions are described on the
   runner and DinD image for one an operator had tagged: `mode = "log"` always
   reported `images_recorded=0`, `images_retired=0`, `images_eligible=0` and
   `images_untouched=0` there. Nothing was removed that should have stayed.
+- A provider entry whose top-level `runner_image` is not present on the host, for
+  example because its pools use only flavors, now publishes its host GC
+  protection record from another of its images that is. Before, the rounds of
+  another entry of the same controller counted its current caches as superseded.
+  An image not pulled yet keeps the OS key last published for it, and the create
+  that pulls an image publishes the record again.
 
 ### Security
 

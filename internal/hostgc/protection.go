@@ -24,8 +24,9 @@ const (
 // FlavorLineage is the lineage of a flavor's runner image.
 func FlavorLineage(name string) string { return lineageFlavorPref + name }
 
-// ProtectedImage is one configured image of a provider entry. ImageID and OSKey are
-// set only when the image is present locally; OSKey only for runner images.
+// ProtectedImage is one configured image of a provider entry. ImageID is set only when
+// the image is present locally. OSKey is set only for runner images; for one that is not
+// present it is the lineage's last known key, if any.
 type ProtectedImage struct {
 	Lineage string `json:"lineage"`
 	Ref     string `json:"ref"`
@@ -57,6 +58,16 @@ type DepCacheTuple struct {
 	Generation string `json:"generation"`
 	Tier       string `json:"tier"`
 	RotateDays int    `json:"rotate_days"`
+}
+
+// OSKey returns the OS key the record has for lineage, or "".
+func (p Protection) OSKey(lineage string) string {
+	for _, img := range p.Images {
+		if img.Lineage == lineage {
+			return img.OSKey
+		}
+	}
+	return ""
 }
 
 // Fingerprint identifies the record's contents, so a config edit under the same path

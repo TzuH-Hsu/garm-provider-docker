@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/system"
 )
@@ -30,8 +31,10 @@ type hostGCFakeState struct {
 	ImageListErr    error
 	ImageInspectErr error
 
-	// ContainerListErr, when set, is returned by ContainerList.
-	ContainerListErr error
+	// ContainerListErr, when set, is returned by ContainerList. ContainerListHook, when
+	// set, runs first without the fake's lock; a non-nil result is returned.
+	ContainerListErr  error
+	ContainerListHook func(options container.ListOptions) error
 
 	// ImageIDs maps a ref to the content ID ImageInspectWithRaw and ImageList report,
 	// so two refs can name one image. A ref without an entry gets fakeImageID(ref).
@@ -86,15 +89,18 @@ func (r fakeRef) listedAs() string {
 	return r.repo + ":" + r.tag
 }
 
-// findImage resolves ref, or an image ID, to a present ref. Like the daemon, it
-// ignores a tag beside a digest. Callers hold f.mu.
+// minShortID is the length of the image IDs that docker prints.
+const minShortID = 12
+
+// findImage resolves ref, or a full or short image ID, to a present ref. Like the
+// daemon, it ignores a tag beside a digest. Callers hold f.mu.
 func (f *FakeClient) findImage(ref string) (string, bool) {
 	if f.PresentImages[ref] {
 		return ref, true
 	}
 	want := splitFakeRef(ref)
 	for _, key := range f.presentRefs() {
-		if f.imageID(key) == ref || (want.digest != "" && splitFakeRef(key).listedAs() == want.listedAs()) {
+		if f.imageID(key) == ref || (len(ref) >= minShortID && strings.HasPrefix(f.imageID(key), "sha256:"+ref)) || (want.digest != "" && splitFakeRef(key).listedAs() == want.listedAs()) {
 			return key, true
 		}
 	}
@@ -124,7 +130,8 @@ func (f *FakeClient) refsOfImage(id string) []string {
 // Deleted only when no reference is left. The graph-driver store removes exactly the
 // digest reference named. The containerd store removes every tag of that repository
 // with it, unless ref also names a tag: then another tag of the repository makes it
-// answer NotFound and remove nothing. Removal by tag or by image ID is not modelled.
+// answer NotFound and remove nothing, and a container that only mounts the image does
+// not count as using it. Removal by tag or by image ID is not modelled.
 func (f *FakeClient) ImageRemove(_ context.Context, ref string, options image.RemoveOptions) ([]image.DeleteResponse, error) {
 	if f.ImageRemoveHook != nil {
 		f.ImageRemoveHook(ref)
@@ -155,7 +162,8 @@ func (f *FakeClient) ImageRemove(_ context.Context, ref string, options image.Re
 	}
 	if last && !options.Force {
 		for _, c := range f.containers {
-			if c.image == key || f.imageID(c.image) == id {
+			mounted := slices.Contains(c.mountedImages, id) && (!f.ContainerdStore || want.tag == "")
+			if c.image == key || f.imageID(c.image) == id || mounted {
 				return nil, conflictf("conflict: unable to delete %s (must be forced) - container %s is using its referenced image %s", ref, c.id, id)
 			}
 		}

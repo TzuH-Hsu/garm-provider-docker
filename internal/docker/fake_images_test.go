@@ -9,6 +9,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/mount"
 )
 
 // These answers were measured on throwaway daemons: Engine 28.5.2, 29.0.0, 29.8.0 and
@@ -87,6 +88,7 @@ func TestFakeImageRemovePerStore(t *testing.T) {
 		name   string
 		refs   []string
 		used   bool
+		mounts string // the source of an image mount of a container
 		remove string
 		graph  []string // refs left on the graph-driver store, sorted
 		ctd    []string // refs left on the containerd store, sorted
@@ -103,6 +105,12 @@ func TestFakeImageRemovePerStore(t *testing.T) {
 			graph: []string{otherByDigest}, ctd: []string{otherByDigest}},
 		{name: "the last reference, used", refs: []string{byDigest}, used: true, remove: withNoSuchTag,
 			graph: []string{byDigest}, ctd: []string{byDigest}, errG: cerrdefs.IsConflict, errC: cerrdefs.IsConflict},
+		{name: "the last reference, mounted", refs: []string{byDigest}, mounts: byDigest, remove: byDigest,
+			graph: []string{byDigest}, ctd: []string{byDigest}, errG: cerrdefs.IsConflict, errC: cerrdefs.IsConflict},
+		{name: "the last reference, mounted, with a tag that does not exist", refs: []string{byDigest}, mounts: byDigest, remove: withNoSuchTag,
+			graph: []string{byDigest}, errG: cerrdefs.IsConflict},
+		{name: "a second repository, mounted", refs: []string{byDigest, otherByDigest}, mounts: otherByDigest, remove: byDigest,
+			graph: []string{otherByDigest}, ctd: []string{otherByDigest}},
 		{name: "not present", refs: []string{otherByDigest}, remove: byDigest,
 			graph: []string{otherByDigest}, ctd: []string{otherByDigest}, errG: cerrdefs.IsNotFound, errC: cerrdefs.IsNotFound},
 	} {
@@ -116,6 +124,12 @@ func TestFakeImageRemovePerStore(t *testing.T) {
 				f, id := newFakeImage(containerd, tt.refs...)
 				if tt.used {
 					if _, err := f.ContainerCreate(ctx, &container.Config{Image: tt.refs[len(tt.refs)-1]}, &container.HostConfig{}, nil, nil, "user"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tt.mounts != "" {
+					hc := &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeImage, Source: tt.mounts, Target: "/x"}}}
+					if _, err := f.ContainerCreate(ctx, &container.Config{Image: "registry.example.com/other:v1"}, hc, nil, nil, "mounter"); err != nil {
 						t.Fatal(err)
 					}
 				}

@@ -60,13 +60,13 @@ func depEpochAt(t *testing.T, clk *testClock, rotate int) int64 {
 
 func TestProtectionRecordCarriesOneDepCacheTuplePerTier(t *testing.T) {
 	p, fake, _, _ := newHostGCProvider(t)
-	prot, _ := p.currentProtection(context.Background())
+	prot, _ := p.currentProtection(context.Background(), hostgc.Protection{})
 	if prot.DepCache != nil {
 		t.Fatalf("a record with [dep_cache] off carries %v", prot.DepCache)
 	}
 	withDepCacheRound(p, fake)
 	p.cfg.DepCache.UntrustedRotateDays = 14
-	prot, _ = p.currentProtection(context.Background())
+	prot, _ = p.currentProtection(context.Background(), hostgc.Protection{})
 	want := []hostgc.DepCacheTuple{
 		{Generation: "1", Tier: "trusted", RotateDays: 30},
 		{Generation: "1", Tier: "untrusted", RotateDays: 14},

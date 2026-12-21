@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -367,6 +368,129 @@ func TestPublishProtectionWritesNoRecordsOnUnreadableHistory(t *testing.T) {
 	}
 	if n := len(recordVolumes(t, fake)); n != 1 {
 		t.Fatalf("%d records, want only the malformed one", n)
+	}
+}
+
+// entryProtection returns the newest protection record of the config file path.
+func entryProtection(t *testing.T, fake *docker.FakeClient, path string) (container.Summary, hostgc.Protection) {
+	t.Helper()
+	list := slices.DeleteFunc(ownedContainers(t, fake, hostgc.RoleProtection), func(c container.Summary) bool {
+		return c.Labels[hostgc.LabelConfigKey] != hostgc.ConfigKey(path)
+	})
+	n := newestSummary(list)
+	if n == nil {
+		t.Fatalf("%s has no protection record", path)
+	}
+	prot, err := hostgc.ParseProtection(n.Labels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *n, prot
+}
+
+// A provider entry whose pools select only flavors may never pull its top-level
+// runner_image. It must still publish, or a sibling entry's round takes its caches for
+// superseded.
+func TestHousekeepPublishesFromAnyLocalImage(t *testing.T) {
+	const flavorImage = "ghcr.io/example/flavor@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+	const dindImage = "ghcr.io/example/dind@sha256:0000000000000000000000000000000000000000000000000000000000000002"
+	for _, tc := range []struct {
+		name, present string
+		publishes     bool
+	}{
+		{"a flavor's image", flavorImage, true},
+		{"the DinD image", dindImage, true},
+		{"none of the configured images", "ghcr.io/example/other:v1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, fake, _, starts := newHostGCProvider(t)
+			delete(fake.PresentImages, p.cfg.RunnerImage)
+			p.cfg.Flavors = map[string]config.Flavor{"f": {RunnerImage: flavorImage}}
+			p.cfg.DindImage = dindImage
+			fake.PresentImages[tc.present] = true
+			p.housekeep(context.Background(), "ListInstances")
+			if n := len(ownedContainers(t, fake, hostgc.RoleProtection)); (n == 1) != tc.publishes {
+				t.Fatalf("%d protection records, want published = %v", n, tc.publishes)
+			}
+			if starts.count() != 0 {
+				t.Fatal("no round starts without the runner image")
+			}
+			if tc.publishes {
+				if _, prot := entryProtection(t, fake, hostGCTestConfigPath); prot.Incomplete || prot.Generation != p.cfg.Cache.Generation {
+					t.Fatalf("record = %+v", prot)
+				}
+			}
+		})
+	}
+}
+
+func TestHousekeepPublishesNothingWhenNoImageCanBeRead(t *testing.T) {
+	p, fake, _, _ := newHostGCProvider(t)
+	fake.ImageInspectErr = errors.New("daemon busy")
+	p.housekeep(context.Background(), "ListInstances")
+	if n := len(ownedContainers(t, fake, hostgc.RoleProtection)); n != 0 {
+		t.Fatalf("%d protection records, want none", n)
+	}
+}
+
+// The runner image moved to a digest that only the next create pulls. Until then the
+// record keeps the OS key the entry last published for it, so the caches the next job
+// will mount stay protected.
+func TestPublishProtectionKeepsTheOSKeyOfAnImageNotYetPulled(t *testing.T) {
+	p, fake, clk, _ := newHostGCProvider(t)
+	const flavorImage = "ghcr.io/example/flavor@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+	fake.ImageLabels[p.cfg.RunnerImage] = map[string]string{spec.LabelOSRelease: "ubuntu-24.04"}
+	fake.ImageLabels[flavorImage] = map[string]string{spec.LabelOSRelease: "debian-13"}
+	fake.PresentImages[flavorImage] = true
+	p.cfg.Flavors = map[string]config.Flavor{"f": {RunnerImage: flavorImage}}
+	ctx := context.Background()
+	p.housekeep(ctx, "ListInstances")
+
+	next := "ghcr.io/example/runner@sha256:feedface"
+	p.cfg.RunnerImage = next
+	for range 3 { // the key survives record after record
+		clk.advance(hostgc.Interval)
+		p.housekeep(ctx, "ListInstances")
+		_, prot := entryProtection(t, fake, hostGCTestConfigPath)
+		if top := prot.Images[slices.IndexFunc(prot.Images, func(i hostgc.ProtectedImage) bool { return i.Lineage == hostgc.LineageRunnerImage })]; top.Ref != next || top.ImageID != "" || top.OSKey != "ubuntu-24.04" {
+			t.Fatalf("top-level image = %+v, want the last known OS key and no image ID", top)
+		}
+	}
+
+	fake.PresentImages[next] = true
+	fake.ImageLabels[next] = map[string]string{spec.LabelOSRelease: "ubuntu-26.04"}
+	clk.advance(hostgc.Interval)
+	p.housekeep(ctx, "ListInstances")
+	if _, prot := entryProtection(t, fake, hostGCTestConfigPath); slices.ContainsFunc(prot.Images, func(i hostgc.ProtectedImage) bool { return i.OSKey == "ubuntu-24.04" }) {
+		t.Fatalf("once pulled, the image's own key replaces the old one: %+v", prot.Images)
+	}
+}
+
+// The create that pulls an image publishes it, without waiting for the next call.
+func TestCreateInstancePublishesAfterAPull(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	for _, mode := range []string{config.HostGCModeLog, config.HostGCModeOff} {
+		t.Run(mode, func(t *testing.T) {
+			p, fake, _, _ := newHostGCProvider(t)
+			p.cfg.HostGC.Mode = mode
+			delete(fake.PresentImages, p.cfg.RunnerImage)
+			if _, err := p.CreateInstance(context.Background(), jitBootstrap(srv.URL)); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.PulledImages) != 1 {
+				t.Fatalf("pulled %v", fake.PulledImages)
+			}
+			if mode == config.HostGCModeOff {
+				if n := len(ownedContainers(t, fake, hostgc.RoleProtection)); n != 0 {
+					t.Fatalf("%d protection records with host GC off", n)
+				}
+				return
+			}
+			if _, prot := entryProtection(t, fake, hostGCTestConfigPath); prot.Images[0].ImageID == "" {
+				t.Fatalf("record = %+v, want the pulled image's ID", prot)
+			}
+		})
 	}
 }
 

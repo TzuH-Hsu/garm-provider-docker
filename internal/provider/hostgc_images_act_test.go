@@ -3,11 +3,13 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/mount"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
@@ -315,6 +317,125 @@ func TestHostGCActKeepsTheLastReferenceOfAUsedImage(t *testing.T) {
 		wantSummary(t, s, map[string]string{"images_eligible": "1", "images_removed": "0", "remove_refused": "1"})
 		if !fake.PresentImages[second] {
 			t.Fatal("the last reference of a used image must stay")
+		}
+	})
+}
+
+// mountImage creates a container of another image that mounts source, and starts it when
+// running is set.
+func mountImage(t *testing.T, fake *docker.FakeClient, source string, running bool) {
+	t.Helper()
+	hc := &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeImage, Source: source, Target: "/x"}}}
+	if _, err := fake.ContainerCreate(context.Background(), &container.Config{Image: "registry.example.com/tool:v1"}, hc, nil, nil, "operator-mounter"); err != nil {
+		t.Fatal(err)
+	}
+	if !running {
+		return
+	}
+	if err := fake.ContainerStart(context.Background(), "operator-mounter", container.StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A container that only mounts the image keeps it, whatever name the mount uses and
+// whatever became of that name since: the daemon knows the image, its API shows the name.
+func TestHostGCActKeepsAnImageAContainerMounts(t *testing.T) {
+	const tag = "registry.example.com/x:keep"
+	for name, tt := range map[string]struct {
+		source func(id string) string
+		after  func(t *testing.T, fake *docker.FakeClient)
+	}{
+		"by digest":   {source: func(string) string { return oldRunnerRef }},
+		"by full ID":  {source: func(id string) string { return id }},
+		"by short ID": {source: func(id string) string { return strings.TrimPrefix(id, "sha256:")[:12] }},
+		"by a tag that moved": {source: func(string) string { return tag },
+			after: func(t *testing.T, fake *docker.FakeClient) { tagImage(t, fake, tag, newRunnerRef) }},
+		"by a tag that is gone": {source: func(string) string { return tag },
+			after: func(_ *testing.T, fake *docker.FakeClient) { delete(fake.PresentImages, tag) }},
+	} {
+		for _, running := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, running %t", name, running), func(t *testing.T) {
+				onBothStores(t, func(t *testing.T, containerdStore bool) {
+					p, fake, clk, _ := retireOldRunner(t, containerdStore)
+					insp, _, err := fake.ImageInspectWithRaw(context.Background(), oldRunnerRef)
+					if err != nil {
+						t.Fatal(err)
+					}
+					source := tt.source(insp.ID)
+					if source == tag {
+						tagImage(t, fake, tag, oldRunnerRef)
+					}
+					mountImage(t, fake, source, running)
+					if tt.after != nil {
+						tt.after(t, fake)
+					}
+					clk.advance(p.cfg.HostGC.ImageGrace())
+					s := runRound(t, p, fake, clk)
+					wantSummary(t, s, map[string]string{"images_eligible": "1", "images_removed": "0", "remove_refused": "1"})
+					if !fake.PresentImages[oldRunnerRef] {
+						t.Fatal("a mounted image must stay")
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestHostGCActRemovesAnImageWhileAnotherIsMounted(t *testing.T) {
+	onBothStores(t, func(t *testing.T, containerdStore bool) {
+		p, fake, clk, _ := retireOldRunner(t, containerdStore)
+		const tag = "registry.example.com/x:keep"
+		tagImage(t, fake, tag, newRunnerRef)
+		mountImage(t, fake, tag, true)
+		clk.advance(p.cfg.HostGC.ImageGrace())
+		s := runRound(t, p, fake, clk)
+		wantSummary(t, s, map[string]string{"images_eligible": "1", "images_removed": "1", "remove_refused": "0"})
+		if !slices.Equal(fake.RemovedImages, []string{oldRunnerRef}) {
+			t.Fatalf("removed = %v, want only the retired image", fake.RemovedImages)
+		}
+	})
+}
+
+// While an image is mounted the removal names the plain digest reference, which takes a
+// tag of the same repository with it, so a tag that lands during the list must be seen.
+func TestHostGCActSeesATagThatLandsWhileItListsTheMounts(t *testing.T) {
+	onBothStores(t, func(t *testing.T, containerdStore bool) {
+		for _, mounted := range []bool{false, true} {
+			p, fake, clk, _ := retireOldRunner(t, containerdStore)
+			if mounted {
+				mountImage(t, fake, newRunnerRef, true)
+			}
+			clk.advance(p.cfg.HostGC.ImageGrace())
+			const tag = "ghcr.io/example/runner:operator"
+			fake.ContainerListHook = func(o container.ListOptions) error {
+				if o.Filters.Len() == 0 {
+					tagImage(t, fake, tag, oldRunnerRef)
+				}
+				return nil
+			}
+			s := runRound(t, p, fake, clk)
+			wantSummary(t, s, map[string]string{"images_eligible": "1", "images_removed": "0"})
+			if !fake.PresentImages[tag] {
+				t.Fatalf("the tag must survive (an image mounted: %t, calls %v)", mounted, fake.ImageRemoveCalls)
+			}
+		}
+	})
+}
+
+func TestHostGCActRemovesNoImageWhenTheMountsAreUnknown(t *testing.T) {
+	onBothStores(t, func(t *testing.T, containerdStore bool) {
+		p, fake, clk, _ := retireOldRunner(t, containerdStore)
+		clk.advance(p.cfg.HostGC.ImageGrace())
+		fake.ContainerListHook = func(o container.ListOptions) error {
+			if o.All && o.Filters.Len() == 0 {
+				return errors.New("daemon busy")
+			}
+			return nil
+		}
+		s := runRound(t, p, fake, clk)
+		wantSummary(t, s, map[string]string{"images_eligible": "1", "images_removed": "0"})
+		if len(fake.ImageRemoveCalls) != 0 {
+			t.Fatal("no image may be removed while the image mounts are unknown")
 		}
 	})
 }
