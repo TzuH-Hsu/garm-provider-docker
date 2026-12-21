@@ -51,6 +51,9 @@ Earlier versions are described on the
   not pulled yet may use. The OS release of such an image is unknown, so the
   toolcache and pnpm volumes of every OS release in its entry's `generation` and
   `pnpm_major` stay until the image is pulled once or leaves the config.
+- The command that a host GC round logs to drop its records, and the one in the
+  docs, now name the controller. Before, they dropped the records of every
+  controller on the host, which restarted the graces of the others too.
 
 ### Security
 

@@ -380,10 +380,11 @@ release changes; a `generation` or `pnpm_major` change supersedes one volume per
 repositories that changes its runner image monthly and its salts twice a year writes a few hundred records a
 year, each an empty directory and a metadata entry.
 
-**Operator cleanup.** The round logs the count and the command that drops them all
-(`docker volume prune -a --filter label=garm.docker/resource=gc-record`). Run it only when the round reports
-nothing in grace (`in_grace=0`, `retired=0`): dropping records restarts every grace, and it forgets which images
-the provider recorded, so images it cannot then prove another way stay until removed by hand (below).
+**Operator cleanup.** The round logs the count and the command that drops all records of its controller
+(`docker volume prune -a --filter label=garm.docker/resource=gc-record --filter label=garm.docker/controller-id=<id>`;
+without the last filter it would drop every controller's). Run it only when the round reports nothing in grace
+(`in_grace=0`, `retired=0`): dropping records restarts every grace, and it forgets which images the provider
+recorded, so images it cannot then prove another way stay until removed by hand (below).
 
 - **Act only on what was read.** A round deletes only when its listing of protection records, record volumes,
   cache volumes and images all succeeded in that round. A failed read makes the round log-only.

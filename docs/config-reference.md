@@ -811,12 +811,19 @@ current caches count as superseded and are wiped after the grace. A round
 detects neither: `protection` is `ok` once each controller has one record.
 
 If `generation`, `pnpm_major` or a runner image changed while `mode` was `off`,
-drop the old records before you leave `off`, or a volume that was superseded
-before and is again now may be wiped without a new grace:
-`docker volume prune -a --filter label=garm.docker/resource=gc-record`. Every
-grace then starts again, and a retired image that only a record proved stays
-until you remove it. The same applies to a change made while rounds reported a
-`protection` other than `ok`.
+drop the controller's old records before you leave `off`, or a volume that was
+superseded before and is again now may be wiped without a new grace:
+
+```sh
+docker volume prune -a \
+  --filter label=garm.docker/resource=gc-record \
+  --filter label=garm.docker/controller-id=<id>
+```
+
+Every grace of this controller then starts again, and a retired image that only
+a record proved stays until you remove it. Without the second filter the command
+drops the records of every controller on the host. Do the same after a change
+made while rounds reported a `protection` other than `ok`.
 
 A single configured image that is never pulled on the host, for example a
 top-level `runner_image` whose pools use only flavors, holds back the toolcache
@@ -894,9 +901,10 @@ a cron line, and says where to find the controller ID.
 **What it leaves.** Per controller, one round stamp, one result container, one
 probe result container and one probe volume; per provider entry, one
 protection container; and record volumes, which grow with config changes and
-image upgrades. The round never removes a record volume. To drop them all
-(graces then restart from the next round):
-`docker volume prune -a --filter label=garm.docker/resource=gc-record`.
+image upgrades. The round never removes a record volume. To drop those of one
+controller (its graces then restart from the next round), run the command under
+"Requirements of `act`" above; each round logs it with the controller ID filled
+in.
 
 **Rollback.** From `act`, set `mode = "log"`: rounds keep releasing tombstones
 and delete nothing else. Nothing `act` did needs undoing: emptied volumes refill
