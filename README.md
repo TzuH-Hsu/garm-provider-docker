@@ -99,7 +99,7 @@ Docker socket.
 [releases page](https://github.com/TzuH-Hsu/garm-provider-docker/releases).
 
 ```sh
-VERSION=<version>   # for example v0.2.13
+VERSION=<version>   # a release tag from that page, in the form vX.Y.Z
 BASE=https://github.com/TzuH-Hsu/garm-provider-docker/releases/download/$VERSION
 curl -fsSLO "$BASE/garm-provider-docker_${VERSION}_linux_amd64"
 curl -fsSLO "$BASE/SHA256SUMS"
@@ -202,6 +202,8 @@ provider for my own private repositories, on the first row's setup.
 | GARM v0.2.1, same setup | Last live-tested on a local build of the v0.2.11 code |
 | Ubuntu 24.04 image | Last live-tested with v0.2.3 |
 | Container jobs in `privileged-sidecar` | Live-tested on a local build of the v0.2.13 code |
+| DinD image cache (`[dind_cache]`), `privileged-sidecar`, Ubuntu 26.04 image | Live-tested on local builds of the change before it was merged. Later changes to it are unit-tested only, and no published release or runner image with the cache was run. Not tested on a production pool |
+| Host GC rounds, `[host_gc] mode = "log"` (the default) | Live-tested on a local build of the change before it was merged, on the Ubuntu 26.04 image. No published release was run, and rounds under disk pressure and `host-gc run` from a timer are not tested |
 | `linux/arm64` | Published, not tested end to end |
 | `sysbox-runc` | Unit tests only |
 | Pool with non-JIT runners (`disable_jit_config`), no webhook | Live-tested on a local build of the v0.2.13 code and a locally built runner image; GARM lists the runner as `pending` for its whole life |

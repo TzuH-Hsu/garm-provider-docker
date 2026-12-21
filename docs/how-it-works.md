@@ -86,14 +86,39 @@ idle for `max_idle_days` and wipes slots when free space is low. The provider do
 the diagnostic-log volume to `diagnostic_log_retention_days`, at most once every
 6 hours per controller. That interval is recorded in a never-started
 `garm-diagprune-stamp-*` container, and `ListInstances` throttles its orphan sweep
-(3 minutes) and cache collection (5 minutes) with `garm-sweep-stamp-*` and
-`garm-cachegc-stamp-*` containers. These are safe to remove. The DinD image
-cache's trust check keeps two more never-started containers per slot,
+(3 minutes) with a `garm-sweep-stamp-*` container. These are safe to remove. The
+DinD image cache's trust check keeps two more never-started containers per slot,
 `garm-dind-untrusted-*` and `garm-dind-trusted-*`; removing them, for example
 with `docker container prune`, is safe too and only makes the next lease of
 their slot wipe it. See
 [ADR-003](adr/ADR-003-cache-keying-and-lifecycle.md) and
 [package store installs](package-store-installs.md).
+
+### Host GC rounds
+
+With `[host_gc] mode` at its default, `log`, `ListInstances` and
+`CreateInstance` do not run the cache collection and the other housekeeping
+themselves. They start a detached **round**, at most once per controller every
+5 minutes, which runs that housekeeping, probes the disk and records what it
+could reclaim. Under `log` a round deletes no cache volume and no image.
+A round needs an init process where the provider runs. Without one, or with
+`mode = "off"`, the calls run the cache collection themselves, throttled to once
+per 5 minutes by a `garm-cachegc-stamp-*` container.
+
+Rounds leave never-started containers and small volumes behind, all labelled
+with the controller ID:
+
+| Name | Holds |
+|---|---|
+| `garm-hostgc-*` container | the claim on one 5 minute window, so that only one round runs in it |
+| `garm-gcresult-*` container | the newest round's summary and its notices of the last 7 days, which `garm-provider-docker host-gc status` prints |
+| `garm-gcprobe-*` container, `garm-gc-probe-*` volume | the disk probe's result, and an empty volume it uses to compare filesystems |
+| `garm-gcprot-*` containers | the images and cache identities that each provider entry's current config can select, which cleanup must spare |
+| `garm-gcrecord-*` volumes | empty volumes whose creation time records when a volume or image was first seen as superseded or retired |
+
+Removing them loses only that history; the next round writes the ones it needs
+again. See [hosts](hosts.md#host-gc-rounds) for running rounds from a timer and
+[ADR-007](adr/ADR-007-host-cleanup.md).
 
 ## Credentials
 
