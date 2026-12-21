@@ -586,3 +586,36 @@ func TestTeardownSurvivesReportFailures(t *testing.T) {
 		})
 	}
 }
+
+// The sidecar's files are the job's to write, so nothing read from them may grow a log
+// line without bound.
+func TestDindIOReportBoundsTheSidecarsText(t *testing.T) {
+	junk := strings.Repeat("\x01", 200<<10)
+	digits := strings.Repeat("8", 200<<10)
+	tests := map[string]string{
+		"malformed io.stat line":   "io_stat\nio 8:0 wbytes=" + junk + "\n",
+		"malformed io.stat device": "io_stat\nio " + junk + " wbytes=1\n",
+		"long device number":       "io_stat\nio " + digits + ":0 wbytes=1\n" + ioTestImages,
+		"many devices":             "io_stat\n" + strings.Repeat("io 8:0 wbytes=1\n", 20<<10) + ioTestImages,
+		"malformed probe line":     ioTestIOStat + "driver overlay2\nimage " + junk + " x\n",
+		"long driver and store":    ioTestIOStat + "driver " + junk + "\nstore " + junk + "\n",
+	}
+	for name, out := range tests {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			m, fake, _ := seedDindAllocation(t, "gha-1")
+			fake.ExecOutputText = out
+			if _, err := m.TeardownAllocationReportingIO(context.Background(), "gha-1"); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(logs.String(), "DinD sidecar IO") {
+				t.Fatalf("no IO line:\n%.2000s", logs.String())
+			}
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if len(line) > 4<<10 {
+					t.Errorf("a log line has %d bytes: %.300s", len(line), line)
+				}
+			}
+		})
+	}
+}

@@ -9,6 +9,16 @@ import (
 	"strings"
 
 	"github.com/docker/docker/api/types/container"
+
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/logging"
+)
+
+// The job can write whatever the sidecar prints, so text from it is cut before it is
+// logged: sidecarTextLimit bytes for a line or a word, and sidecarDevicesLimit for the
+// per-device list, which holds dozens of devices.
+const (
+	sidecarTextLimit    = 240
+	sidecarDevicesLimit = 1024
 )
 
 // maxStatsBytes bounds how much of a stats response is decoded. A real sample
@@ -91,13 +101,13 @@ type ioStat struct {
 	Devices []deviceWrites
 }
 
-// byDevice formats Devices as "8:0=123,251:0=4".
+// byDevice formats Devices as "8:0=123,251:0=4", cut to sidecarDevicesLimit bytes.
 func (s ioStat) byDevice() string {
 	parts := make([]string, 0, len(s.Devices))
 	for _, d := range s.Devices {
 		parts = append(parts, d.Device+"="+strconv.FormatUint(d.Bytes, 10))
 	}
-	return strings.Join(parts, ",")
+	return logging.Printable(strings.Join(parts, ","), sidecarDevicesLimit)
 }
 
 // parseIOStat reads the io.stat records in the output of ioStatScript and ignores every
@@ -119,7 +129,7 @@ func parseIOStat(out string) (ioStat, error) {
 		case "io":
 			d, err := parseIOStatLine(fields[1:])
 			if err != nil {
-				return ioStat{}, fmt.Errorf("malformed io.stat line %q: %w", line, err)
+				return ioStat{}, fmt.Errorf("malformed io.stat line %q: %w", logging.Printable(line, sidecarTextLimit), err)
 			}
 			st.Devices = append(st.Devices, d)
 			st.Written += d.Bytes
@@ -135,14 +145,15 @@ func parseIOStat(out string) (ioStat, error) {
 // already split into fields. Keys other than wbytes are ignored (the kernel
 // adds some when other io controllers are configured). A device with no keys
 // at all is one the kernel has no counters for, and counts as zero; a line
-// with keys but no wbytes is an error.
+// with keys but no wbytes is an error. Errors do not repeat the text, which the
+// caller quotes.
 func parseIOStatLine(fields []string) (deviceWrites, error) {
 	if len(fields) == 0 {
 		return deviceWrites{}, errors.New("no device")
 	}
 	major, minor, ok := strings.Cut(fields[0], ":")
 	if !ok || !isDecimal(major) || !isDecimal(minor) {
-		return deviceWrites{}, fmt.Errorf("device %q is not MAJ:MIN", fields[0])
+		return deviceWrites{}, errors.New("device is not MAJ:MIN")
 	}
 	if len(fields) == 1 {
 		return deviceWrites{Device: fields[0]}, nil
@@ -152,7 +163,7 @@ func parseIOStatLine(fields []string) (deviceWrites, error) {
 		if !ok || k != "wbytes" {
 			continue
 		}
-		n, err := strconv.ParseUint(v, 10, 64)
+		n, err := parseUint(v)
 		if err != nil {
 			return deviceWrites{}, fmt.Errorf("bad wbytes: %w", err)
 		}
@@ -229,7 +240,7 @@ func parseImageProbe(out string) (imageProbe, error) {
 			continue
 		}
 		if err := p.applyRecord(fields, seen); err != nil {
-			return imageProbe{}, fmt.Errorf("malformed probe line %q: %w", line, err)
+			return imageProbe{}, fmt.Errorf("malformed probe line %q: %w", logging.Printable(line, sidecarTextLimit), err)
 		}
 	}
 	if p.Driver == "" {
@@ -245,12 +256,12 @@ func (p *imageProbe) applyRecord(fields []string, seen map[string]bool) error {
 		if len(fields) != 2 {
 			return errors.New("want 2 fields")
 		}
-		p.Driver = fields[1]
+		p.Driver = logging.Printable(fields[1], sidecarTextLimit)
 	case "store":
 		if len(fields) != 2 {
 			return errors.New("want 2 fields")
 		}
-		p.Store = fields[1]
+		p.Store = logging.Printable(fields[1], sidecarTextLimit)
 	case "content_kib":
 		kib, err := parseUintField(fields, 2)
 		if err != nil {
@@ -276,7 +287,17 @@ func parseUintField(fields []string, want int) (uint64, error) {
 	if len(fields) != want {
 		return 0, fmt.Errorf("want %d fields", want)
 	}
-	return strconv.ParseUint(fields[want-1], 10, 64)
+	return parseUint(fields[want-1])
+}
+
+// parseUint parses s as an unsigned integer. Its error does not repeat s, unlike
+// strconv's.
+func parseUint(s string) (uint64, error) {
+	n, err := strconv.ParseUint(s, 10, 64)
+	if numErr := (*strconv.NumError)(nil); errors.As(err, &numErr) {
+		return 0, numErr.Err
+	}
+	return n, err
 }
 
 // repoFromEnv names the GitHub entity a runner registers against from its
