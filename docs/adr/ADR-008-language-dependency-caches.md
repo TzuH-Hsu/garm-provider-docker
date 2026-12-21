@@ -1267,7 +1267,11 @@ as untrusted either way.
   passed the fork test, which only ran when a pull request was present. A pull request whose head repository is
   missing or differs is still `fork`.
 - **The pre-check also tests access (phase 1).** Directory preparation checked the type and the owner of each
-  directory. A job of the repository could still leave one it owns without its write or search right (a `chmod` on
-  the cache), and every later job then failed in the tool until the next rotation. The pre-check now also requires
-  that the runner user can read, write and search the directory, which a read-only file system fails too, and
-  redirects the tool otherwise. It looks only at the directories it creates, not below them.
+  directory. A job of the repository could still leave a cache the next jobs cannot write, and they then failed in
+  the tool, instead of running uncached, until the next rotation. Two ways were seen on a real runner. A `chmod`
+  takes the write or search right from a directory: the pre-check now also requires that the runner user can read,
+  write and search each directory it prepares, which a read-only file system fails too. And `sudo -E go build`,
+  since runner images have passwordless sudo, leaves root-owned directories below them: the pre-check now also
+  looks for another user's entry where the go command writes, that is in `go/mod` down to the extracted modules,
+  which are only read, and the first level of `go/build`. Each of the two searches is limited to 2 seconds, and one
+  that runs out counts as finding nothing, because the pre-check's own timeout fails the job while the gate is on.

@@ -36,10 +36,11 @@
 #
 # For each enabled tool this script creates the tool's directories if they are
 # missing, then checks that each is a real directory (not a symlink, not a file)
-# that the runner user owns and can read, write and enter. A directory that fails is
-# never repaired: the tool is pointed at a fresh directory under $RUNNER_TEMP for this
-# job instead, through $GITHUB_ENV, so the job runs uncached rather than failing. Only
-# Go is handled in this release; other names are ignored.
+# that the runner user owns and can read, write and enter, and that no other user's
+# entry is where the tool writes below it. A tool that fails is never repaired: it is
+# pointed at a fresh directory under $RUNNER_TEMP for this job instead, through
+# $GITHUB_ENV, so the job runs uncached rather than failing. Only Go is handled in this
+# release; other names are ignored.
 #
 # This is the one hook allowed to write $GITHUB_ENV (ADR-002, Amendments), and
 # only the names GOMODCACHE, GOCACHE, PIP_CACHE_DIR and UV_CACHE_DIR, each set to
@@ -58,6 +59,9 @@ set -u
 PATH=/usr/bin:/bin
 
 readonly REDIRECT_SUBDIR=garm-dep-cache
+# The limit of each of the two owner searches; both must fit in the dispatcher's
+# timeout for this script (DEP_CACHE_TIMEOUT_SECONDS).
+readonly OWNER_SEARCH_SECONDS=2
 readonly GATE_EXIT=20
 # The events a trusted_events list can let through, whatever it says: the loader's
 # allowlist ([dep_cache].trusted_events), repeated here so an image never trusts
@@ -243,13 +247,33 @@ ensure_dir() {
   good_dir "$1"
 }
 
+# foreign_entry DIR FIND_ARGS...: print one entry under DIR that another user owns, if
+# FIND_ARGS lets find reach it. A search past its limit counts as finding nothing: with
+# the gate on, holding this script past its own timeout would fail the job.
+foreign_entry() {
+  local dir=$1 limit=()
+  shift
+  command -v timeout >/dev/null 2>&1 && limit=(timeout "$OWNER_SEARCH_SECONDS")
+  ${limit[@]+"${limit[@]}"} find "$dir" ! -user "$EUID" -print -quit "$@" 2>/dev/null </dev/null || true
+}
+
+# go_owned: no other user's entry is where the go command writes. A step that ran go as
+# root on the cache (sudo -E go build) leaves some, and a later job that needs to write
+# next to them fails. The files of an extracted module (NAME@VERSION) are only read, so
+# the search stops there; in the build cache, only the 256 directories matter.
+go_owned() {
+  [ -z "$(foreign_entry "$cache_dir/go/mod" -o -name '?*@*' -prune)" ] &&
+    [ -z "$(foreign_entry "$cache_dir/go/build" -o -path '*/go/build/*' -prune)" ]
+}
+
 # tool_ok TOOL: the tool's directories on the volume are usable.
 tool_ok() {
   case "$1" in
     go)
       ensure_dir "$cache_dir/go" &&
         ensure_dir "$cache_dir/go/mod" &&
-        ensure_dir "$cache_dir/go/build"
+        ensure_dir "$cache_dir/go/build" &&
+        go_owned
       ;;
     *) return 0 ;;
   esac

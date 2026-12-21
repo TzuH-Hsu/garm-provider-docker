@@ -259,8 +259,10 @@ missing `dep-cache.sh` prints one `::error title=Dependency cache trust gate::` 
 exits 1 before any check, so no step runs.
 
 Then the pre-check. For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory,
-not owned by the runner user, or not readable, writable and searchable by it, it points that job's `GOMODCACHE` or `GOCACHE` at `$RUNNER_TEMP/garm-dep-cache/go/`
-through `$GITHUB_ENV`, and the dispatcher prints one fixed warning annotation. It is the only hook code that
+not owned by the runner user, not readable, writable and searchable by it, or holds another user's entries where Go
+writes (a step ran `sudo -E go`), it points that job's `GOMODCACHE` and `GOCACHE` at
+`$RUNNER_TEMP/garm-dep-cache/go/` through `$GITHUB_ENV`, and the dispatcher prints one fixed warning annotation. The
+owner search has a time limit, past which the cache counts as healthy. It is the only hook code that
 receives `GITHUB_ENV`, and it writes only those two names, each to a directory under `$RUNNER_TEMP`; a unit test
 pins this. The pre-check never fails the job. On a timeout while the gate is off the dispatcher prints
 `Dependency cache: pre-check timed out; tools run on the volume unchecked`.

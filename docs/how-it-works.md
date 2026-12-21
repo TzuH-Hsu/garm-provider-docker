@@ -126,9 +126,9 @@ Only Go is implemented in this release.
   reads only that file, never the environment, and fails every job when it is
   missing or malformed. After the gate, the fixed `dep-cache.sh` pre-check creates
   `go/mod` and `go/build`; if one is damaged (a symlink, not a directory,
-  owned by someone else, or without the runner user's read, write and search
-  rights), it points that job's `GOMODCACHE`/`GOCACHE` at
-  `$RUNNER_TEMP` through `$GITHUB_ENV` and the job shows a warning annotation.
+  owned by someone else, without the runner user's read, write and search
+  rights, or holding another user's entries where Go writes), it points that
+  job's `GOMODCACHE`/`GOCACHE` at `$RUNNER_TEMP` through `$GITHUB_ENV` and the job shows a warning annotation.
   It is the only hook code that may write `$GITHUB_ENV`; `job-started.d`
   drop-ins run without `GITHUB_ENV` and `GITHUB_PATH` in their environment.
 

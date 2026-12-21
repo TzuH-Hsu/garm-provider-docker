@@ -1024,9 +1024,14 @@ line when it could not read the volumes or the records.
 
 **Damaged caches.** After the gate, `dep-cache.sh` checks the cache
 directories. When one is a symlink, not a directory, not owned by the runner
-user, or not readable, writable and searchable by it, that job uses a job-local cache under `$RUNNER_TEMP` and the job log
-shows a warning annotation. The volume is replaced at the repository's next
-rotation, or at once for every repository when you raise `generation`.
+user, not readable, writable and searchable by it, or holds another user's
+entries where Go writes, that job uses a job-local cache under `$RUNNER_TEMP`
+and the job log shows a warning annotation. The volume is replaced at the
+repository's next rotation, or at once for every repository when you raise
+`generation`. The usual cause is a step that runs Go as root with the runner's
+environment (`sudo -E go test`): it leaves root-owned directories in the cache.
+Use `sudo` without `-E`, or build as the runner user and run only the test
+binary with `sudo`.
 
 **Workflow requirements.** The provider cannot change a workflow, and a
 `setup-*` action cannot tell that its cache directory is already persistent.

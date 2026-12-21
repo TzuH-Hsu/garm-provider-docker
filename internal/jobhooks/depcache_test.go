@@ -7,6 +7,7 @@ package jobhooks
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -233,6 +234,46 @@ func plantGoDirMode(t *testing.T, tr depTree, sub string, mode os.FileMode) {
 	dir := filepath.Join(tr.cache, "go", sub)
 	mustChmod(t, dir, mode)
 	t.Cleanup(func() { mustChmod(t, dir, 0o755) })
+}
+
+// A job that runs go as root on the cache (sudo -E go build) leaves directories below
+// go/mod and go/build that later jobs cannot write, so the tool is redirected. A test
+// cannot create another user's files, so find is a stand-in for the ownership search;
+// the dockerverify suite covers the real one.
+func TestDepCacheRedirectsWhenAnotherUserWroteTheCache(t *testing.T) {
+	const none = "exit 0"
+	tests := []struct {
+		name, mod, build string
+		redirect         bool
+	}{
+		{"nothing found", none, none, false},
+		{"a root-owned entry in the module cache", `echo "$1/cache"`, none, true},
+		{"a root-owned entry in the build cache", none, `echo "$1/00"`, true},
+		{"a search that does not end", "exec sleep 30", none, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr := newDepTree(t)
+			bin := toolDir(t, "mkdir", "head", "jq", "timeout", "sleep")
+			realFind, err := exec.LookPath("find")
+			if err != nil {
+				t.Skip("find is not installed")
+			}
+			mustWrite(t, filepath.Join(bin, "find"), "#!/bin/sh\ncase \"$1\" in\n"+
+				"*/go/mod) "+tt.mod+" ;;\n*/go/build) "+tt.build+" ;;\n*) exec "+realFind+" \"$@\" ;;\nesac\n")
+			mustChmod(t, filepath.Join(bin, "find"), 0o755)
+
+			r := runDep(t, depCacheScriptWithPath(t, bin), tr.env("go"))
+			r.wantCode(t, 0)
+			want := ""
+			if tt.redirect {
+				want = depRedirectLine + " go"
+			}
+			if got := strings.TrimSpace(r.out); got != want {
+				t.Fatalf("output = %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 // Without a usable RUNNER_TEMP or GITHUB_ENV there is nowhere safe to redirect to,
