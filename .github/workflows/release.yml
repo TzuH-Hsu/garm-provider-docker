@@ -1,6 +1,7 @@
 # Builds static release binaries for version tags (`v*`). A manual
 # `workflow_dispatch` is a dry run: it builds and hashes but never creates a
-# release. There is no `pull_request` trigger.
+# release. There is no `pull_request` trigger. A tag whose commit is not on
+# main fails in check-tag, before anything is built.
 #
 # The release gate is `event_name == 'push' && ref_type == 'tag'`, not
 # `ref_type` alone: `workflow_dispatch` accepts a tag as `--ref`
@@ -27,8 +28,30 @@ permissions:
   contents: read
 
 jobs:
+  # No build starts until this passes. fetch-depth: 0 because the script needs
+  # full history and origin/main. A dry run only reports, but still fails if
+  # the script cannot tell.
+  check-tag:
+    name: commit is on main
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the commit is on main
+        env:
+          MODE: ${{ (github.event_name == 'push' && github.ref_type == 'tag') && 'require' || 'report' }}
+        run: scripts/check-tag-on-main.sh "${MODE}" "${GITHUB_SHA}"
+
   build:
     name: build (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: check-tag
     # ubuntu-slim is enough: a pure-Go cross-compile needs no Docker.
     runs-on: ubuntu-slim
     timeout-minutes: 10
@@ -45,14 +68,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # go.mod is the single source of truth for the Go version. setup-go
       # installs its `toolchain` line when there is one, else the `go` line.
+      # No cache: Go does not re-check cached modules against go.sum, so a
+      # release is built only from what it downloads itself.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
       # Fails the release build if the installed Go is not the toolchain that
       # go.mod names, so a binary is never built with a different Go silently.

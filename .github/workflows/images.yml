@@ -1,13 +1,15 @@
 # Builds and publishes the runner images and the provider binary image to GHCR.
 #
-# On a pushed `v*` tag, publish-build pushes each image by digest only (no tag
-# moves), and publish-tag, which needs every build leg, then tags all images.
+# On a pushed `v*` tag, check-tag first fails if the commit is not on main.
+# Then publish-build pushes each image by digest only (no tag moves), and
+# publish-tag, which needs every build leg, tags all images.
 # promote-latest moves `:latest` when a release becomes a full release, so a
 # tag push alone never does; release.yml creates a draft and a maintainer
 # publishes it. dry-run (workflow_dispatch) builds with `push: false`, no
 # `packages` scope and no registry login.
 #
-# Every job's `if:` names the one event it runs for. Publish jobs check
+# Every job's `if:` names the one event it runs for, except check-tag, which
+# also runs for a dry run and only reports there. Publish jobs check
 # `event_name == 'push'` as well as `ref_type == 'tag'`, because
 # `workflow_dispatch` accepts a tag as `--ref`.
 #
@@ -40,10 +42,41 @@ concurrency:
 permissions:
   contents: read
 
+# setup-qemu-action runs this image with `--privileged`, and its default is a
+# moving tag. Renovate updates the tag and digest (.github/renovate.json5),
+# and matches this line by its form, so keep it on one line.
+env:
+  BINFMT_IMAGE: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+
+# The jobs below turn off the Actions caches that the Docker setup actions use
+# by default, so nothing cached by another run takes part in a published image.
 jobs:
+  # No build starts until this passes. fetch-depth: 0 because the script needs
+  # full history and origin/main. A dry run only reports, but still fails if
+  # the script cannot tell.
+  check-tag:
+    name: commit is on main
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the commit is on main
+        env:
+          MODE: ${{ (github.event_name == 'push' && github.ref_type == 'tag') && 'require' || 'report' }}
+        run: scripts/check-tag-on-main.sh "${MODE}" "${GITHUB_SHA}"
+
   # Stage 1 of 2: pushes each image by digest and moves no tag.
   publish-build:
     name: publish-build (${{ matrix.name }})
+    needs: check-tag
     if: github.event_name == 'push' && github.ref_type == 'tag'
     # Not ubuntu-slim: buildx needs a Docker daemon (actions/runner-images#13541).
     runs-on: ubuntu-latest
@@ -76,12 +109,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: ${{ env.BINFMT_IMAGE }}
+          cache-image: false
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
 
       # Validate the tag before the long build, not after the push.
       - name: Determine build metadata
@@ -170,6 +210,8 @@ jobs:
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
 
       # The first pass only checks, so nothing is tagged on a bad digest. The
       # list must name every publish-build matrix leg.
@@ -234,6 +276,8 @@ jobs:
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
 
       # Check every `:<tag>` before writing any `:latest`.
       - name: Promote every image to latest
@@ -261,6 +305,7 @@ jobs:
   # Builds only, with no `packages` scope and no registry login.
   dry-run:
     name: dry-run (${{ matrix.name }})
+    needs: check-tag
     if: github.event_name == 'workflow_dispatch'
     # Not ubuntu-slim: buildx needs a Docker daemon.
     runs-on: ubuntu-latest
@@ -290,12 +335,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: ${{ env.BINFMT_IMAGE }}
+          cache-image: false
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
 
       # Synthetic version; the ref is ignored because a dispatch may be a tag.
       - name: Determine build metadata
