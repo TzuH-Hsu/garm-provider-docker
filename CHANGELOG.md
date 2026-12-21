@@ -29,6 +29,38 @@ Earlier versions are described on the
   what such a job left: once the jobs started under the old config have ended,
   remove the never-started `garm-dind-trusted-*` containers with `docker rm`,
   and each slot is wiped before its next job.
+- **Breaking for some pools:** `extra_specs.extra_env` can no longer set
+  `SHELLOPTS`, `BASHOPTS`, `PS4`, `DOTNET_STARTUP_HOOKS`, `PYTHONPATH`,
+  `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONPLATLIBDIR` or
+  `PYTHONPYCACHEPREFIX`, in upper or lower case, even when `[extra_specs].allowed_env`
+  lists the name. They change how the runner's shell and interpreters start or
+  where they load code from. Other `PYTHON*` names, such as
+  `PYTHONUNBUFFERED`, work as before.
+- **Upgrading:** only a pool or scale set whose `extra_env` sets one of these
+  names is affected, which until now needed the name in `allowed_env`. Its
+  creates fail after the upgrade with an error that names the variable; deletes
+  and other pools are not affected, and the provider config itself still loads.
+  Remove the variable from the pool's `extra_specs` before you upgrade, and set
+  it in the workflow instead.
+
+### Added
+
+- `CreateInstance` and `GetVersion` log one warning that names the provider
+  config keys this version does not know, such as a misspelled `runner_memry`.
+  They are still ignored.
+
+### Changed
+
+- The diagnostic-log prune also deletes files dated in the future, links,
+  FIFOs, sockets and empty directories once they are past
+  `diagnostic_log_retention_days`, and with `0` everything whatever its date.
+  The runner's own `pages` and `blocks` directories stay. A custom runner image
+  needs GNU `find` for it.
+- Text read from the DinD sidecar is cut to a fixed length in the
+  `teardown: DinD sidecar IO` line.
+- The DinD slot trust check of a delete gives up after 10 seconds, so a slow
+  Docker daemon does not hold up the teardown. The slot is then wiped before its
+  next job.
 
 ## [0.2.17] - 2026-12-20
 

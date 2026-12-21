@@ -92,9 +92,10 @@ they are rejected rather than silently ignored.
 - **`extra_env` names must match `^[A-Za-z_][A-Za-z0-9_]*$`.** A key containing `=`, whitespace, non-ASCII characters or a leading digit is rejected. Otherwise the key `JIT_CONFIG_ENABLED=false` would reach Docker as `JIT_CONFIG_ENABLED=false=<value>` and set a reserved variable.
 - **Hard-reserved `extra_env` names are always rejected, even if allowlisted (case-insensitive):**
   - prefixes `RUNNER_*`, `DOCKER_*`, `ACTIONS_RUNNER_INPUT_*`, `GARM_*`, `LD_*`
-  - exact `JIT_CONFIG_ENABLED`, `GITHUB_URL`, `RUN_AS_ROOT`, `WAIT_FOR_DOCKER_SECONDS`, `BASH_ENV`, `ENV`, `IFS`, `PATH`, `NODE_OPTIONS`
+  - exact `JIT_CONFIG_ENABLED`, `GITHUB_URL`, `RUN_AS_ROOT`, `WAIT_FOR_DOCKER_SECONDS`, `BASH_ENV`, `ENV`, `IFS`, `PATH`, `NODE_OPTIONS`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `DOTNET_STARTUP_HOOKS`
+  - exact `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONPLATLIBDIR`, `PYTHONPYCACHEPREFIX`, which say where Python loads code from; other `PYTHON*` names, such as `PYTHONUNBUFFERED`, are not reserved
 
-  The provider, the runner-image entrypoint or the interpreter relies on these names. `RUNNER_EPHEMERAL=false` or `DOCKER_HOST=...` would break the single-job teardown model or the DinD socket guarantees. `RUN_AS_ROOT=true` would run the runner and its job as **root**. The entrypoint reads `GARM_CRED_WAIT_SECONDS` and `WAIT_FOR_DOCKER_SECONDS` into Bash arithmetic, where a crafted value is command substitution as root. `BASH_ENV`, `LD_*` and `PATH` are shell and loader hijack vectors. A non-reserved, allowlisted name that collides with another provider-injected variable is dropped in favour of the provider's value: **provider-injected environment always wins**.
+  The provider, the runner-image entrypoint or the interpreter relies on these names. `RUNNER_EPHEMERAL=false` or `DOCKER_HOST=...` would break the single-job teardown model or the DinD socket guarantees. `RUN_AS_ROOT=true` would run the runner and its job as **root**. The entrypoint reads `GARM_CRED_WAIT_SECONDS` and `WAIT_FOR_DOCKER_SECONDS` into Bash arithmetic, where a crafted value is command substitution as root. `SHELLOPTS`, `BASHOPTS` and `PS4` change how Bash runs the entrypoint, tracing included. `BASH_ENV`, `LD_*`, `PATH`, `DOTNET_STARTUP_HOOKS` and the Python names make an interpreter or loader run other code. A non-reserved, allowlisted name that collides with another provider-injected variable is dropped in favour of the provider's value: **provider-injected environment always wins**.
 - **`GARM_JOB_HOOKS` is reserved like every other `GARM_` name.** The runner image's job-started hook reads it, but the provider sets it from the typed `job_hooks` setting (next section), so `extra_env` cannot, even if you allowlist the name.
 
 ### Job hooks (`job_hooks`)
@@ -236,8 +237,9 @@ and, within the [`allowed_env`](#extra_specs-the-extra_env-allowlist) allowlist,
 
 [`examples/config.full.toml`](../examples/config.full.toml) lists every key, with its default or, for the few keys its header names, an illustrative value, and
 [`examples/config.minimal.toml`](../examples/config.minimal.toml) is the smallest valid file (only
-`runner_image`). A test loads both. The loader ignores unknown keys, so a misspelled key is silently ignored
-in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
+`runner_image`). A test loads both. The loader ignores unknown keys, so a misspelled key does not take
+effect in a real config. Every `CreateInstance` logs one warning that names the unknown keys, and so does
+`GetVersion`, the [check to run](install.md#check-the-installed-version) after you edit the file. `GetConfigJSONSchema` emits the machine-readable schema.
 
 | Key | Default | Notes |
 |---|---|---|
@@ -258,7 +260,7 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `[cache]` `toolcache_path`, `pnpm_store_path` | `/opt/hostedtoolcache`, `/opt/pnpm-store` | Absolute, canonical, different from each other, and not under a reserved runner mount. |
 | `[cache]` `allow_org_shared` | `false` | Allows organization and enterprise pools persistent caches. It treats the whole organization as one trust domain. |
 | `[cache]` `stale_cache_eviction_days` | `30` | Age after which a cache volume is logged as stale. Nothing is deleted. `0` turns the age check off. |
-| `[cache]` `diagnostic_log_retention_days` | `7` | Runner diagnostic logs older than this are deleted by the provider. `0` deletes every file as soon as a prune round runs. |
+| `[cache]` `diagnostic_log_retention_days` | `7` | Entries of the diagnostic-log volume older than this are deleted by the provider: files, any other entry that is not a directory, and empty directories. The age counts from the last modification or the last inode change, whichever is older, so a file dated in the future is deleted too. `0` deletes everything as soon as a prune round runs, whatever its age. The runner's own `pages` and `blocks` directories are kept, empty. |
 | `[extra_specs]` `allowed_env` | empty | See above. |
 | `[status_report]` `timeout_seconds` | `90` | `0` to `600`. |
 | `[dind_cache]` | off | The DinD image cache. See below. |
@@ -621,7 +623,8 @@ What you see:
 - At teardown, one `teardown: DinD slot trust` line per slot with
   `slot_trust` and `slot_trust_reason` (for example `hook_not_run`,
   `no_attestation`, `signature_mismatch`, or the hook's own reason such as
-  `event_not_trusted`).
+  `event_not_trusted`). The check gives up after 10 seconds, so a slow Docker
+  daemon does not hold up the delete; the slot is then wiped before its next job.
 - A slot whose job failed to start, or was rolled back, is wiped before the next
   job. A slot that fails twice in a row is skipped until the idle GC round or an
   operator clears it.
