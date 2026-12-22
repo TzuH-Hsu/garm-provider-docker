@@ -34,6 +34,14 @@ Earlier versions are described on the
   Providers up to v0.2.17 do not check for a wipe in progress, and an entry with
   `mode = "off"` does not tell the others which caches it uses.
 
+### Changed
+
+- The runner images carry GitHub Actions runner 2.339.1 (before: 2.336.0 in the
+  Noble image, 2.338.0 in the Resolute image). GitHub retires old runner
+  versions and may stop sending them jobs. Its API gives 2026-11-05 as the end
+  date of 2.336.0 and 2027-01-04 as that of 2.338.0, so move `runner_image` and
+  every flavor to the images of this release before then.
+
 ### Fixed
 
 - Host GC rounds decide about images again on hosts that use Docker's containerd
