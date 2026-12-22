@@ -77,8 +77,13 @@ func (p *Provider) housekeep(ctx context.Context, caller string) {
 func (p *Provider) observeHostGC(ctx context.Context) (inline bool, err error) {
 	reaped, pid1 := orphanReaperCheck()
 	o, err := p.observeNow(ctx)
+	if errors.Is(err, errNoRunnerImage) {
+		// This entry starts no round, but a sibling entry's round must still see what
+		// it uses.
+		return true, errors.Join(err, p.publishFromAnyImage(ctx, o))
+	}
 	if err != nil {
-		return !reaped || errors.Is(err, errNoRunnerImage), err
+		return !reaped, err
 	}
 	if err := p.publishProtection(ctx, o); err != nil {
 		slog.DebugContext(ctx, "host GC: could not publish this entry's protection record (continuing)", "error", err)

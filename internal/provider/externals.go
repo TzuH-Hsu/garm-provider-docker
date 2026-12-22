@@ -14,27 +14,39 @@ import (
 // take minutes on a slow filesystem. On a warm volume the seed is a quick no-op.
 const externalsSeedTimeout = 10 * time.Minute
 
-// planExternals ensures and seeds the externals volume for runnerImage's content ID,
-// and returns its name and labels. It blocks until seeding completes, so the runner
-// never mounts a half-populated tree. runnerImage must be present locally. Every entity
-// scope shares this volume: it carries no repository data, and the read-only mount and
-// provider-only seeding make that safe (ADR-003, Externals).
-func (p *Provider) planExternals(ctx context.Context, runnerImage string) (string, map[string]string, error) {
+// externalsSeedOutputLimit caps what is read back from the seed helper's stdout: one
+// short line carrying the last wipe's ID.
+const externalsSeedOutputLimit = 4 << 10
+
+// externalsPlan is the externals volume an allocation mounts: its resolved name, the
+// labels it was ensured with, and the ID of the last host GC wipe its seed step saw.
+type externalsPlan struct {
+	name   string
+	labels map[string]string
+	wipeID string
+}
+
+// planExternals ensures and seeds the externals volume for runnerImage's content ID.
+// It blocks until seeding completes, so the runner never mounts a half-populated tree.
+// runnerImage must be present locally. Every entity scope shares this volume: it
+// carries no repository data, and the read-only mount and provider-only seeding make
+// that safe (ADR-003, Externals).
+func (p *Provider) planExternals(ctx context.Context, runnerImage string) (externalsPlan, error) {
 	digest, err := p.imageDigestHex(ctx, runnerImage)
 	if err != nil {
-		return "", nil, err
+		return externalsPlan{}, err
 	}
 
 	name := spec.ExternalsVolumeName(digest)
 	if err := spec.ValidateDerivedName("externals cache volume", name); err != nil {
-		return "", nil, err
+		return externalsPlan{}, err
 	}
 
 	id := spec.ExternalsVolumeIdentity{ControllerID: p.controllerID, ImageDigest: digest}
 	wantLabels := id.ExternalsLabels(time.Now())
 	res, err := p.topo.EnsureCacheVolume(ctx, name, wantLabels)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to ensure externals volume %q: %w", name, err)
+		return externalsPlan{}, fmt.Errorf("failed to ensure externals volume %q: %w", name, err)
 	}
 	// The resolved name may be an alternate, when something that is not our cache holds
 	// the preferred one. Seeding the preferred name would pin that volume instead.
@@ -42,19 +54,21 @@ func (p *Provider) planExternals(ctx context.Context, runnerImage string) (strin
 
 	// A nil error proves the atomic marker exists: the script exits 0 only after
 	// writing it.
-	if err := p.seedExternals(ctx, runnerImage, name, wantLabels); err != nil {
-		return "", nil, err
+	wipeID, err := p.seedExternals(ctx, runnerImage, name, wantLabels)
+	if err != nil {
+		return externalsPlan{}, err
 	}
-	return name, wantLabels, nil
+	return externalsPlan{name: name, labels: wantLabels, wipeID: wipeID}, nil
 }
 
-// seedExternals runs the seed container to completion. A run error or a non-zero exit
-// fails the allocation. Each run has a unique name, because the in-volume flock, not
-// the container name, is the seeding mutex.
-func (p *Provider) seedExternals(ctx context.Context, runnerImage, volumeName string, wantLabels map[string]string) error {
+// seedExternals runs the seed container to completion and returns the ID of the last
+// host GC wipe of the volume that the seed printed under its lock, or "". A run error,
+// a non-zero exit or unreadable output fails the allocation. Each run has a unique
+// name, because the in-volume flock, not the container name, is the seeding mutex.
+func (p *Provider) seedExternals(ctx context.Context, runnerImage, volumeName string, wantLabels map[string]string) (string, error) {
 	nonce, err := newCreateNonce()
 	if err != nil {
-		return fmt.Errorf("failed to generate externals seed nonce: %w", err)
+		return "", fmt.Errorf("failed to generate externals seed nonce: %w", err)
 	}
 	cfg, hostCfg := spec.BuildExternalsSeedContainer(spec.ExternalsSeedContainerSpec{
 		Image:      runnerImage,
@@ -65,7 +79,8 @@ func (p *Provider) seedExternals(ctx context.Context, runnerImage, volumeName st
 	// Creating the helper pins the volume. If it was removed since the ensure, the
 	// daemon has recreated it empty and unlabelled, so check before copying into it. A
 	// volume that fails the check is left in place, and GARM's retry routes around it
-	// (ADR-003).
+	// (ADR-003). A host GC wipe of the volume that is still running blocks the seed
+	// too (ADR-007).
 	afterCreate := func(vctx context.Context) error {
 		v, err := p.cli.VolumeInspect(vctx, volumeName)
 		if err != nil {
@@ -76,17 +91,28 @@ func (p *Provider) seedExternals(ctx context.Context, runnerImage, volumeName st
 				"resource", "cache-volume", "volume", volumeName, "error", verr)
 			return fmt.Errorf("externals seed target %q is not our seeded cache (a manual-purge/create race auto-created it): %w", volumeName, verr)
 		}
+		return p.checkSeedTombstone(vctx, volumeName)
+	}
+
+	// The seed prints the last wipe's ID; it is read before the helper is removed.
+	var out string
+	afterWait := func(wctx context.Context, id string) error {
+		s, rerr := p.readHelperStdout(wctx, id, externalsSeedOutputLimit)
+		if rerr != nil {
+			return fmt.Errorf("could not read the externals seed's output: %w", rerr)
+		}
+		out = s
 		return nil
 	}
 
-	code, err := p.runHelperContainer(ctx, cfg, hostCfg, "garm-seed-"+nonce, externalsSeedTimeout, afterCreate)
+	code, err := p.runHelperContainerThen(ctx, cfg, hostCfg, "garm-seed-"+nonce, externalsSeedTimeout, afterCreate, afterWait)
 	if err != nil {
-		return fmt.Errorf("externals seed for %q failed: %w", volumeName, err)
+		return "", fmt.Errorf("externals seed for %q failed: %w", volumeName, err)
 	}
 	if code != 0 {
-		return fmt.Errorf("externals seed for %q exited with code %d", volumeName, code)
+		return "", fmt.Errorf("externals seed for %q exited with code %d", volumeName, code)
 	}
-	return nil
+	return spec.ParseSeedWipeID(out), nil
 }
 
 // imageDigestHex returns imageRef's image ID without its "sha256:" prefix. Unlike a

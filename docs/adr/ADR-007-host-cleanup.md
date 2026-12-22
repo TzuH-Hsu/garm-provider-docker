@@ -312,11 +312,22 @@ edit under the same path replaces the record instead of leaving a stale one.
 - **Contents:** `generation`, `pnpm_major`, `allow_unpinned_runner_image`, `allow_unpinned_dind_image`, and for the
   top-level and every flavor's runner image and for `dind_image`: the configured reference, the image's content
   ID and, for runner images, its OS key.
-- **Inspect results.** A configured image that is not present locally (NotFound) contributes nothing: no job can
-  use it before it is pulled, and the create that pulls it publishes it. Any other inspect error marks the record
-  **incomplete**.
+- **Inspect results.** A configured image that is not present locally (NotFound) contributes no content ID: no job
+  can use it before it is pulled, and the create that pulls it publishes the record again. A runner image that is
+  not present keeps the OS key that the entry's previous record has for the same lineage and reference, unless
+  `allow_unpinned_runner_image` is set, since a tag may come back as an image of another OS. Any other inspect error
+  marks the record **incomplete**.
+- **Unknown OS.** A runner image that is not present and has no such key, for example after an image upgrade and
+  before its first pull, has an unknown OS: the record has no OS key for it, and its next job may mount the caches of
+  any OS release. The record therefore protects every toolcache volume of its generation and every pnpm volume of its
+  pnpm major. Records of v0.2.15 to v0.2.17 read the same way. The cost is that a single configured image that is
+  never pulled, for example a top-level `runner_image` whose pools use only flavors, holds back the old-OS toolcache
+  and pnpm volumes of that generation and major on the whole host. Pulling it once ends this, or removing it from the
+  config; each round logs such an entry's config key and images. Generation and pnpm major bumps, externals volumes
+  and images are still reclaimed.
 - **Storage.** A never-started container `garm-gcprot-<16 hex of sha256(controller ID, config key)>-<window>`,
-  labelled with the record (`role=gc-protect`, no `instance-name`), created from the current runner image. Any
+  labelled with the record (`role=gc-protect`, no `instance-name`), created from the current runner image or, when
+  that is not present, from the first flavor image or the DinD image that is, since pools may select only flavors. Any
   provider process of that entry, on either call, publishes when the newest record is older than the 5 minute
   interval: it creates the new window's record (409 means a peer did) and then removes older ones of the same key
   by ID.
@@ -330,9 +341,17 @@ edit under the same path replaces the record instead of leaving a stale one.
   pin the image it was created from for ever.
 - **Merging.** The union of all live records is the protection set. The union is safe only when every live
   record is fresh and complete, and every active controller has at least one record. Otherwise the round is
-  log-only for volumes and says why (`protection=stale`, `incomplete` or `unpublished`). A removed provider entry
+  log-only for volumes and says why (`protection=stale`, `incomplete` or `unpublished`; when records are both
+  stale and incomplete it says `incomplete`, since image removal accepts a stale record but never an unknown
+  identity). A removed provider entry
   therefore blocks volume wipes for up to 24 hours, and a controller on a provider version without records
   blocks them until it is upgraded or inactive.
+- **What a merge cannot see.** The check is per controller, so an entry that publishes nothing is invisible while a
+  sibling entry of the same controller publishes. That is an entry with `mode = "off"`, one on a version without
+  records, and one with none of its configured images present, 24 hours after its last record. Its caches then count
+  as superseded unless another entry selects the same identities, and a wipe costs its next job a cold cache; a
+  create that races the wipe is still safe if its version checks tombstones. The first two are the operator's to
+  avoid ([`config-reference.md`](../config-reference.md), Requirements of `act`).
 
 ### Records: retirement times and image history
 
@@ -385,10 +404,14 @@ A volume is wiped only when all of these hold, in this order:
    `controller-id` belongs to no active controller are logged with an operator command and never wiped.
 2. **Superseded for every live entry.** A toolcache volume is protected when its generation and OS key are both in
    the protection set, a pnpm volume when its major and OS key are, an externals volume when its image content ID
-   is. Superseded means not protected, under a safe merge.
+   is. A record with a runner image of unknown OS (above) counts as having every OS key for its own generation and
+   pnpm major. Superseded means not protected, under a safe merge.
 3. **Past the grace.** The latest event for the volume is `volume-superseded`, at least `volume_grace_minutes`
    (default 30, minimum `inflightCreateGrace` + 5 minutes, see below) ago. A volume that becomes protected again
-   gets a `volume-protected` event, and its grace starts again if it is superseded later.
+   gets a `volume-protected` event, and its grace starts again if it is superseded later. Only a round writes that
+   event: a volume that was protected and superseded again while no round ran (`mode = "off"`) keeps its first
+   event, and may be eligible at once. The same holds while rounds ran but `protection` was not `ok`, since such a
+   round decides no volume.
 4. **Claimed by a tombstone.** The round creates a never-started container
    `garm-reclaim-<16 hex of sha256(volume name)>` with `managed=true`, `role=reclaim-tombstone`, its
    `controller-id`, the volume's name and `CreatedAt`, and no `instance-name`. A 409 means another wipe holds it.
@@ -505,7 +528,9 @@ An image is removed only when all of these hold:
    An image without such evidence is of **unknown origin** and is never removed, whatever repository it comes
    from: an untagged, digest-pulled image of other software (for example a `docker` image pulled by digest)
    looks the same as an old runner image from the outside, and the repository name proves nothing about who
-   pulled it. Any image with a `RepoTags` entry is never removed either.
+   pulled it. An image with a tag is never removed either. A name with a digest and no tag is a digest
+   reference, in `RepoTags` as well as in `RepoDigests`: the containerd image store lists a digest-only pull in
+   both. Every other name counts as a tag, including one that cannot be parsed, so in doubt the image stays.
 3. **Retired, with a grace.** Recorded images: the lineage (the config key and the config field it came from:
    `runner_image`, `flavor:<name>` or `dind_image`) has a later `image-current` or `lineage-removed` record, at
    least `image_grace_hours` (default 24) ago. A removed flavor retires its lineage that way. A rollback that makes
@@ -518,7 +543,47 @@ An image is removed only when all of these hold:
 5. **Not protected.** No live protection record of any controller lists its content ID.
 6. **Unused, by the daemon's own check.** The removal is `ImageRemove(<digest reference>, force=false,
    prune-children=true)`, once per digest reference. A container in any state (a stamp, a record container, an
-   exited runner awaiting teardown) makes the daemon refuse it (fact 3), and a later round tries again.
+   exited runner awaiting teardown), or one that only mounts the image (`--mount type=image`), makes the daemon
+   refuse the last reference (fact 3), and a later round tries again.
+
+**A tag must survive the removal call too.** On the containerd image store, `ImageRemove("repo@sha256:D")` also
+removes every tag of `repo` that names the same image, and then the image. No option of the call changes that
+(`noprune` makes no difference). Two measures keep a tag that an operator adds while a round runs:
+
+- The image is inspected right before each call. One that gained a tag is left alone, and one that cannot be
+  inspected is not removed. An inspect names every digest reference on both stores; an image list on the
+  containerd store names only one repository in `RepoDigests`.
+- The call names the reference as `repo:garm-host-gc@sha256:D`, with a tag that nothing creates. The graph-driver
+  store ignores the tag and removes only the digest reference. The containerd store removes the digest reference
+  only while `repo` has no other tag on the image, and otherwise answers 404 and removes nothing. So a tag that
+  lands between the inspect and the call survives as well.
+
+This was measured on Engine 28.5.2, 29.0.0, 29.8.0 and 29.10.2 with the containerd store and on 29.10.2 with
+`overlay2`. It is the daemon's behaviour, not a documented promise. If a later Engine ignored the tag, the time
+between the inspect and the call would be the window in which a new tag in the same repository could be lost.
+
+**While any container mounts an image, the call is the plain `repo@sha256:D`.** With the added tag, the containerd
+store does not check image mounts and deletes a mounted image; with the plain reference it refuses. The round
+cannot check this itself: the API shows only the name a mount was made with, and a tag may have moved to another
+image or be gone since. So the steps before each call are:
+
+1. Inspect the image. With a tag, it stays.
+2. List all containers, in any state. When the list fails, the image stays.
+3. When none has a mount of type `image`, call with the added tag.
+4. When one has, whichever image it mounts, inspect again and call with the plain reference, so that the daemon's
+   own check decides.
+
+The `overlay2` store checks image mounts for both forms. On the containerd store two windows of a few milliseconds
+remain, and no API call closes the first. Each needs somebody to start using a retired image at that moment:
+
+- *Added tag:* a container that mounts the image, created between the list and the call, is not seen, and the image
+  is deleted. On Engine 29.10.2 that container still starts and reads its mount, also after a restart, but the next
+  one needs a pull. A container created *from* the image still makes the daemon refuse.
+- *Plain reference, so only while some container mounts an image:* a tag of the same repository added between the
+  second inspect and the call is deleted with the image, unless a container uses the image.
+
+An image counts as removed only when the daemon reports it as deleted. When another reference keeps it, for
+example a pull of the same digest from another repository, only the provider's reference goes.
 
 ### Burst guard, time budget and serialisation with ADR-006
 
@@ -693,8 +758,8 @@ result container, which is why phase 1 sets a log file on every test host.
   socket. Forging them can only shorten a grace or claim an origin; every deletion still requires the live checks
   (ownership, supersession against fresh protection, no references, non-force). Whoever holds the socket can
   delete anything anyway.
-- `hard_pressure_action = "refuse"` makes free space an input to admission. It fails open on unknown readings,
-  so a broken probe cannot stop CI.
+- `hard_pressure_action = "refuse"` makes free space an input to admission. It fails open on unknown readings
+  and on readings that no round has renewed (Q3), so neither a broken probe nor rounds that stopped can stop CI.
 
 ## Consequences
 
@@ -812,7 +877,15 @@ that is cheap to keep when there is room.
 - `log`: an ERROR line each round; creates continue. Running jobs may fail when the disk fills.
 - `refuse`: `CreateInstance` fails with a clear error while the last probe says `hard` with a known reading, after
   a round has tried to reclaim. The error names the build cache when it is a large part of the cause. GARM
-  retries, and jobs wait in the queue until space returns. Fails open on unknown readings.
+  retries, and jobs wait in the queue until space returns. Fails open on unknown readings, and a reading or a
+  round result more than 34 minutes old counts as unknown.
+
+The 34 minutes are two rounds' intervals plus two round deadlines. While rounds run, a hard reading is renewed by
+every round, whatever `probe_interval_minutes` says, and the next reading is at most that far away: a call may come
+only at the end of the next window, and a peer's round may hold the guard for its full deadline before the own
+round runs. An older reading means that rounds have stopped, for example because `runner_image` now names an image
+that only a create would pull, or because they die before they finish. Without the limit such a host would refuse
+every create for ever.
 
 The default stays `log` until the probe (filesystem choice, the `/` reading under a quota, the reserve) and the build-cache
 reporting are implemented and have shown, in the log-only phase, that their readings are right. After that, the

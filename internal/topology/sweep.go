@@ -70,6 +70,7 @@ func (m *Manager) sweepInstance(ctx context.Context, instanceName string) (bool,
 	var (
 		hasResource      bool
 		hasActiveRunner  bool
+		neverStarted     bool
 		hasExitedRunner  bool
 		exitedFinishedAt time.Time
 		latestExited     exitedRunner
@@ -94,6 +95,9 @@ func (m *Manager) sweepInstance(ctx context.Context, instanceName string) (bool,
 		if isActiveRunnerState(c.State) {
 			hasActiveRunner = true
 			continue
+		}
+		if c.State == container.StateCreated {
+			neverStarted = true
 		}
 		// The list summary has no FinishedAt. Track the latest across any runners.
 		info, fa, ok, err := m.runnerFinishedAt(ctx, c.ID)
@@ -140,6 +144,12 @@ func (m *Manager) sweepInstance(ctx context.Context, instanceName string) (bool,
 	}
 	if m.now().Sub(youngest) < m.inflightGrace {
 		return false, nil // too recent: a peer's still-in-progress create
+	}
+	if neverStarted {
+		// A runner that was created but never started past the in-flight deadline: the
+		// create outlived the window that ADR-007's wipe holds assume.
+		slog.WarnContext(ctx, "sweep: tearing down an allocation whose runner was created but never started within the in-flight create deadline; check that the pool's runner_bootstrap_timeout is at most this deadline",
+			"instance", instanceName, "deadline", m.inflightGrace)
 	}
 
 	return m.TeardownAllocation(ctx, instanceName)

@@ -10,6 +10,48 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Added
+
+- Host space management, second phase: `[host_gc] mode = "act"` (opt-in; the
+  default stays `log`). An act round empties eligible superseded cache volumes
+  with a short no-network wipe helper, claimed first by a `garm-reclaim-*`
+  tombstone that creates of that volume check after pinning it (a hit fails the
+  create closed and GARM retries), and removes eligible retired provider images
+  by digest reference, never forced and never one with a tag. Rounds cap their
+  work (4 wipes, 8 under hard pressure, and 2 image removals) and keep it within
+  their 12 minute deadline. A tombstone no round released stops blocking creates
+  after its 30.5 minute hold. A runner create whose post-pin check runs more than
+  20 minutes after its claim network now fails closed, so keep each pool's
+  `runner_bootstrap_timeout` at most 20 minutes; the orphan sweep's warning names
+  it when it tears down a runner that never started.
+  `hard_pressure_action = "refuse"` (needs `act` and the probe) fails creates
+  while the disk stays under hard pressure after a round tried to reclaim; a
+  reading that no round has renewed for 34 minutes no longer refuses. New
+  summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
+  `tombstones_released`.
+- **Before any provider entry uses `act`:** upgrade every entry of that
+  controller on the Docker host to this release and set each to `log` or `act`.
+  Providers up to v0.2.17 do not check for a wipe in progress, and an entry with
+  `mode = "off"` does not tell the others which caches it uses.
+
+### Fixed
+
+- Host GC rounds decide about images again on hosts that use Docker's containerd
+  image store, the default of a fresh Engine 29 install. That store lists an
+  image pulled by digest under `RepoTags` too, so v0.2.15 to v0.2.17 took every
+  runner and DinD image for one an operator had tagged: `mode = "log"` always
+  reported `images_recorded=0`, `images_retired=0`, `images_eligible=0` and
+  `images_untouched=0` there. Nothing was removed that should have stayed.
+- A provider entry whose top-level `runner_image` is not present on the host, for
+  example because its pools use only flavors, now publishes its host GC
+  protection record from another of its images that is. Before, the rounds of
+  another entry of the same controller counted its current caches as superseded.
+  The create that pulls an image publishes the record again.
+- Host GC rounds no longer count a cache volume as superseded that a runner image
+  not pulled yet may use. The OS release of such an image is unknown, so the
+  toolcache and pnpm volumes of every OS release in its entry's `generation` and
+  `pnpm_major` stay until the image is pulled once or leaves the config.
+
 ### Security
 
 - **Breaking for some configs:** `[dind_cache].trusted_events` now accepts only
