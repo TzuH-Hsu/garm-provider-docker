@@ -10,6 +10,12 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-24
+
+Before you upgrade, check two things: `[dind_cache].trusted_events` accepts fewer
+events (see Security), and the runner images of earlier releases carry a runner
+version that GitHub retires by 2027-01-04 (see Changed).
+
 ### Added
 
 - Host space management, second phase: `[host_gc] mode = "act"` (opt-in; the
@@ -417,7 +423,8 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...HEAD
+[0.2.18]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...v0.2.15

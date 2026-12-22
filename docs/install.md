@@ -227,7 +227,8 @@ you change its own `config.toml`.
    logs, named `garm-cache-*`), a few never-started stamp containers
    (`garm-diagprune-stamp-*`, `garm-sweep-stamp-*`, `garm-cachegc-stamp-*`)
    and the bookkeeping of host GC rounds: containers named `garm-hostgc-*`,
-   `garm-gcresult-*`, `garm-gcprobe-*` and `garm-gcprot-*`, and volumes named
+   `garm-gcresult-*`, `garm-gcprobe-*`, `garm-gcprot-*` and, with
+   `mode = "act"`, `garm-reclaim-*`, and volumes named
    `garm-gcrecord-*` and `garm-gc-probe-*` (see
    [How it works](how-it-works.md#host-gc-rounds)). If you enabled the DinD
    image cache, also the slot volumes (`garm-dind-slot-*`) and the trust
