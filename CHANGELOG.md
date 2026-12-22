@@ -51,6 +51,16 @@ Earlier versions are described on the
   not pulled yet may use. The OS release of such an image is unknown, so the
   toolcache and pnpm volumes of every OS release in its entry's `generation` and
   `pnpm_major` stay until the image is pulled once or leaves the config.
+- The command that a host GC round logs to drop its records, and the one in the
+  docs, now name the controller. Before, they dropped the records of every
+  controller on the host, which restarted the graces of the others too.
+- When the disk is so full that Docker cannot create the container that claims a
+  host GC round, the provider now warns that host GC cannot run and frees
+  nothing until some space is freed by hand. Before, no round ran and only a
+  `debug` line said so, while the docs promised a report of hard pressure.
+  `host-gc run` names the cause and what to do, and
+  [troubleshooting](docs/troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run)
+  has the steps.
 
 ### Security
 

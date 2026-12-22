@@ -127,6 +127,73 @@ func TestRefuseFailsOpenOnAReadingFromTheFuture(t *testing.T) {
 	}
 }
 
+// renewOwned replaces this controller's only container of role with one created now.
+func renewOwned(t *testing.T, p *Provider, fake *docker.FakeClient, role, name string) {
+	t.Helper()
+	ctx := context.Background()
+	list := ownedContainers(t, fake, role)
+	if len(list) != 1 {
+		t.Fatalf("%d containers of %s, want 1", len(list), role)
+	}
+	if n, err := p.removeByID(ctx, list); err != nil || n != 1 {
+		t.Fatalf("remove the %s: %d, %v", role, n, err)
+	}
+	if won, err := p.createOwned(ctx, name, p.cfg.RunnerImage, list[0].Labels); err != nil || !won {
+		t.Fatalf("create the %s: %v, %v", role, won, err)
+	}
+}
+
+// The reading and the round result each count for 34 minutes (docs/config-reference.md)
+// on both sides of the daemon's clock, however recent the other one is.
+func TestRefuseChecksTheAgeOfTheReadingAndOfTheResult(t *testing.T) {
+	const bound = 34 * time.Minute
+	for name, tt := range map[string]struct {
+		since  time.Duration // from the aged container's creation to now
+		refuse bool
+	}{
+		"at the bound":                {bound, true},
+		"past the bound":              {bound + time.Second, false},
+		"from the future, at bound":   {-bound, true},
+		"from the future, past bound": {-bound - time.Second, false},
+	} {
+		for _, aged := range []string{"reading", "result"} {
+			t.Run(aged+" "+name, func(t *testing.T) {
+				p, fake, clk, _ := refuseProviderAt(t)
+				clk.advance(tt.since)
+				w := hostgc.Window(clk.now())
+				if aged == "reading" {
+					renewOwned(t, p, fake, hostgc.RoleResult, hostgc.ResultName(p.controllerID, w))
+				} else {
+					renewOwned(t, p, fake, hostgc.RoleProbeResult, hostgc.ProbeResultName(p.controllerID, w))
+				}
+				if err := p.refuseUnderHardPressure(context.Background(), "job-1"); (err != nil) != tt.refuse {
+					t.Fatalf("err = %v, want refused: %t", err, tt.refuse)
+				}
+			})
+		}
+	}
+}
+
+// The last whole round tried under soft pressure; the next one read hard and died
+// before its result. No round has tried to help against hard pressure yet.
+func TestRefuseNeedsARoundThatTriedUnderHardPressure(t *testing.T) {
+	p, fake, clk, w := newActProvider(t)
+	p.cfg.HostGC.HardPressureAction = config.HardPressureActionRefuse
+	w.avail = availSoft
+	s := runRound(t, p, fake, clk)
+	wantSummary(t, s, map[string]string{"pressure": "soft", "reclaim": reclaimTried})
+	clk.advance(hostgc.Interval)
+	labels := hostgc.OwnedLabels(p.controllerID, hostgc.RoleProbeResult)
+	labels[probeLabelLevel] = string(hostgc.LevelHard)
+	name := hostgc.ProbeResultName(p.controllerID, hostgc.Window(clk.now()))
+	if won, err := p.createOwned(context.Background(), name, p.cfg.RunnerImage, labels); err != nil || !won {
+		t.Fatalf("store the probe: %v, %v", won, err)
+	}
+	if err := p.refuseUnderHardPressure(context.Background(), "job-1"); err != nil {
+		t.Fatalf("a round that tried under soft pressure must not refuse: %v", err)
+	}
+}
+
 func TestRefuseFailsCreateUnderHardPressureAfterARoundTried(t *testing.T) {
 	p, _, s := refuseProvider(t)
 	wantSummary(t, s, map[string]string{"pressure": "hard", "reclaim": reclaimTried})

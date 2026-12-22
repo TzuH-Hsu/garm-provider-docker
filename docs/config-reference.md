@@ -733,7 +733,10 @@ reads `stat -f` for `/` and for that volume, and stores the reading on a
 job reserve; a level ends only when free space is 5% of the filesystem above its
 threshold, so it does not flap. A helper that cannot be created because the
 daemon reports no space left is hard pressure; any other failure keeps the
-previous level for one more interval and then reports `unknown`. Each probe also
+previous level for one more interval and then reports `unknown`. On a disk so
+full that Docker cannot even create the container that claims a round, no round
+runs and there is no reading: see "Where to read it" below.
+Each probe also
 reports the size of the daemon's build cache; under pressure, the round names
 the build cache when it holds more than a quarter of the used space (see
 [Disk space and the build cache](hosts.md#disk-space-and-the-build-cache)). The
@@ -811,12 +814,19 @@ current caches count as superseded and are wiped after the grace. A round
 detects neither: `protection` is `ok` once each controller has one record.
 
 If `generation`, `pnpm_major` or a runner image changed while `mode` was `off`,
-drop the old records before you leave `off`, or a volume that was superseded
-before and is again now may be wiped without a new grace:
-`docker volume prune -a --filter label=garm.docker/resource=gc-record`. Every
-grace then starts again, and a retired image that only a record proved stays
-until you remove it. The same applies to a change made while rounds reported a
-`protection` other than `ok`.
+drop the controller's old records before you leave `off`, or a volume that was
+superseded before and is again now may be wiped without a new grace:
+
+```sh
+docker volume prune -a \
+  --filter label=garm.docker/resource=gc-record \
+  --filter label=garm.docker/controller-id=<id>
+```
+
+Every grace of this controller then starts again, and a retired image that only
+a record proved stays until you remove it. Without the second filter the command
+drops the records of every controller on the host. Do the same after a change
+made while rounds reported a `protection` other than `ok`.
 
 A single configured image that is never pulled on the host, for example a
 top-level `runner_image` whose pools use only flavors, holds back the toolcache
@@ -858,6 +868,15 @@ filling a full disk; it does not stop the jobs already running.
   `inactive_controller`, `no_log_file`) with their first and last times.
 - `garm-provider-docker host-gc status --config <file> [--controller <id>]`
   prints it. It only reads.
+- On a disk with no space left, not even for the container that claims a round,
+  there is neither: no round runs, nothing is reclaimed, and `host-gc status`
+  keeps showing the last result from before, so check its `created` time. The
+  calls log `host GC cannot run: Docker has no space left ...` at `warn`
+  instead: every `CreateInstance`, which fails on that disk itself, so the line
+  is in GARM's log; and `ListInstances` only in the first 5 minutes of each
+  hour, to the `[logging]` file. `host-gc run` prints the same and exits 3. Free
+  some space [by hand](troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run);
+  rounds then start again.
 
 The summary fields: `mode`, `window`, `duration_ms`, `delete_ms`,
 `deadline_hit`, `guard` (`held`, `busy`, `not_needed`, `recovered`),
@@ -894,9 +913,10 @@ a cron line, and says where to find the controller ID.
 **What it leaves.** Per controller, one round stamp, one result container, one
 probe result container and one probe volume; per provider entry, one
 protection container; and record volumes, which grow with config changes and
-image upgrades. The round never removes a record volume. To drop them all
-(graces then restart from the next round):
-`docker volume prune -a --filter label=garm.docker/resource=gc-record`.
+image upgrades. The round never removes a record volume. To drop those of one
+controller (its graces then restart from the next round), run the command under
+"Requirements of `act`" above; each round logs it with the controller ID filled
+in.
 
 **Rollback.** From `act`, set `mode = "log"`: rounds keep releasing tombstones
 and delete nothing else. Nothing `act` did needs undoing: emptied volumes refill

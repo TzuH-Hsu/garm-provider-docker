@@ -122,8 +122,10 @@ func ThrottleStampName(controllerID string, pass ThrottleStamp) string {
 }
 
 // BuildStampContainer returns the config of a stamp: a container created and never
-// started, whose labels alone matter. It mounts nothing, so it never pins a volume
-// against `docker volume prune`, and its `true` entrypoint makes a manual start harmless.
+// started, whose labels alone matter. The config names no mount, so a stamp never pins a
+// cache volume against `docker volume prune`. An image that declares a volume, as the
+// DinD image does, still gives each stamp an anonymous one, so remove a stamp with
+// RemoveVolumes. The `true` entrypoint makes a manual start harmless.
 func BuildStampContainer(image string, labels map[string]string) (*container.Config, *container.HostConfig) {
 	cfg := &container.Config{
 		Image:      image,

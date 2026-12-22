@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -548,4 +549,61 @@ func TestHostGCRoundRequestCarriesTheEffectiveLogLevel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// noSpaceErrors are what a daemon with a full data root answers to a container create,
+// by image store (Engine 29.10.2).
+var noSpaceErrors = map[string]string{
+	"containerd": "Error response from daemon: failed to create prepare snapshot dir: failed to create temp dir: mkdir /var/lib/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/new-3400987369: no space left on device",
+	"overlay2":   "Error response from daemon: mkdir /var/lib/docker/overlay2/5cc386cbd077bae6456fa123b0df04e822c6369ca48ac3bc271b011c7c6cc269-init: no space left on device",
+}
+
+// On a full disk no round can be claimed and nothing can be stored to say so, so the
+// call itself must: every create, but a list in one window of each hour only.
+func TestHostGCWarnsWhenAFullDiskStopsTheClaim(t *testing.T) {
+	const warning = "WARN CreateInstance: host GC cannot run"
+	for store, noSpace := range noSpaceErrors {
+		t.Run(store, func(t *testing.T) {
+			p, fake, clk, starts := newHostGCProvider(t)
+			clk.advance(hostgc.Interval) // out of the hour's first window, in which lists warn too
+			// Only the claim fails, so housekeeping that moved inline would leave its stamp.
+			fake.CreateErr = errors.New(noSpace)
+			fake.CreateErrContainerName = hostgc.RoundStampName(p.controllerID, hostgc.Window(clk.now()))
+			log := captureLog(t)
+			for range 2 {
+				p.housekeep(context.Background(), "CreateInstance")
+			}
+			if starts.count() != 0 || inlineHousekeepingRan(t, fake, p) {
+				t.Fatal("without a claim no round starts, and the housekeeping does not move inline")
+			}
+			if got := log.String(); strings.Count(got, warning) != 2 || !strings.Contains(got, noSpace) || !strings.Contains(got, "by hand") {
+				t.Fatalf("two creates must warn twice, with the cause and what to do: %s", got)
+			}
+			fake.CreateErrContainerName = ""
+			log.Reset()
+			for range 24 { // two hours of windows
+				p.housekeep(context.Background(), "ListInstances")
+				clk.advance(hostgc.Interval)
+			}
+			if n := strings.Count(log.String(), "WARN ListInstances: host GC cannot run"); n != 2 {
+				t.Fatalf("a list in each window of two hours warned %d times, want 2: %s", n, log.String())
+			}
+
+			fake.CreateErr = nil
+			log.Reset()
+			p.housekeep(context.Background(), "CreateInstance")
+			if starts.count() != 1 || strings.Contains(log.String(), "cannot run") {
+				t.Fatalf("%d rounds once there is space, want 1: %s", starts.count(), log.String())
+			}
+		})
+	}
+	t.Run("another error", func(t *testing.T) {
+		p, fake, _, _ := newHostGCProvider(t)
+		fake.CreateErr = errors.New("daemon busy")
+		log := captureLog(t)
+		p.housekeep(context.Background(), "CreateInstance")
+		if strings.Contains(log.String(), "cannot run") {
+			t.Fatalf("only a full disk needs the operator: %s", log.String())
+		}
+	})
 }
