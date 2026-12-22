@@ -43,6 +43,8 @@ type hostGCRound struct {
 	housekeeping []string
 	logArgs      []any
 	pressure     hostgc.Level
+	// plan is what an act round may delete, and what it did.
+	plan *reclaimPlan
 }
 
 // hostGCWipeReserve is how long before the deadline D the last slot wipe may start:
@@ -79,7 +81,7 @@ func (p *Provider) runHostGCRound(ctx context.Context, req hostGCRoundRequest) e
 		return err
 	}
 	o.window = req.Window
-	r := &hostGCRound{p: p, req: req, o: o, start: start, pressure: hostgc.LevelNone}
+	r := &hostGCRound{p: p, req: req, o: o, start: start, pressure: hostgc.LevelNone, plan: newReclaimPlan()}
 	r.sum.Set("mode", p.cfg.HostGC.EffectiveMode())
 	r.sum.Set("window", o.window)
 	prev, err := p.latestResultLabels(ctx)
@@ -100,17 +102,23 @@ func (p *Provider) runHostGCRound(ctx context.Context, req hostGCRoundRequest) e
 	return r.finish(ctx, prev)
 }
 
-// guarded runs the steps that need the burst guard: the disk probe when due, and
+// guarded runs the steps that need the burst guard: the disk probe when due, the
+// release of tombstones that protect nothing any more, an act round's deletes, and
 // ADR-006's slot GC when its stamp is due. A round that does not get the guard reports
-// the newest stored probe instead (ADR-007, Overlapping rounds).
+// the newest stored probe instead and deletes nothing (ADR-007, Overlapping rounds).
 func (r *hostGCRound) guarded(ctx context.Context) {
 	last, err := r.readLastProbe(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "host GC round: could not read the last probe (continuing)", "error", err)
 	}
+	tombs, err := r.listTombstones(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "host GC round: could not list reclaim tombstones; none is released this round", "error", err)
+	}
 	needProbe := r.probeDue(last)
 	needSlot := r.p.dindSlotGCDue(ctx)
-	if !needProbe && !needSlot {
+	needAct := r.plan.pending() || len(tombs) > 0
+	if !needProbe && !needSlot && !needAct {
 		r.sum.Set("guard", guardNotNeeded)
 		r.reportCachedProbe(last)
 		return
@@ -124,6 +132,10 @@ func (r *hostGCRound) guarded(ctx context.Context) {
 	}
 	if !g.held() {
 		r.sum.Set("guard", guardBusy)
+		if r.plan.pending() {
+			r.plan.noteSkipped(reclaimGuardBusy)
+		}
+		r.plan.tombstonesHeld += len(tombs)
 		r.reportCachedProbe(last)
 		return
 	}
@@ -143,6 +155,10 @@ func (r *hostGCRound) guarded(ctx context.Context) {
 		r.probe(ctx, last)
 	} else {
 		r.reportCachedProbe(last)
+	}
+	r.releaseOldTombstones(ctx, tombs)
+	if r.plan.pending() {
+		r.reclaim(ctx)
 	}
 	if needSlot {
 		if res := r.p.runDindSlotGCHeld(ctx, r.before(r.p.hostGCWipeReserve())); res.ran {
@@ -170,6 +186,7 @@ func (r *hostGCRound) finish(ctx context.Context, prev map[string]string) error 
 	for _, n := range r.seen {
 		notices = notices.Seen(n, r.o.now)
 	}
+	r.reportReclaim()
 	r.sum.Set("housekeeping", strings.Join(append([]string{"reaper"}, r.housekeeping...), ","))
 	r.sum.Set("duration_ms", time.Since(r.start).Milliseconds())
 

@@ -10,6 +10,75 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Added
+
+- Host space management, second phase: `[host_gc] mode = "act"` (opt-in; the
+  default stays `log`). An act round empties eligible superseded cache volumes
+  with a short no-network wipe helper, claimed first by a `garm-reclaim-*`
+  tombstone that creates of that volume check after pinning it (a hit fails the
+  create closed and GARM retries), and removes eligible retired provider images
+  by digest reference, never forced and never one with a tag. Rounds cap their
+  work (4 wipes, 8 under hard pressure, and 2 image removals) and keep it within
+  their 12 minute deadline. A tombstone no round released stops blocking creates
+  after its 30.5 minute hold. A runner create whose post-pin check runs more than
+  20 minutes after its claim network now fails closed, so keep each pool's
+  `runner_bootstrap_timeout` at most 20 minutes; the orphan sweep's warning names
+  it when it tears down a runner that never started.
+  `hard_pressure_action = "refuse"` (needs `act` and the probe) fails creates
+  while the disk stays under hard pressure after a round tried to reclaim; a
+  reading that no round has renewed for 34 minutes no longer refuses. New
+  summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
+  `tombstones_released`.
+- **Before any provider entry uses `act`:** upgrade every entry of that
+  controller on the Docker host to this release and set each to `log` or `act`.
+  Providers up to v0.2.17 do not check for a wipe in progress, and an entry with
+  `mode = "off"` does not tell the others which caches it uses.
+
+### Changed
+
+- The runner images carry GitHub Actions runner 2.339.1 (before: 2.336.0 in the
+  Noble image, 2.338.0 in the Resolute image). GitHub retires old runner
+  versions and may stop sending them jobs. Its API gives 2026-11-05 as the end
+  date of 2.336.0 and 2027-01-04 as that of 2.338.0, so move `runner_image` and
+  every flavor to the images of this release before then.
+
+### Fixed
+
+- Host GC rounds decide about images again on hosts that use Docker's containerd
+  image store, the default of a fresh Engine 29 install. That store lists an
+  image pulled by digest under `RepoTags` too, so v0.2.15 to v0.2.17 took every
+  runner and DinD image for one an operator had tagged: `mode = "log"` always
+  reported `images_recorded=0`, `images_retired=0`, `images_eligible=0` and
+  `images_untouched=0` there. Nothing was removed that should have stayed.
+- A provider entry whose top-level `runner_image` is not present on the host, for
+  example because its pools use only flavors, now publishes its host GC
+  protection record from another of its images that is. Before, the rounds of
+  another entry of the same controller counted its current caches as superseded.
+  The create that pulls an image publishes the record again.
+- Host GC rounds no longer count a cache volume as superseded that a runner image
+  not pulled yet may use. The OS release of such an image is unknown, so the
+  toolcache and pnpm volumes of every OS release in its entry's `generation` and
+  `pnpm_major` stay until the image is pulled once or leaves the config.
+- The command that a host GC round logs to drop its records, and the one in the
+  docs, now name the controller. Before, they dropped the records of every
+  controller on the host, which restarted the graces of the others too.
+- When the disk is so full that Docker cannot create the container that claims a
+  host GC round, the provider now warns that host GC cannot run and frees
+  nothing until some space is freed by hand. Before, no round ran and only a
+  `debug` line said so, while the docs promised a report of hard pressure.
+  `host-gc run` names the cause and what to do, and
+  [troubleshooting](docs/troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run)
+  has the steps.
+- The host GC disk probe now reports one filesystem, `both`, when image layers
+  and volumes share one. Overlay gives each mount a filesystem ID of its own on
+  current kernels, so the probe listed such a disk twice, as `volumes` and
+  `layers`, and called the second reading advisory. The probe helper now also
+  makes a few empty directories in its own writable layer and checks that both
+  readings change together. When that is not shown (on btrfs, on a full disk, or
+  under very busy writers), the disk is still listed twice, as before. The
+  pressure level does not change
+  ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)).
+
 ### Security
 
 - **Breaking for some configs:** `[dind_cache].trusted_events` now accepts only
@@ -29,18 +98,37 @@ Earlier versions are described on the
   what such a job left: once the jobs started under the old config have ended,
   remove the never-started `garm-dind-trusted-*` containers with `docker rm`,
   and each slot is wiped before its next job.
-
-### Fixed
-
-- The host GC disk probe now reports one filesystem, `both`, when image layers
-  and volumes share one. Overlay gives each mount a filesystem ID of its own on
-  current kernels, so the probe listed such a disk twice, as `volumes` and
-  `layers`, and called the second reading advisory. The probe helper now also
-  makes a few empty directories in its own writable layer and checks that both
-  readings change together. When that is not shown (on btrfs, on a full disk, or
-  under very busy writers), the disk is still listed twice, as before. The
-  pressure level does not change
-  ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)).
+- **`[network].internal = true` does not keep jobs away from the host.** The docs
+  said that it gives a job no egress at all. It removes the route to other
+  networks, but a job still reaches services on the Docker host that listen on
+  all interfaces, through its network's gateway address. The setting works as
+  before; only the docs were wrong. This matters if you set it to protect the
+  host. In that case add a host firewall rule for traffic from the job networks,
+  or bind those services to loopback, and make sure that the Docker daemon does
+  not listen on TCP: see
+  [traffic from jobs to the host](docs/hosts.md#traffic-from-jobs-to-the-host).
+- A password in GARM's metadata or callback URL (`https://user:password@...`) was
+  written to the provider's log and to its error output, which GARM records. The
+  provider refuses such a URL, and the refusal repeated it. A password in a `docker_host`
+  with a network address was logged the same way when the daemon could not be
+  reached. The value is no longer shown. If you ever had such a URL, change that
+  password and delete the old logs. Low severity: it takes such a URL and access
+  to the logs.
+- The docs said that runner credentials never touch the host's disk. That holds
+  for the delivery of just-in-time credentials, with two exceptions that are now
+  documented. Pools with `disable_jit_config` write the credentials to the
+  container's writable layer for a short time during registration, and a host with
+  swap can swap the in-memory files out. Low severity: reading them takes access
+  to the host's disk. On a host with swap, encrypt it or turn it off.
+- The runner image builds check the pnpm tarball against a pinned hash and fail
+  if it differs. If you build them yourself with another `PNPM_VERSION`, pass
+  the matching `PNPM_INTEGRITY` as well.
+- The documented `gh attestation verify` command now also requires the release
+  workflow and the version's tag, and comes before the install step. It works
+  for every release that has an attestation (v0.2.13 and later).
+- The release and image workflows refuse a tag whose commit is not on `main`,
+  use no Actions cache for what they publish, and pin the QEMU setup image and
+  the Dockerfile frontend by digest.
 
 ## [0.2.17] - 2026-12-20
 

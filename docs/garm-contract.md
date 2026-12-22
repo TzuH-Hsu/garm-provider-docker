@@ -2,7 +2,7 @@
 
 What GARM sends to this provider and what it expects back, as implemented by `internal/` and
 `garm-provider-common` v0.1.11. Statements about GARM itself were first written against GARM v0.2.1. GARM v0.2.2,
-released on 2026-11-26, is the latest release when this page was last checked, on 2026-12-06. Where a statement
+released on 2026-11-26, is the latest release when this page was last checked, on 2026-12-21. Where a statement
 was rechecked against v0.2.2, by reading its source or by the live gate, the text says so; anything else is known
 for v0.2.1 only. GARM's own description is
 [`doc/external_provider.md`](https://github.com/cloudbase/garm/blob/main/doc/external_provider.md).

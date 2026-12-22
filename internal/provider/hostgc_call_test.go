@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -370,6 +372,146 @@ func TestPublishProtectionWritesNoRecordsOnUnreadableHistory(t *testing.T) {
 	}
 }
 
+// entryProtection returns the newest protection record of the config file path.
+func entryProtection(t *testing.T, fake *docker.FakeClient, path string) (container.Summary, hostgc.Protection) {
+	t.Helper()
+	list := slices.DeleteFunc(ownedContainers(t, fake, hostgc.RoleProtection), func(c container.Summary) bool {
+		return c.Labels[hostgc.LabelConfigKey] != hostgc.ConfigKey(path)
+	})
+	n := newestSummary(list)
+	if n == nil {
+		t.Fatalf("%s has no protection record", path)
+	}
+	prot, err := hostgc.ParseProtection(n.Labels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *n, prot
+}
+
+// A provider entry whose pools select only flavors may never pull its top-level
+// runner_image. It must still publish, or a sibling entry's round takes its caches for
+// superseded.
+func TestHousekeepPublishesFromAnyLocalImage(t *testing.T) {
+	const flavorImage = "ghcr.io/example/flavor@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+	const dindImage = "ghcr.io/example/dind@sha256:0000000000000000000000000000000000000000000000000000000000000002"
+	for _, tc := range []struct {
+		name, present string
+		publishes     bool
+	}{
+		{"a flavor's image", flavorImage, true},
+		{"the DinD image", dindImage, true},
+		{"none of the configured images", "ghcr.io/example/other:v1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, fake, _, starts := newHostGCProvider(t)
+			delete(fake.PresentImages, p.cfg.RunnerImage)
+			p.cfg.Flavors = map[string]config.Flavor{"f": {RunnerImage: flavorImage}}
+			p.cfg.DindImage = dindImage
+			fake.PresentImages[tc.present] = true
+			p.housekeep(context.Background(), "ListInstances")
+			if n := len(ownedContainers(t, fake, hostgc.RoleProtection)); (n == 1) != tc.publishes {
+				t.Fatalf("%d protection records, want published = %v", n, tc.publishes)
+			}
+			if starts.count() != 0 {
+				t.Fatal("no round starts without the runner image")
+			}
+			if tc.publishes {
+				if _, prot := entryProtection(t, fake, hostGCTestConfigPath); prot.Incomplete || prot.Generation != p.cfg.Cache.Generation {
+					t.Fatalf("record = %+v", prot)
+				}
+			}
+		})
+	}
+}
+
+func TestHousekeepPublishesNothingWhenNoImageCanBeRead(t *testing.T) {
+	p, fake, _, _ := newHostGCProvider(t)
+	fake.ImageInspectErr = errors.New("daemon busy")
+	p.housekeep(context.Background(), "ListInstances")
+	if n := len(ownedContainers(t, fake, hostgc.RoleProtection)); n != 0 {
+		t.Fatalf("%d protection records, want none", n)
+	}
+}
+
+// An image that is not local keeps the OS key of the entry's last record only while the
+// reference surely names the same image. Otherwise the key may name the wrong OS, and
+// the caches of the right one would not be protected.
+func TestPublishProtectionKeepsTheOSKeyOfTheSameImageOnly(t *testing.T) {
+	const next = "ghcr.io/example/runner@sha256:feedface"
+	for name, tt := range map[string]struct {
+		next          string // the new reference, or "" for the same one
+		allowUnpinned bool
+		want          string
+	}{
+		"the same reference":                     {want: "ubuntu-24.04"},
+		"the same reference, which may be a tag": {allowUnpinned: true},
+		"another reference":                      {next: next},
+		"another reference, which may be a tag":  {next: next, allowUnpinned: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, fake, clk, _ := newHostGCProvider(t)
+			const flavorImage = "ghcr.io/example/flavor@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+			fake.ImageLabels[p.cfg.RunnerImage] = map[string]string{spec.LabelOSRelease: "ubuntu-24.04"}
+			fake.ImageLabels[flavorImage] = map[string]string{spec.LabelOSRelease: "debian-13"}
+			fake.PresentImages[flavorImage] = true
+			p.cfg.AllowUnpinnedRunnerImage = tt.allowUnpinned
+			p.cfg.Flavors = map[string]config.Flavor{"f": {RunnerImage: flavorImage}}
+			ctx := context.Background()
+			p.housekeep(ctx, "ListInstances")
+
+			delete(fake.PresentImages, p.cfg.RunnerImage)
+			if tt.next != "" {
+				p.cfg.RunnerImage = tt.next
+			}
+			for range 3 { // the same answer record after record
+				clk.advance(hostgc.Interval)
+				p.housekeep(ctx, "ListInstances")
+				_, prot := entryProtection(t, fake, hostGCTestConfigPath)
+				if top := prot.Images[slices.IndexFunc(prot.Images, func(i hostgc.ProtectedImage) bool { return i.Lineage == hostgc.LineageRunnerImage })]; top.Ref != p.cfg.RunnerImage || top.ImageID != "" || top.OSKey != tt.want {
+					t.Fatalf("top-level image = %+v, want OS key %q and no image ID", top, tt.want)
+				}
+			}
+
+			fake.PresentImages[p.cfg.RunnerImage] = true
+			fake.ImageLabels[p.cfg.RunnerImage] = map[string]string{spec.LabelOSRelease: "ubuntu-26.04"}
+			clk.advance(hostgc.Interval)
+			p.housekeep(ctx, "ListInstances")
+			if _, prot := entryProtection(t, fake, hostGCTestConfigPath); len(prot.UnknownOS()) != 0 || slices.ContainsFunc(prot.Images, func(i hostgc.ProtectedImage) bool { return i.OSKey == "ubuntu-24.04" }) {
+				t.Fatalf("once pulled, the image's own key counts: %+v", prot.Images)
+			}
+		})
+	}
+}
+
+// The create that pulls an image publishes it, without waiting for the next call.
+func TestCreateInstancePublishesAfterAPull(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	for _, mode := range []string{config.HostGCModeLog, config.HostGCModeOff} {
+		t.Run(mode, func(t *testing.T) {
+			p, fake, _, _ := newHostGCProvider(t)
+			p.cfg.HostGC.Mode = mode
+			delete(fake.PresentImages, p.cfg.RunnerImage)
+			if _, err := p.CreateInstance(context.Background(), jitBootstrap(srv.URL)); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.PulledImages) != 1 {
+				t.Fatalf("pulled %v", fake.PulledImages)
+			}
+			if mode == config.HostGCModeOff {
+				if n := len(ownedContainers(t, fake, hostgc.RoleProtection)); n != 0 {
+					t.Fatalf("%d protection records with host GC off", n)
+				}
+				return
+			}
+			if _, prot := entryProtection(t, fake, hostGCTestConfigPath); prot.Images[0].ImageID == "" {
+				t.Fatalf("record = %+v, want the pulled image's ID", prot)
+			}
+		})
+	}
+}
+
 // TestHostGCRoundRequestCarriesTheEffectiveLogLevel: a detached round logs at the
 // level the call resolved from [logging] level and the environment override, so a
 // configured debug level shows the round's per-volume and per-image decisions.
@@ -407,4 +549,61 @@ func TestHostGCRoundRequestCarriesTheEffectiveLogLevel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// noSpaceErrors are what a daemon with a full data root answers to a container create,
+// by image store (Engine 29.10.2).
+var noSpaceErrors = map[string]string{
+	"containerd": "Error response from daemon: failed to create prepare snapshot dir: failed to create temp dir: mkdir /var/lib/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/new-3400987369: no space left on device",
+	"overlay2":   "Error response from daemon: mkdir /var/lib/docker/overlay2/5cc386cbd077bae6456fa123b0df04e822c6369ca48ac3bc271b011c7c6cc269-init: no space left on device",
+}
+
+// On a full disk no round can be claimed and nothing can be stored to say so, so the
+// call itself must: every create, but a list in one window of each hour only.
+func TestHostGCWarnsWhenAFullDiskStopsTheClaim(t *testing.T) {
+	const warning = "WARN CreateInstance: host GC cannot run"
+	for store, noSpace := range noSpaceErrors {
+		t.Run(store, func(t *testing.T) {
+			p, fake, clk, starts := newHostGCProvider(t)
+			clk.advance(hostgc.Interval) // out of the hour's first window, in which lists warn too
+			// Only the claim fails, so housekeeping that moved inline would leave its stamp.
+			fake.CreateErr = errors.New(noSpace)
+			fake.CreateErrContainerName = hostgc.RoundStampName(p.controllerID, hostgc.Window(clk.now()))
+			log := captureLog(t)
+			for range 2 {
+				p.housekeep(context.Background(), "CreateInstance")
+			}
+			if starts.count() != 0 || inlineHousekeepingRan(t, fake, p) {
+				t.Fatal("without a claim no round starts, and the housekeeping does not move inline")
+			}
+			if got := log.String(); strings.Count(got, warning) != 2 || !strings.Contains(got, noSpace) || !strings.Contains(got, "by hand") {
+				t.Fatalf("two creates must warn twice, with the cause and what to do: %s", got)
+			}
+			fake.CreateErrContainerName = ""
+			log.Reset()
+			for range 24 { // two hours of windows
+				p.housekeep(context.Background(), "ListInstances")
+				clk.advance(hostgc.Interval)
+			}
+			if n := strings.Count(log.String(), "WARN ListInstances: host GC cannot run"); n != 2 {
+				t.Fatalf("a list in each window of two hours warned %d times, want 2: %s", n, log.String())
+			}
+
+			fake.CreateErr = nil
+			log.Reset()
+			p.housekeep(context.Background(), "CreateInstance")
+			if starts.count() != 1 || strings.Contains(log.String(), "cannot run") {
+				t.Fatalf("%d rounds once there is space, want 1: %s", starts.count(), log.String())
+			}
+		})
+	}
+	t.Run("another error", func(t *testing.T) {
+		p, fake, _, _ := newHostGCProvider(t)
+		fake.CreateErr = errors.New("daemon busy")
+		log := captureLog(t)
+		p.housekeep(context.Background(), "CreateInstance")
+		if strings.Contains(log.String(), "cannot run") {
+			t.Fatalf("only a full disk needs the operator: %s", log.String())
+		}
+	})
 }

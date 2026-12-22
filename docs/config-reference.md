@@ -251,7 +251,7 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `job_hooks` | `fail` | `fail`, `warn` or `off`. What the runner image's job-started hook does when a check finds damage. A pool can override it with `extra_specs.job_hooks`. See [Job hooks](#job-hooks-job_hooks). |
 | `registry_mirrors`, `insecure_registries` | empty | See the next section. |
 | `[resources]` `runner_memory`, `dind_memory` | unset (unlimited) | Byte sizes such as `8GiB` or `512MiB`: a whole number with an optional `B`, `KB`, `MB`, `GB` (decimal) or `KiB`, `MiB`, `GiB` (binary) suffix, in any case. `8GB` and `8GiB` are different sizes, and fractions such as `1.5GiB` are rejected. They are the ceilings for `extra_specs`. There are no CPU or PID limits. |
-| `[network]` `internal` | `false` | Docker's `internal` flag on each job network. `true` gives a job no egress at all. |
+| `[network]` `internal` | `false` | Docker's `internal` flag on each job network. `true` leaves the job network without a route to other networks, but a job still reaches services on the Docker host that listen on all interfaces, through the network's gateway address. It is not a way to protect the host: see [traffic from jobs to the host](hosts.md#traffic-from-jobs-to-the-host) for a firewall rule and for what a runner needs with this setting. |
 | `[network]` `enable_job_network` | `true` | Reserved. The network is always created, and a warning is logged if this is `false`. |
 | `[cache]` `enabled` | `true` | Turns the persistent caches off, including the externals volume. JavaScript actions then cannot run in container jobs in DinD modes. |
 | `[cache]` `generation`, `pnpm_major` | `"1"`, `"9"` | Salts in the volume names. A new value starts a new volume. `pnpm_major` must match the pnpm in the runner image. |
@@ -639,13 +639,15 @@ The provider keeps cache volumes and pulls runner and DinD images, and it never
 reclaims them by itself. Host GC adds a **round** that measures the Docker
 host's space and decides what the provider could reclaim: cache volumes that no
 provider config still uses, and runner and DinD images that a config change
-retired. The design is [ADR-007](adr/ADR-007-host-cleanup.md). This release
-ships its first phase, **log only**: a round computes and logs every decision
-and writes only its own records. It deletes no cache volume and no image.
+retired. The design is [ADR-007](adr/ADR-007-host-cleanup.md). The default,
+**log only**, computes and logs every decision and writes only its own records;
+it deletes no cache volume and no image. **`mode = "act"`** also wipes the
+eligible cache volumes and removes the eligible images (see
+[What `act` deletes](#what-act-deletes)). It is opt-in in this release.
 
 ```toml
 [host_gc]
-mode = "log"                    # "log" (default) or "off"; "act" is not available yet
+mode = "log"                    # "log" (default), "act" or "off"
 volume_grace_minutes = 30       # 25-1440
 image_grace_hours = 24          # 1-720
 evidenced_image_grace_days = 7  # 1-90
@@ -659,13 +661,13 @@ soft_free_inodes_percent = 10
 hard_free_inodes_percent = 5
 job_reserve_gib = 2             # added per allocation created since the last probe
 layer_filesystem = "advisory"   # "advisory", "use" or "ignore"
-hard_pressure_action = "log"    # only "log" in this release
+hard_pressure_action = "log"    # "log" (default) or "refuse" (needs mode = "act" and the probe)
 evict_current_caches = "never"  # only "never" in this release
 ```
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `mode` | string | `log` | `log` runs the rounds described below. `off` runs none: `ListInstances` and `CreateInstance` run the housekeeping inline as before, with no probe and no records. `act` (wipes and removals) is rejected until a later release. With `off`, the other keys are not checked. |
+| `mode` | string | `log` | `log` runs the rounds described below. `act` runs the same rounds and also wipes and removes what they find eligible ([What `act` deletes](#what-act-deletes)). `off` runs none: `ListInstances` and `CreateInstance` run the housekeeping inline as before, with no probe and no records. With `off`, the other keys are not checked. |
 | `volume_grace_minutes` | integer | `30` | `25`–`1440`. How long a cache volume must stay superseded, from its first record, before it counts as eligible. |
 | `image_grace_hours` | integer | `24` | `1`–`720`. How long a retired image is kept, from its retirement. |
 | `evidenced_image_grace_days` | integer | `7` | `1`–`90`. The grace of an image that only an externals volume of this controller proves it ran. |
@@ -676,7 +678,7 @@ evict_current_caches = "never"  # only "never" in this release
 | `soft_free_inodes_percent`, `hard_free_inodes_percent` | integer | `10`, `5` | Free inodes under this percentage is pressure too. The hard value may not exceed the soft one. |
 | `job_reserve_gib` | integer | `2` | `0`–`1024`. Added to each threshold for every allocation created since the last probe. |
 | `layer_filesystem` | string | `advisory` | How a `/` reading on a different filesystem from the volumes counts: `advisory` logs it and warns when it would be under pressure, but sets no level; `use` counts it; `ignore` does not read it. Use `use` only where layers live on their own filesystem without a per-container `size` quota. |
-| `hard_pressure_action` | string | `log` | Only `log` is accepted in this release. |
+| `hard_pressure_action` | string | `log` | What hard pressure does to new runners. `log` creates them as usual. `refuse` fails a `CreateInstance` while the newest probe reads hard pressure and the newest round tried to reclaim (below); GARM retries the create later. `refuse` needs `mode = "act"` and a `probe_interval_minutes` other than `0`. |
 | `evict_current_caches` | string | `never` | Only `never` is accepted in this release. |
 
 **What a round does.** At most once per controller every 5 minutes:
@@ -716,7 +718,9 @@ evict_current_caches = "never"  # only "never" in this release
   housekeeping inline as before, the host gets no disk probe, and the newest
   result carries the `no_reaper` notice. The same fallback applies when the
   round cannot be started (`start_failed`) or the runner image is not present
-  locally. A call records either notice at most once a day.
+  locally. A call records either notice at most once a day. An entry without its
+  `runner_image` still publishes its protection record while one of its flavor
+  images or its DinD image is present.
 - **A `[logging]` file.** Recommended whenever `mode` is not `off`: a round's
   lines, including per-volume and per-image detail at `debug`, reach only that
   file. Without it the round still stores its summary, and the result carries
@@ -733,11 +737,127 @@ filesystem: on btrfs, on a full disk, or while other writers are very busy. Free
 job reserve; a level ends only when free space is 5% of the filesystem above its
 threshold, so it does not flap. A helper that cannot be created because the
 daemon reports no space left is hard pressure; any other failure keeps the
-previous level for one more interval and then reports `unknown`. Each probe also
+previous level for one more interval and then reports `unknown`. On a disk so
+full that Docker cannot even create the container that claims a round, no round
+runs and there is no reading: see "Where to read it" below.
+Each probe also
 reports the size of the daemon's build cache; under pressure, the round names
 the build cache when it holds more than a quarter of the used space (see
 [Disk space and the build cache](hosts.md#disk-space-and-the-build-cache)). The
 round warns when `[dind_cache].min_free_gib` lies above the hard threshold.
+
+#### What `act` deletes
+
+With `mode = "act"`, a round that holds the burst guard (`garm-dind-slot-prune`,
+the lock the `[dind_cache]` slot GC uses) acts on what it decided in the same
+round. Nothing is deleted on a decision that `log` would not also have printed
+as eligible.
+
+- **Cache volumes are emptied, not removed.** An eligible superseded cache
+  volume is wiped by a short helper (`garm-wipe-<hash>`) from the runner image,
+  with no network and only that volume mounted, under `timeout -s KILL 300`. It
+  moves the volume's entries into a trash directory and removes them, so a
+  killed wipe leaves whole entries and `.garm-trash` only, which the next wipe
+  or seed copes with. The empty volume stays (`shells` in the summary); remove
+  it with `docker volume rm` when you want its name back.
+- **Each wipe is claimed first.** Before its helper, the round creates a
+  never-started tombstone container (`garm-reclaim-<hash>`, role
+  `reclaim-tombstone`) named after the volume; a create that pins that volume
+  checks for it afterwards and, if it exists, fails closed so GARM retries with a
+  fresh lookup. The round then re-inspects the volume (same identity labels and
+  creation time as its listing) and lists its users; any container other than
+  the helper aborts the wipe. A toolcache or pnpm tombstone goes as soon as the
+  helper is gone. An externals tombstone is kept for 30.5 minutes after the wipe
+  began, since a partly wiped externals volume is not valid for a create that saw
+  it before; a completed externals wipe lets new creates through at once. A wipe
+  that stops before it moved anything (a live user, or the seed lock busy)
+  releases its tombstone at once.
+- **A create that runs too long fails closed.** When a runner create's post-pin
+  check (after its cache pin and tombstone checks) runs more than 20 minutes (the
+  in-flight create deadline) after its allocation's claim network, by the
+  daemon's clock, the create fails closed and GARM retries. **Keep each pool's
+  `runner_bootstrap_timeout` at most 20 minutes**: GARM does not pass it to
+  providers, and the wipe protocol's windows assume it. When the orphan sweep
+  tears down an allocation whose runner was created but never started, its
+  warning names `runner_bootstrap_timeout`.
+- **Images are removed by reference, never forced.** An eligible image (one
+  this provider recorded or an externals volume of this controller proves it
+  ran, retired past its grace, beyond `keep_previous_images`) is removed with
+  `docker image rm` semantics, children pruned, by each of its digest
+  references. The round inspects the image again before each removal and skips
+  one that gained a tag. ADR-007 (Image removal) says what happens to a tag or an
+  image mount added in the moment after that check. `images_removed` counts
+  only images the daemon reports as deleted: an image that another digest
+  reference keeps loses only the provider's reference.
+  An image with a tag, an image of unknown origin, and every provider image
+  while an `allow_unpinned_*` key is set are never removed. A removal the daemon
+  refuses (a container in any state still uses or mounts the image) is counted in
+  `remove_refused`.
+  Images are removed only while every controller's protection record is `ok` or
+  `stale`.
+- **Budgets.** At most 4 wipes (8 under hard pressure) and 2 image removals per
+  round. A wipe starts only while at least 6.5 minutes of the round's 12 remain, and an
+  image removal while 1 minute remains; what is left waits for the next round.
+  Under pressure, images go first, since a removal frees space faster than a
+  wipe.
+- **Tombstones expire.** A later round that holds the guard releases the
+  tombstones of earlier rounds, in `act` and in `log`. When no round releases
+  one (`mode = "off"`, no init, rounds that keep failing to start), it stops
+  blocking creates 30.5 minutes after its creation, by the daemon's clock, once
+  no wipe helper of its volume exists: the next create of that volume logs
+  `expired reclaim tombstone ignored; no round released it` and removes it. So
+  leaving `act` for `log` or straight for `off` is safe; at worst a tombstone
+  delays creates of one volume for its hold.
+
+**Requirements of `act`.** Before any provider entry of a controller uses `act`,
+upgrade every entry of that controller on the Docker host to a version that has
+`act`, and set `mode` to `log` or `act` in each. Providers up to v0.2.17 do not
+check wipe tombstones, so a create of theirs can mount a volume that is being
+wiped. An entry with `mode = "off"` publishes no protection record, so its
+current caches count as superseded and are wiped after the grace. A round
+detects neither: `protection` is `ok` once each controller has one record.
+
+If `generation`, `pnpm_major` or a runner image changed while `mode` was `off`,
+drop the controller's old records before you leave `off`, or a volume that was
+superseded before and is again now may be wiped without a new grace:
+
+```sh
+docker volume prune -a \
+  --filter label=garm.docker/resource=gc-record \
+  --filter label=garm.docker/controller-id=<id>
+```
+
+Every grace of this controller then starts again, and a retired image that only
+a record proved stays until you remove it. Without the second filter the command
+drops the records of every controller on the host. Do the same after a change
+made while rounds reported a `protection` other than `ok`.
+
+A single configured image that is never pulled on the host, for example a
+top-level `runner_image` whose pools use only flavors, holds back the toolcache
+and pnpm volumes of old OS releases in its `generation` and `pnpm_major` for the
+whole host, under `log` and `act`: the provider cannot know which OS its jobs
+will use. Pull it once, or remove it from the config, to end that. Each round
+logs the entry's config key and the images it means.
+
+The runner image must provide `sh`, `timeout`, `mv`,
+`rm` and `mkdir`, and `flock` for externals volumes; the provider's runner
+images do. Without them the wipe helper stops before it moves anything and the
+wipe is skipped (`lock_busy`).
+
+**`hard_pressure_action = "refuse"`.** A `CreateInstance` fails, with no
+container created, when the newest disk probe of this controller reads hard
+pressure from a real reading (a measurement, or a probe helper the daemon could
+not create for want of space) **and** the newest round result has
+`reclaim = tried` and `pressure = hard`. The error names the filesystems under
+pressure with their free bytes, and the build cache when it holds more than a
+quarter of the used space; GARM logs it and retries. Anything else fails open:
+an unreadable result, an `unknown` level, soft pressure, or a round that did not
+try (`reclaim` of `skipped:*` or `log_only`). A reading or a round result more
+than 34 minutes old, by the daemon's clock, also counts as unknown: rounds renew
+a hard reading every time they run, so an old one means that they stopped. The
+create then goes through and logs a warning that names both ages; check why
+rounds do not start or do not finish. Refusing stops new runners from
+filling a full disk; it does not stop the jobs already running.
 
 **Where to read it.**
 
@@ -752,6 +872,15 @@ round warns when `[dind_cache].min_free_gib` lies above the hard threshold.
   `inactive_controller`, `no_log_file`) with their first and last times.
 - `garm-provider-docker host-gc status --config <file> [--controller <id>]`
   prints it. It only reads.
+- On a disk with no space left, not even for the container that claims a round,
+  there is neither: no round runs, nothing is reclaimed, and `host-gc status`
+  keeps showing the last result from before, so check its `created` time. The
+  calls log `host GC cannot run: Docker has no space left ...` at `warn`
+  instead: every `CreateInstance`, which fails on that disk itself, so the line
+  is in GARM's log; and `ListInstances` only in the first 5 minutes of each
+  hour, to the `[logging]` file. `host-gc run` prints the same and exits 3. Free
+  some space [by hand](troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run);
+  rounds then start again.
 
 The summary fields: `mode`, `window`, `duration_ms`, `delete_ms`,
 `deadline_hit`, `guard` (`held`, `busy`, `not_needed`, `recovered`),
@@ -763,12 +892,18 @@ holds (`volumes`, `layers` or `both`), `<fs>.fsid`, `<fs>.free_bytes`,
 `<fs>.total_bytes`, `<fs>.free_inodes`, `<fs>.total_inodes`, `<fs>.counts`
 (`yes` or `advisory`) and `<fs>.level`; `build_cache_bytes`,
 `new_allocations`; for volumes `volumes` (`decided` or `log_only`),
-`superseded`, `in_grace`, `eligible`, `wiped` (always `0` in this release),
+`superseded`, `in_grace`, `eligible`, `wiped` (always `0` under `log`),
 `shells`, `volume_records_written`, `stale_caches`, `cruft`,
 `inactive_controller`; for images `images` (`decided` or `log_only`),
 `images_recorded`, `images_evidenced`, `images_retired`, `images_kept`,
-`images_eligible`, `images_removed` (always `0`), `images_untouched` (of
-unknown origin, never removed), `images_blocked`; and `records`,
+`images_eligible`, `images_removed` (always `0` under `log`),
+`remove_refused`, `images_untouched` (of unknown origin, never removed),
+`images_blocked` (`allow_unpinned`, or `protection_<status>` when the protection
+set is in doubt); for the act path `reclaim` (`log_only`, `tried`,
+`skipped:guard_busy`, `skipped:reads` or `skipped:protection_<status>`),
+`wipe_skipped` (counts by reason: `referenced`, `revalidation_failed`,
+`tombstoned`, `lock_busy`, `helper_exists`, `failed`, `budget`, `cap`),
+`tombstones` (left in place at the end of the round) and `tombstones_released`; and `records`,
 `orphans_removed`, `slots_probed`, `slots_wiped`, `housekeeping`.
 
 **Running rounds from a timer.** Rounds start from calls, so a host with few
@@ -782,12 +917,16 @@ a cron line, and says where to find the controller ID.
 **What it leaves.** Per controller, one round stamp, one result container, one
 probe result container and one probe volume; per provider entry, one
 protection container; and record volumes, which grow with config changes and
-image upgrades. The round never removes a record volume. To drop them all
-(graces then restart from the next round):
-`docker volume prune -a --filter label=garm.docker/resource=gc-record`.
+image upgrades. The round never removes a record volume. To drop those of one
+controller (its graces then restart from the next round), run the command under
+"Requirements of `act`" above; each round logs it with the controller ID filled
+in.
 
-**Rollback.** Set `mode = "off"`. Calls run the housekeeping inline again; the
-round's containers and volumes stay until removed by hand.
+**Rollback.** From `act`, set `mode = "log"`: rounds keep releasing tombstones
+and delete nothing else. Nothing `act` did needs undoing: emptied volumes refill
+on use, and removed images are pulled again. Set `mode = "off"` to stop rounds
+entirely; tombstones then expire on their own (above). Calls run the housekeeping inline
+again; the round's containers and volumes stay until removed by hand.
 
 ### `[logging]` (persistent log file)
 

@@ -167,15 +167,18 @@ finite, so it limits how many jobs can run at once, independently of CPU and mem
 the daemon's error text on stderr and exit code 1. The provider does not classify the error, and a failed
 create cannot carry a `provider_fault`, because the library drops the result when an error is returned.
 
-`[network].internal` defaults to `false`. With Docker's `internal` flag a network has no external route at
-all, so a runner could not reach `api.github.com` and a sidecar could not pull images. Job-to-job isolation
+`[network].internal` defaults to `false`. With Docker's `internal` flag a network has no route to other
+networks, so a runner could not reach `api.github.com` and a sidecar could not pull images. Job-to-job isolation
 comes from each allocation having its own network, not from this flag. The consequence is that egress is
 unrestricted: a job can reach other hosts on the LAN, the host's own services through the network gateway,
-and any metadata endpoint reachable from the host. An operator who needs less sets `internal = true`, which
-allows no egress at all. A forward-proxy sidecar with an allowlist would give both properties, and it is not
-built. The host daemon must also not listen on TCP (`dockerd -H tcp://...` or a `hosts` entry). A
-TCP-exposed daemon bypasses every per-job guarantee, and with `internal = false` this requirement carries
-that weight together with the rule that `extra_specs` can never set `DOCKER_HOST`
+and any metadata endpoint reachable from the host. `internal = true` removes only the route to other
+networks. The host's own services stay reachable through the gateway address, so an operator who wants to
+keep jobs away from them needs a host firewall rule
+([host requirements](../hosts.md#traffic-from-jobs-to-the-host)). A runner also needs GitHub, so with
+`internal = true` it depends on something reachable on the host, such as a proxy. A forward-proxy sidecar
+with an allowlist is not built. The host daemon must not listen on TCP (`dockerd -H tcp://...` or a `hosts`
+entry), whatever `internal` is set to. A TCP-exposed daemon bypasses every per-job guarantee, and this
+requirement carries that weight together with the rule that `extra_specs` can never set `DOCKER_HOST`
 ([ADR-005](ADR-005-config-and-extra-specs-schema.md)).
 
 ### Scope

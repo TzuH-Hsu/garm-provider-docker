@@ -659,9 +659,9 @@ What it changes and checks:
 
 Run `verify` while the job holds (the same window as the other `verify`
 checks). The mirror must be reachable from the job network; with
-`[network].internal = true` it cannot be (that network has no route out at
-all). The check pulls one small image through the mirror and
-does nothing else to it.
+`[network].internal = true` a mirror at a fixed address cannot be (that
+network has no route to it, only to its own gateway address). The check pulls
+one small image through the mirror and does nothing else to it.
 
 **Choosing the mirror address.** The sidecar shares the runner container's
 network namespace, and its nested `dockerd` creates its own `docker0` bridge
