@@ -381,6 +381,80 @@ func TestHostGCActKeepsAnImageAContainerMounts(t *testing.T) {
 	}
 }
 
+// Volumes and binds are no image mounts: the removal keeps the form that spares a tag
+// which lands during the call.
+func TestHostGCActKeepsATagDuringTheRemovalWhileVolumesAreMounted(t *testing.T) {
+	onBothStores(t, func(t *testing.T, containerdStore bool) {
+		p, fake, clk, _ := retireOldRunner(t, containerdStore)
+		hc := &container.HostConfig{Mounts: []mount.Mount{
+			{Type: mount.TypeVolume, Source: "operator-data", Target: "/data"},
+			{Type: mount.TypeBind, Source: "/srv/data", Target: "/srv"},
+		}}
+		if _, err := fake.ContainerCreate(context.Background(), &container.Config{Image: "registry.example.com/tool:v1"}, hc, nil, nil, "operator-db"); err != nil {
+			t.Fatal(err)
+		}
+		clk.advance(p.cfg.HostGC.ImageGrace())
+		const tag = "ghcr.io/example/runner:operator"
+		fake.ImageRemoveHook = func(string) { tagImage(t, fake, tag, oldRunnerRef) }
+		runRound(t, p, fake, clk)
+		want, err := hostgc.RemovalRef(oldRunnerRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.ImageRemoveCalls) != 1 || fake.ImageRemoveCalls[0].Ref != want || !fake.PresentImages[tag] {
+			t.Fatalf("calls %v, want one for %s, and the tag kept: %t", fake.ImageRemoveCalls, want, fake.PresentImages[tag])
+		}
+	})
+}
+
+// A round makes at most two removal calls. A refused call counts; an image that a check
+// keeps before any call does not. The order is random, so the checks fail by turn.
+func TestHostGCActCapsTheRemovalCalls(t *testing.T) {
+	for name, tt := range map[string]struct {
+		used             bool // an exited container uses every retired image
+		removed, refused string
+	}{
+		"removed": {removed: "2", refused: "0"},
+		"refused": {used: true, removed: "0", refused: "2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBothStores(t, func(t *testing.T, containerdStore bool) {
+				p, fake, clk, _ := newActProvider(t)
+				fake.ContainerdStore = containerdStore
+				fake.ImageIDs = map[string]string{}
+				p.cfg.HostGC.KeepPreviousImages = 0
+				for _, c := range "123456" { // the last one stays current
+					hex := strings.Repeat(string(c), 64)
+					p.cfg.RunnerImage = "ghcr.io/example/runner@sha256:" + hex
+					presentImage(fake, p.cfg.RunnerImage, "sha256:"+strings.Repeat("a", 63)+string(c))
+					publishNow(t, p, clk)
+					clk.advance(hostgc.Interval)
+					if !tt.used {
+						continue
+					}
+					if _, err := fake.ContainerCreate(context.Background(), &container.Config{Image: p.cfg.RunnerImage}, &container.HostConfig{}, nil, nil, "exited-"+string(c)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clk.advance(p.cfg.HostGC.ImageGrace())
+				unchecked := 2
+				fake.ContainerListHook = func(o container.ListOptions) error {
+					if o.Filters.Len() == 0 && unchecked > 0 {
+						unchecked--
+						return errors.New("daemon busy")
+					}
+					return nil
+				}
+				s := runRound(t, p, fake, clk)
+				wantSummary(t, s, map[string]string{"images_eligible": "5", "images_removed": tt.removed, "remove_refused": tt.refused})
+				if unchecked != 0 || len(fake.ImageRemoveCalls) != 2 {
+					t.Fatalf("%d calls after %d failed checks, want 2 after 2", len(fake.ImageRemoveCalls), 2-unchecked)
+				}
+			})
+		})
+	}
+}
+
 func TestHostGCActRemovesAnImageWhileAnotherIsMounted(t *testing.T) {
 	onBothStores(t, func(t *testing.T, containerdStore bool) {
 		p, fake, clk, _ := retireOldRunner(t, containerdStore)

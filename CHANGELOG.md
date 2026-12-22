@@ -86,6 +86,11 @@ Earlier versions are described on the
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
   pre-check receives `GITHUB_ENV`.
+- The runner images carry GitHub Actions runner 2.339.1 (before: 2.336.0 in the
+  Noble image, 2.338.0 in the Resolute image). GitHub retires old runner
+  versions and may stop sending them jobs. Its API gives 2026-11-05 as the end
+  date of 2.336.0 and 2027-01-04 as that of 2.338.0, so move `runner_image` and
+  every flavor to the images of this release before then.
 
 ### Fixed
 
@@ -105,6 +110,16 @@ Earlier versions are described on the
   toolcache and pnpm volumes of every OS release in its entry's `generation` and
   `pnpm_major`, and the `deps` volumes in their current epoch, stay until the
   image is pulled once or leaves the config.
+- The command that a host GC round logs to drop its records, and the one in the
+  docs, now name the controller. Before, they dropped the records of every
+  controller on the host, which restarted the graces of the others too.
+- When the disk is so full that Docker cannot create the container that claims a
+  host GC round, the provider now warns that host GC cannot run and frees
+  nothing until some space is freed by hand. Before, no round ran and only a
+  `debug` line said so, while the docs promised a report of hard pressure.
+  `host-gc run` names the cause and what to do, and
+  [troubleshooting](docs/troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run)
+  has the steps.
 
 ### Security
 

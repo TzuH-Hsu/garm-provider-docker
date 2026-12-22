@@ -58,7 +58,8 @@ func (r *hostGCRound) observe(ctx context.Context) {
 	r.sum.Set("records", len(l.records))
 	if len(l.records) > 0 {
 		r.logArgs = append(r.logArgs, "records_drop_command",
-			"docker volume prune -a --filter label="+spec.LabelResource+"="+hostgc.ResourceRecord)
+			fmt.Sprintf("docker volume prune -a --filter label=%s=%s --filter label=%s=%s",
+				spec.LabelResource, hostgc.ResourceRecord, spec.LabelControllerID, r.p.controllerID))
 	}
 }
 

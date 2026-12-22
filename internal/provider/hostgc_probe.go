@@ -42,7 +42,7 @@ const (
 	probeLabelBuildCache  = hostgc.LabelProbePrefix + "build_cache_bytes"
 )
 
-// errNoSpace marks a probe that failed because the daemon reported no space left.
+// errNoSpace marks a call that failed because the daemon reported no space left.
 var errNoSpace = errors.New("no space left on device")
 
 // lastProbe is the newest stored probe result.
@@ -194,7 +194,7 @@ func (r *hostGCRound) runProbe(ctx context.Context) (root, vol hostgc.FSReading,
 		spec.LabelManaged: "true", spec.LabelControllerID: p.controllerID, spec.LabelResource: hostgc.ResourceProbe,
 	}})
 	if err != nil {
-		return root, vol, probeErr("creating the probe volume", err)
+		return root, vol, withNoSpace("creating the probe volume", err)
 	}
 	nonce, err := newCreateNonce()
 	if err != nil {
@@ -220,7 +220,7 @@ func (r *hostGCRound) runProbe(ctx context.Context) (root, vol hostgc.FSReading,
 			return rerr
 		})
 	if err != nil {
-		return root, vol, probeErr("running the probe helper", err)
+		return root, vol, withNoSpace("running the probe helper", err)
 	}
 	if code != 0 {
 		return root, vol, fmt.Errorf("the probe helper exited %d", code)
@@ -228,8 +228,8 @@ func (r *hostGCRound) runProbe(ctx context.Context) (root, vol hostgc.FSReading,
 	return hostgc.ParseProbe(out)
 }
 
-// probeErr wraps err, marking a daemon "no space left on device" with errNoSpace.
-func probeErr(what string, err error) error {
+// withNoSpace wraps err, marking a daemon "no space left on device" with errNoSpace.
+func withNoSpace(what string, err error) error {
 	if strings.Contains(strings.ToLower(err.Error()), errNoSpace.Error()) {
 		return fmt.Errorf("%s: %w: %w", what, errNoSpace, err)
 	}

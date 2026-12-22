@@ -93,7 +93,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 
 	// Best-effort and, unlike the sweep above, throttled: with host GC on, it starts a
 	// detached round instead of running the housekeeping in this call (ADR-007).
-	p.housekeep(ctx, "CreateInstance")
+	p.housekeep(ctx, callCreate)
 
 	// With hard_pressure_action = "refuse", a host under hard pressure that a round has
 	// already tried to reclaim takes no new runner (ADR-007, Q3). Unknown readings

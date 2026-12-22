@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/hostgc"
@@ -14,6 +15,18 @@ func toolcacheLabels(controllerID, generation string) map[string]string {
 		spec.LabelManaged: "true", spec.LabelCache: "true", spec.LabelControllerID: controllerID,
 		spec.LabelCacheKind: string(spec.CacheKindToolcache), spec.LabelGeneration: generation,
 		spec.LabelOSRelease: "ubuntu-24.04",
+	}
+}
+
+// On a shared host another controller's records must survive the logged command.
+func TestHostGCRoundLogsADropCommandForItsOwnRecordsOnly(t *testing.T) {
+	p, fake, clk, _ := newActProvider(t)
+	supersede(t, p, fake, "garm-toolcache-old")
+	log := captureLog(t)
+	runRound(t, p, fake, clk)
+	want := "docker volume prune -a --filter label=garm.docker/resource=gc-record --filter label=garm.docker/controller-id=" + p.controllerID
+	if !strings.Contains(log.String(), want) {
+		t.Fatalf("the log lacks %q: %s", want, log.String())
 	}
 }
 
