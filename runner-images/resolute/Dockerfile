@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Runner image, Ubuntu 26.04 Resolute base.
 #
@@ -92,7 +92,12 @@ RUN set -eux; \
 # store layout is tied to the major. Same pin as the Noble image. Installed
 # lean: the registry tarball is extracted to /opt/pnpm and run by the base
 # image's own Node.
+#
+# PNPM_INTEGRITY is the registry's hash of that tarball, in the registry's own
+# format. Change the two together, in both runner Dockerfiles
+# (runner-images/README.md says how); a mismatch fails the build.
 ARG PNPM_VERSION=9.15.9
+ARG PNPM_INTEGRITY=sha512-aARhQYk8ZvrQHAeSMRKOmvuJ74fiaR1p5NQO7iKJiClf1GghgbrlW1hBjDolO95lpQXsfF+UA+zlzDzTfc8lMQ==
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "${arch}" in \
@@ -100,8 +105,13 @@ RUN set -eux; \
       *) echo "unsupported architecture ${arch} for the pnpm install" >&2; exit 1 ;; \
     esac; \
     mkdir -p /opt/pnpm; \
-    curl -fsSL "https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz" \
-      | tar -xz -C /opt/pnpm --strip-components=1; \
+    curl -fsSL -o /tmp/pnpm.tgz "https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz"; \
+    integrity="sha512-$(openssl dgst -sha512 -binary /tmp/pnpm.tgz | base64 -w0)"; \
+    if [ "${integrity}" != "${PNPM_INTEGRITY}" ]; then \
+      echo "pnpm ${PNPM_VERSION}: expected ${PNPM_INTEGRITY}, got ${integrity}" >&2; exit 1; \
+    fi; \
+    tar -xzf /tmp/pnpm.tgz -C /opt/pnpm --strip-components=1; \
+    rm /tmp/pnpm.tgz; \
     printf '#!/bin/sh\nexec /usr/bin/node /opt/pnpm/dist/pnpm.cjs "$@"\n' > /usr/local/bin/pnpm; \
     chmod 0755 /usr/local/bin/pnpm; \
     pnpm --version

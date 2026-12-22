@@ -125,6 +125,37 @@ Earlier versions are described on the
   what such a job left: once the jobs started under the old config have ended,
   remove the never-started `garm-dind-trusted-*` containers with `docker rm`,
   and each slot is wiped before its next job.
+- **`[network].internal = true` does not keep jobs away from the host.** The docs
+  said that it gives a job no egress at all. It removes the route to other
+  networks, but a job still reaches services on the Docker host that listen on
+  all interfaces, through its network's gateway address. The setting works as
+  before; only the docs were wrong. This matters if you set it to protect the
+  host. In that case add a host firewall rule for traffic from the job networks,
+  or bind those services to loopback, and make sure that the Docker daemon does
+  not listen on TCP: see
+  [traffic from jobs to the host](docs/hosts.md#traffic-from-jobs-to-the-host).
+- A password in GARM's metadata or callback URL (`https://user:password@...`) was
+  written to the provider's log and to its error output, which GARM records. The
+  provider refuses such a URL, and the refusal repeated it. A password in a `docker_host`
+  with a network address was logged the same way when the daemon could not be
+  reached. The value is no longer shown. If you ever had such a URL, change that
+  password and delete the old logs. Low severity: it takes such a URL and access
+  to the logs.
+- The docs said that runner credentials never touch the host's disk. That holds
+  for the delivery of just-in-time credentials, with two exceptions that are now
+  documented. Pools with `disable_jit_config` write the credentials to the
+  container's writable layer for a short time during registration, and a host with
+  swap can swap the in-memory files out. Low severity: reading them takes access
+  to the host's disk. On a host with swap, encrypt it or turn it off.
+- The runner image builds check the pnpm tarball against a pinned hash and fail
+  if it differs. If you build them yourself with another `PNPM_VERSION`, pass
+  the matching `PNPM_INTEGRITY` as well.
+- The documented `gh attestation verify` command now also requires the release
+  workflow and the version's tag, and comes before the install step. It works
+  for every release that has an attestation (v0.2.13 and later).
+- The release and image workflows refuse a tag whose commit is not on `main`,
+  use no Actions cache for what they publish, and pin the QEMU setup image and
+  the Dockerfile frontend by digest.
 
 ## [0.2.17] - 2026-12-20
 

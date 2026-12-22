@@ -51,8 +51,10 @@ tmpfs at `/run/garm` (`mode=0700`, owned by the runner user, uid and gid 1001), 
 into the tmpfs with a `docker exec` of `tar -x`. The last entry is a `.delivered` marker, so the entrypoint never
 sees a partial set. `docker cp` cannot be used, because Docker resolves its archive paths in a view that excludes a
 running container's user tmpfs mounts. The entrypoint symlinks the files from `/run/garm` into `/actions-runner`
-and never copies them to the writable layer. They exist only in container memory: not in the image, not in
-`docker inspect` output, not on host disk. The job's user can read them, since they are its own runner's
+and never copies them to the writable layer. They are not in the image or in `docker inspect` output, and they
+reach the host's disk only if the host swaps the tmpfs out, so encrypt or disable swap there. Without JIT,
+`config.sh` writes the files to the writable layer first, and the entrypoint moves them to the tmpfs right after
+it succeeds. The job's user can read them, since they are its own runner's
 credentials. The registration token that non-JIT pools receive is the exception: it is not scoped to one runner,
 so the entrypoint deletes it as soon as it has read it, before `config.sh` runs and before any job starts.
 
@@ -176,6 +178,18 @@ is done in the entrypoint and not as a `HostConfig.Ulimits` entry so that images
 image's own Node through a small `/usr/local/bin/pnpm` wrapper. The pnpm **major** version must match the
 provider's `[cache].pnpm_major` (default `9`), because the store layout is tied to it. When you change one,
 change the other.
+
+The build checks the tarball against `ARG PNPM_INTEGRITY` before it extracts it, and fails on a mismatch. A
+version bump therefore changes both arguments, in both Dockerfiles; no bot does it. The same goes for a build
+with `--build-arg PNPM_VERSION=...`. Take the hash from the registry:
+
+```sh
+curl -fsSL https://registry.npmjs.org/pnpm/<version> | jq -r .dist.integrity
+```
+
+Then confirm it another way. For example, in an empty directory, `npm install --ignore-scripts pnpm@<version>`
+followed by `npm audit signatures` checks the registry's signature over that hash, which
+`package-lock.json` records.
 
 **Dependency cache (experimental).** Both images carry the label `garm.docker/dep-cache=1`, which tells the
 provider the image can take a per-repository dependency cache, and create `/opt/dep-cache` owned by the runner

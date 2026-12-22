@@ -159,8 +159,16 @@ you change its own `config.toml`.
    and the new one. Before `v1.0.0`, a minor release may include breaking
    changes.
 2. **Download and verify** the new binary as in the README's
-   [quick start](../README.md#quick-start), including
-   `gh attestation verify` for v0.2.13 and later.
+   [quick start](../README.md#quick-start). For v0.2.13 and later, that
+   includes checking that the release workflow built it from that version's
+   tag:
+
+   ```sh
+   gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \
+     --repo TzuH-Hsu/garm-provider-docker \
+     --signer-workflow TzuH-Hsu/garm-provider-docker/.github/workflows/release.yml \
+     --source-ref "refs/tags/${VERSION}"
+   ```
 3. **Check your config against the new binary** before it goes live: run the
    [version check](#check-the-installed-version) above with the downloaded
    file and your current config. The loader ignores keys it does not know, so
@@ -216,8 +224,14 @@ you change its own `config.toml`.
    `garm.docker/controller-id=<your-controller-id>` (`garm-cli controller show`
    prints the controller ID). After step 1 that is normally only the
    persistent cache volumes (toolcache, pnpm store, externals and diagnostic
-   logs, named `garm-cache-*`) and a few never-started stamp containers
-   (`garm-diagprune-stamp-*`, `garm-sweep-stamp-*`, `garm-cachegc-stamp-*`).
+   logs, named `garm-cache-*`), a few never-started stamp containers
+   (`garm-diagprune-stamp-*`, `garm-sweep-stamp-*`, `garm-cachegc-stamp-*`)
+   and the bookkeeping of host GC rounds: containers named `garm-hostgc-*`,
+   `garm-gcresult-*`, `garm-gcprobe-*` and `garm-gcprot-*`, and volumes named
+   `garm-gcrecord-*` and `garm-gc-probe-*` (see
+   [How it works](how-it-works.md#host-gc-rounds)). If you enabled the DinD
+   image cache, also the slot volumes (`garm-dind-slot-*`) and the trust
+   check's `garm-dind-untrusted-*` and `garm-dind-trusted-*` containers.
    List them first:
 
    ```sh

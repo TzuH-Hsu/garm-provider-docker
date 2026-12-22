@@ -114,9 +114,11 @@ insecure_registries = ["registry.lan.example:5001"]
   # runner needs egress to reach GitHub and a DinD sidecar needs it for
   # registry pulls, and job-to-job isolation comes from each allocation's own
   # network, not from this flag. With false, a job's egress is unrestricted.
-  # Set true only for a fully airgapped job. Whatever you choose, the host
-  # Docker daemon must never be configured to listen on TCP (see ADR-001 and
-  # the Security model section of the README).
+  # With true, the job network has no route to other networks, but a job still
+  # reaches services on this host that listen on all interfaces, and a runner
+  # cannot reach GitHub without a proxy. See "Traffic from jobs to the host" in
+  # docs/hosts.md. Whatever you choose, the host Docker daemon must never be
+  # configured to listen on TCP.
   internal = false
 
 [cache]

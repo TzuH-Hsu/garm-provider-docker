@@ -13,9 +13,9 @@
 #
 # v0.2.0 is the recorded failing baseline against GARM v0.2.x. An end-to-end
 # pass is claimed for a published release only once its release asset passes
-# this gate in release mode. The default release is the newest, v0.2.13: its
-# code passed as a local build at c409929, but its release asset has no
-# recorded run yet (docs/live-gate-runs.md). The last release asset recorded
+# this gate in release mode. The default release is v0.2.13, a pin that is not
+# necessarily the newest: its code passed as a local build at c409929, but its
+# release asset has no recorded run yet (docs/live-gate-runs.md). The last release asset recorded
 # is v0.2.5, on the Ubuntu 26.04 runner image with both variants. Older
 # releases passed older revisions of the gate: v0.2.4 the revision before the
 # registry mirror check, v0.2.3 the revision before the

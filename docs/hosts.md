@@ -43,6 +43,40 @@ Each allocation, in every mode, takes one network from the daemon's
 expect. Exhausting them is a host-level limit, independent of runner and DinD
 resource limits.
 
+## Traffic from jobs to the host
+
+A job can connect to every service on the Docker host that listens on all
+interfaces, such as SSH, GARM's API, a metrics exporter or a registry mirror. It
+uses the gateway address of its job network, which is an address of the host.
+
+`[network].internal = true` does not change this. It leaves the job network
+without a route to other networks, and nothing more. Whatever it is set to,
+never let the Docker daemon listen on TCP: a job that reaches such a daemon has
+root on the host.
+
+To keep jobs away from a host service, bind the service to loopback, or add a
+host firewall rule for traffic from the job networks. That traffic passes the
+host's `INPUT` chain. Docker's `DOCKER-USER` chain sees only forwarded traffic,
+so a rule there does not stop it. With iptables, this rule refuses new
+connections to the host from every user-defined bridge network, Compose
+networks included, unless you gave a bridge its own name:
+
+```sh
+iptables -I INPUT -i 'br-+' -m conntrack --ctstate NEW -j DROP
+```
+
+Accept the ports that jobs need, such as a registry mirror on this host, in a
+rule before it, and save both rules so that they survive a reboot. A firewall
+rule does not contain a `privileged-sidecar` job, which can get root on the host
+anyway ([ADR-001](adr/ADR-001-dind-strategy.md)).
+
+**A runner needs GitHub.** With `internal = true` it can therefore only work
+through something it can reach on the host, such as a proxy. This follows from
+the design and has not been tested with a real runner. In a test with a plain
+container on an internal network, an HTTPS request to GitHub's API did pass
+through a proxy at the gateway address. That address can differ for every job,
+and the provider does not pass it to the runner.
+
 ## Storage filesystem
 
 - **DinD storage driver:** autodetection inside a container can be unreliable when
