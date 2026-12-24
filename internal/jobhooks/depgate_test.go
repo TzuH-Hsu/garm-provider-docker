@@ -285,8 +285,11 @@ func TestDispatcherFailsClosedWhenTheGateTimesOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const shipped = "readonly DEP_CACHE_TIMEOUT_SECONDS=10\n"
-	mustWrite(t, d, strings.Replace(string(src), shipped, "readonly DEP_CACHE_TIMEOUT_SECONDS=1\n", 1))
+	const shipped = "readonly DEP_GATE_TIMEOUT_SECONDS=30\n"
+	if strings.Count(string(src), shipped) != 1 {
+		t.Fatalf("the dispatcher no longer declares %q", strings.TrimSpace(shipped))
+	}
+	mustWrite(t, d, strings.Replace(string(src), shipped, "readonly DEP_GATE_TIMEOUT_SECONDS=1\n", 1))
 	r := runDep(t, d, env)
 	r.wantCode(t, 1)
 	if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation("check_failed") {

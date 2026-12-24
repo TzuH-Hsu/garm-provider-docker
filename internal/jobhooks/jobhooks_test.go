@@ -93,13 +93,13 @@ type result struct {
 }
 
 // runHook runs script the way the runner does, with env as the whole
-// environment apart from PATH.
-func runHook(t *testing.T, script string, env map[string]string) result {
+// environment apart from PATH. The runner passes no args.
+func runHook(t *testing.T, script string, env map[string]string, args ...string) result {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "bash", "--noprofile", "--norc", "-e", "-o", "pipefail", script)
+	cmd := exec.CommandContext(ctx, "bash", append([]string{"--noprofile", "--norc", "-e", "-o", "pipefail", script}, args...)...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "LC_ALL=C"}
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)

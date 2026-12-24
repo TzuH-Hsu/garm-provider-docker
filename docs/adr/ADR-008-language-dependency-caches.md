@@ -550,10 +550,10 @@ derived image never runs a job on a cache it cannot use safely.
     reaches the annotation;
   - any other output is dropped;
   - the pre-check's own exit status is read from a status file (or `PIPESTATUS` when it runs outside the output
-    pipe), because `timeout ... | head -c` would hide it. While the trust gate is active, the status decides
-    whether the job runs at all (Trust gate). While it is not, on `124` or `137`, a timeout or the kill after it,
-    the dispatcher prints the fixed line `Dependency cache: pre-check timed out; tools run on the volume
-    unchecked`, and any other status is ignored.
+    pipe), because `timeout ... | head -c` would hide it. On `124` or `137`, a timeout or the kill after it, the
+    dispatcher prints the fixed line `Dependency cache: pre-check timed out; tools run on the volume unchecked`,
+    and any other status is ignored. The trust gate is a separate run of the script with its own time limit, and
+    its status decides whether the job runs at all (Trust gate).
 
   The dispatcher contract for drop-ins (`0`, `10`, anything else) is unchanged; the gate's status belongs to the
   fixed pre-check, not to the drop-in contract.
@@ -567,9 +567,9 @@ derived image never runs a job on a cache it cannot use safely.
 
   This is review plus a test, not a sandbox: a drop-in running as the runner user can still find the file under
   the runner's `_runner_file_commands` directory.
-- **If the pre-check times out** or crashes while the trust gate is active, the job fails (Trust gate). Otherwise
-  nothing is redirected: the job runs on the volume, unchecked, as it would without the pre-check. A damaged
-  directory then makes the tool fail or run uncached, and the next job's pre-check tries again.
+- **If the pre-check times out** or crashes, nothing is redirected: the job runs on the volume, unchecked, as it
+  would without the pre-check. A damaged directory then makes the tool fail or run uncached, and the next job's
+  pre-check tries again. This holds with the trust gate active too: by then the gate has already passed the job.
 
 ### Trust gate
 
@@ -835,8 +835,8 @@ the gate's error annotation, with its reason, at the top of the job's log in Git
 provider sees only an instance that ran no step. `deps` volumes are listed with `docker volume ls --filter
 label=garm.docker/cache-kind=deps`. ADR-007's round counts them with the other cache kinds. A redirect by the
 pre-check shows one warning annotation in the job, from the dispatcher's fixed template, that names the tools and both
-remedies. With the gate off, a pre-check timeout shows the fixed line `Dependency cache: pre-check timed out; tools
-run on the volume unchecked` in the job log; with it on, the timeout fails the job with the reason `check_failed`.
+remedies. A pre-check timeout shows the fixed line `Dependency cache: pre-check timed out; tools run on the volume
+unchecked` in the job log; a gate timeout refuses the job with the reason `check_failed`.
 
 ## Security
 
@@ -981,7 +981,7 @@ run on the volume unchecked` in the job log; with it on, the timeout fails the j
      under `$RUNNER_TEMP`), and passes; the entrypoint log shows no root operation inside the volume; with
      `job_hooks = "off"` the redirect still happens. A pre-check held past its timeout leaves the job on the volume,
      unredirected, and the job's log shows `Dependency cache: pre-check timed out; tools run on the volume unchecked`,
-     on a pool where the gate is off (`allow` or the untrusted tier). A pre-check that prints an extra line, or a tool
+     whether the gate is on or off. A pre-check that prints an extra line, or a tool
      name outside the fixed set, produces no annotation. A drop-in under `job-started.d` sees no `GITHUB_ENV` or
      `GITHUB_PATH`.
    - **Eligibility:** a pool without `dep_cache`, an organization pool without either `allow_org_shared`, a runner
@@ -1274,4 +1274,11 @@ as untrusted either way.
   since runner images have passwordless sudo, leaves root-owned directories below them: the pre-check now also
   looks for another user's entry where the go command writes, that is in `go/mod` down to the extracted modules,
   which are only read, and the first level of `go/build`. Each of the two searches is limited to 2 seconds, and one
-  that runs out counts as finding nothing, because the pre-check's own timeout fails the job while the gate is on.
+  that runs out counts as finding nothing: a cache too large to search in time is not a damaged one.
+- **The gate and the pre-check have separate time limits (phase 1).** Both ran in one call of `dep-cache.sh` with
+  one limit of 10 seconds, and while the gate was active a timeout failed the job with `check_failed`. The limits on
+  the two owner searches did not rule that out: `timeout` ends a search with a signal, and a process that waits for
+  a stalled disk does not act on one, so a very large cache or a slow disk could fail a job the gate had already
+  found trusted. The dispatcher now runs `dep-cache.sh gate` (30 seconds) and then `dep-cache.sh precheck` (10
+  seconds). The gate reads only the settings file and the event payload, never the volume, and a timeout there
+  still refuses the job. A pre-check that times out leaves the job on the volume, unchecked.

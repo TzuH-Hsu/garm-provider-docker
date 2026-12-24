@@ -2,6 +2,14 @@
 # dep-cache.sh - dependency cache trust gate and pre-check (ADR-008, Trust gate and
 # Directory preparation).
 #
+#   dep-cache.sh gate      the trust gate only
+#   dep-cache.sh precheck  the pre-check only
+#   dep-cache.sh           both; an unknown argument means both as well
+# The dispatcher runs the two stages one after the other, each under its own time
+# limit, because a gate that does not finish must refuse the job and a pre-check that
+# does not finish must not: on a slow disk or a very large cache, a job the gate has
+# passed runs on the volume unchecked.
+#
 # Its settings come from the root-owned file the entrypoint writes before the
 # runner starts (DEP_CACHE_CONF below), never from the environment: the mount point
 # and enabled tools, the pool's tier, [dep_cache].untrusted and the two trust lists.
@@ -29,10 +37,9 @@
 # where <reason> is config, event, actor, fork or payload, and the dispatcher stops
 # the job before its first step.
 #
-# Pre-check. The entrypoint,
-# as root, only owns the mount point; everything inside it is created here, as
-# the runner user, because every job of the repository can write the volume and
-# root must never create, follow or repair anything in it.
+# Pre-check. The entrypoint, as root, only owns the mount point; everything inside it
+# is created here, as the runner user, because every job of the repository can write
+# the volume and root must never create, follow or repair anything in it.
 #
 # For each enabled tool this script creates the tool's directories if they are
 # missing, then checks that each is a real directory (not a symlink, not a file)
@@ -49,7 +56,7 @@
 #
 # Output: nothing when every tool passes. After a redirect, exactly one line,
 #   Dependency cache: redirected <tools>
-# which the dispatcher parses and never prints. It exits 0 unless the gate stops
+# which the dispatcher parses and never prints. It exits 0 unless the gate refuses
 # the job.
 
 set -u
@@ -58,9 +65,10 @@ set -u
 # have planted earlier in the PATH.
 PATH=/usr/bin:/bin
 
+readonly STAGE=${1:-}
 readonly REDIRECT_SUBDIR=garm-dep-cache
-# The limit of each of the two owner searches; both must fit in the dispatcher's
-# timeout for this script (DEP_CACHE_TIMEOUT_SECONDS).
+# The limit of each of the two owner searches; both should fit in the dispatcher's
+# limit for the pre-check (DEP_CACHE_TIMEOUT_SECONDS).
 readonly OWNER_SEARCH_SECONDS=2
 readonly GATE_EXIT=20
 # The events a trusted_events list can let through, whatever it says: the loader's
@@ -221,7 +229,7 @@ gate_reason() {
   [ "$verdict" = ok ] || echo "$verdict"
 }
 
-if [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
+if [ "$STAGE" != precheck ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
   reason=$(gate_reason)
   if [ -n "$reason" ]; then
     printf 'Dependency cache: untrusted %s\n' "$reason"
@@ -229,7 +237,7 @@ if [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
   fi
 fi
 
-[ -n "$tools" ] || exit 0
+[ "$STAGE" != gate ] && [ -n "$tools" ] || exit 0
 
 # good_dir PATH: PATH is a real directory the current user owns and can list, enter
 # and write. The other tests follow a symlink, so the symlink test comes first. -w is
@@ -248,8 +256,8 @@ ensure_dir() {
 }
 
 # foreign_entry DIR FIND_ARGS...: print one entry under DIR that another user owns, if
-# FIND_ARGS lets find reach it. A search past its limit counts as finding nothing: with
-# the gate on, holding this script past its own timeout would fail the job.
+# FIND_ARGS lets find reach it. A search past its limit counts as finding nothing: a
+# cache too large to search in time is not a damaged one.
 foreign_entry() {
   local dir=$1 limit=()
   shift

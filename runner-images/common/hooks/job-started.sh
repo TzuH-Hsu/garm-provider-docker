@@ -48,6 +48,7 @@ readonly CHECK_TIMEOUT_SECONDS=30
 readonly KILL_AFTER_SECONDS=5
 readonly MAX_MESSAGE_BYTES=4096
 readonly TRUST_TIMEOUT_SECONDS=10
+readonly DEP_GATE_TIMEOUT_SECONDS=30
 readonly DEP_CACHE_TIMEOUT_SECONDS=10
 readonly DEP_GATE_EXIT=20
 
@@ -130,16 +131,16 @@ fi
 # one fixed annotation, whether or not the runner has a dependency cache: without
 # the file nothing can tell. The gate is active when the file names a mount point
 # and neither its tier is "untrusted" nor its untrusted mode "allow", the rule
-# dep-cache.sh applies. While it is, the job runs only when dep-cache.sh exits 0:
-# exit 20 (untrusted), a timeout, a crash, any other status and a missing
+# dep-cache.sh applies. While it is, the job runs only when "dep-cache.sh gate" exits
+# 0: exit 20 (untrusted), a timeout, a crash, any other status and a missing
 # dep-cache.sh all fail the job with one annotation from a fixed template, before
 # any drop-in runs. The reason in it is rebuilt from a fixed set.
 #
-# Otherwise its output is parsed, never printed: only "Dependency cache:
-# redirected " followed by known tool names yields an annotation, and that
-# annotation is rebuilt from the validated names. Anything else is dropped. With
-# the gate inactive, a timeout, or the kill after it, prints one fixed line; any
-# other status is ignored.
+# After the gate, "dep-cache.sh precheck" runs under its own time limit, and nothing
+# it does fails the job. Its output is parsed, never printed: only "Dependency
+# cache: redirected " followed by known tool names yields an annotation, and that
+# annotation is rebuilt from the validated names. Anything else is dropped. A
+# timeout, or the kill after it, prints one fixed line; any other status is ignored.
 # --- dep-cache.conf reader: keep identical in job-started.sh and dep-cache.sh ---
 # The runner entrypoint, as root and before the runner starts, writes the
 # provider's dependency cache settings to DEP_CACHE_CONF (ADR-008, Amendments):
@@ -215,24 +216,27 @@ stop_untrusted() {
   exit 1
 }
 
-read_dep_cache_conf || stop_untrusted config
-dep_gate=0
-if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
-  dep_gate=1
-fi
-
-if [ -f "$hooks_dir/dep-cache.sh" ]; then
+# run_dep_cache STAGE SECONDS runs one stage of dep-cache.sh under a time limit. It
+# sets dep_rc to its status and dep_line to the first line of its output.
+run_dep_cache() {
+  local out
   dep_rc=0
-  dep_out=$(
+  out=$(
     if [ "$have_timeout" -eq 1 ]; then
-      timeout --kill-after="$KILL_AFTER_SECONDS" "$DEP_CACHE_TIMEOUT_SECONDS" bash --noprofile --norc "$hooks_dir/dep-cache.sh" </dev/null 2>/dev/null
+      timeout --kill-after="$KILL_AFTER_SECONDS" "$2" bash --noprofile --norc "$hooks_dir/dep-cache.sh" "$1" </dev/null 2>/dev/null
     else
-      bash --noprofile --norc "$hooks_dir/dep-cache.sh" </dev/null 2>/dev/null
+      bash --noprofile --norc "$hooks_dir/dep-cache.sh" "$1" </dev/null 2>/dev/null
     fi | { head -c "$MAX_MESSAGE_BYTES"; cat >/dev/null; }
     exit "${PIPESTATUS[0]}"
   ) || dep_rc=$?
-  dep_line=${dep_out%%$'\n'*}
-  if [ "$dep_gate" -eq 1 ] && [ "$dep_rc" -ne 0 ]; then
+  dep_line=${out%%$'\n'*}
+}
+
+read_dep_cache_conf || stop_untrusted config
+if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
+  [ -f "$hooks_dir/dep-cache.sh" ] || stop_untrusted check_failed
+  run_dep_cache gate "$DEP_GATE_TIMEOUT_SECONDS"
+  if [ "$dep_rc" -ne 0 ]; then
     dep_reason=check_failed
     if [ "$dep_rc" -eq "$DEP_GATE_EXIT" ]; then
       case "$dep_line" in
@@ -245,6 +249,10 @@ if [ -f "$hooks_dir/dep-cache.sh" ]; then
     fi
     stop_untrusted "$dep_reason"
   fi
+fi
+
+if [ -f "$hooks_dir/dep-cache.sh" ]; then
+  run_dep_cache precheck "$DEP_CACHE_TIMEOUT_SECONDS"
   case "$dep_rc" in
     124 | 137)
       printf '%s\n' "Dependency cache: pre-check timed out; tools run on the volume unchecked"
@@ -271,8 +279,6 @@ if [ -f "$hooks_dir/dep-cache.sh" ]; then
       fi
       ;;
   esac
-elif [ "$dep_gate" -eq 1 ]; then
-  stop_untrusted check_failed
 fi
 
 mode=$(printf '%s' "${GARM_JOB_HOOKS:-fail}" | tr '[:upper:]' '[:lower:]')

@@ -264,8 +264,8 @@ or `python3` to read the event payload. It prints one plain line and never fails
 never attests, so the slot is wiped before every job. This is defense in depth, not a boundary.
 
 **The dependency cache trust gate and pre-check (experimental).** `dep-cache.sh` also sits next to the
-dispatcher, and the dispatcher runs it after `slot-trust.sh`, before any check and whatever `GARM_JOB_HOOKS` says,
-under a 10 second timeout. Both read their settings only from `/etc/garm/dep-cache.conf`, which the entrypoint wrote
+dispatcher, and the dispatcher runs it after `slot-trust.sh`, before any check and whatever `GARM_JOB_HOOKS` says:
+first `dep-cache.sh gate` under a 30 second timeout, then `dep-cache.sh precheck` under one of 10 seconds. Both read their settings only from `/etc/garm/dep-cache.conf`, which the entrypoint wrote
 as root before the runner started, never from the environment. The file must be a regular file owned by root that
 no one else can write, in a directory no one else can write, at most 8 KiB, with the header `garm-dep-cache v1` and
 exactly the six `key=value` lines in order, each value in its charset; otherwise the dispatcher fails the job at
@@ -292,8 +292,8 @@ writes (a step ran `sudo -E go`), it points that job's `GOMODCACHE` and `GOCACHE
 `$RUNNER_TEMP/garm-dep-cache/go/` through `$GITHUB_ENV`, and the dispatcher prints one fixed warning annotation. The
 owner search has a time limit, past which the cache counts as healthy. It is the only hook code that
 receives `GITHUB_ENV`, and it writes only those two names, each to a directory under `$RUNNER_TEMP`; a unit test
-pins this. The pre-check never fails the job. On a timeout while the gate is off the dispatcher prints
-`Dependency cache: pre-check timed out; tools run on the volume unchecked`.
+pins this. The pre-check never fails the job. On a timeout the dispatcher prints
+`Dependency cache: pre-check timed out; tools run on the volume unchecked`, whether the gate is on or off.
 
 **Adding a check in a derived image.** Copy a file into the directory, root-owned and not writable by the runner
 user, and leave the rest of the hook in place:
