@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 const (
@@ -24,9 +25,13 @@ const (
 
 	readerStart = "# --- dep-cache.conf reader: keep identical in job-started.sh and dep-cache.sh ---\n"
 	readerEnd   = "# --- end of the dep-cache.conf reader ---\n"
-
-	depConfigTitle = "::error title=Dependency cache trust gate::The runner's dependency cache settings ("
 )
+
+// depConfigAnnotation is the dispatcher's annotation for a bad settings file.
+func depConfigAnnotation(dispatcher string) string {
+	return depGateTitle + "The runner's dependency cache settings (" + confPathFor(dispatcher) +
+		") are missing, unreadable or malformed, so the trust gate cannot decide whether this job may use a cache the repository's trusted jobs share, and the runner ends the job before its first step, whatever the steps' conditions are. The runner image's entrypoint writes the file as root before the runner starts; use an image whose stock entrypoint runs as root."
+}
 
 // confKeys maps the provider's variables to the settings file's keys, in the
 // file's order.
@@ -52,7 +57,8 @@ func patchConf(t *testing.T, script string) {
 }
 
 // patchConfAt rewrites a hook script, shipped or already patched, so it reads the
-// settings file at conf, owned by the test's user.
+// settings file at conf, owned by the test's user, and a dispatcher so it never looks
+// at the machine's own processes (patchProc).
 func patchConfAt(t *testing.T, script, conf string) {
 	t.Helper()
 	raw, err := os.ReadFile(script)
@@ -67,7 +73,7 @@ func patchConfAt(t *testing.T, script, conf string) {
 	}
 	src = pathRE.ReplaceAllLiteralString(src, "readonly DEP_CACHE_CONF="+shellQuote(conf)+"\n")
 	src = uidRE.ReplaceAllLiteralString(src, "readonly DEP_CACHE_CONF_UID="+strconv.Itoa(os.Getuid())+"\n")
-	mustWrite(t, script, src)
+	mustWrite(t, script, patchProc(t, script, src))
 }
 
 // confBody is the settings file the entrypoint writes for these provider values.
@@ -182,9 +188,13 @@ func TestEntrypointWritesTheFileTheHooksRead(t *testing.T) {
 func entrypointConf(t *testing.T, env map[string]string) result {
 	t.Helper()
 	script := filepath.Join(t.TempDir(), "conf.sh")
-	ep := filepath.Join(repoRoot(t), "runner-images", "common", "entrypoint.sh")
-	mustWrite(t, script, "source "+shellQuote(ep)+"\ndep_cache_conf_content\n")
+	mustWrite(t, script, "source "+shellQuote(entrypointPath(t))+"\ndep_cache_conf_content\n")
 	return runHook(t, script, env)
+}
+
+func entrypointPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(repoRoot(t), "runner-images", "common", "entrypoint.sh")
 }
 
 // What the entrypoint writes is what the gate accepts: a trusted-tier runner's file
@@ -226,6 +236,75 @@ func TestEntrypointConfRefusesALineBreak(t *testing.T) {
 		if r.code == 0 {
 			t.Fatalf("a value %q was accepted: %q", v, r.out)
 		}
+	}
+}
+
+// The runner sets the variables in its .env file over the container's, so a line there
+// replaces the hook with the trust gate. The provider cannot see that file, so the
+// entrypoint does not start a runner with a dependency cache then.
+func TestEntrypointRefusesAnEnvFileThatReplacesTheHook(t *testing.T) {
+	requireBash(t)
+	const own = "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/own/hook.sh"
+	mounted := map[string]string{"GARM_DEP_CACHE_DIR": "/opt/dep-cache"}
+	none := map[string]string{}
+	for name, tt := range map[string]struct {
+		file    string // "-" writes no file
+		env     map[string]string
+		refused bool
+	}{
+		"another hook":                  {"LANG=C.UTF-8\n" + own + "\n", mounted, true},
+		"no trailing newline":           {own, mounted, true},
+		"an empty value":                {"ACTIONS_RUNNER_HOOK_JOB_STARTED=\n", mounted, true},
+		"a carriage return ends a line": {"LANG=C.UTF-8\r" + own + "\r", mounted, true},
+		"a byte order mark in front":    {"\ufeff" + own + "\n", mounted, true},
+		"UTF-16":                        {utf16LE("\ufeff" + own + "\n"), mounted, true},
+		"UTF-16 without a cache":        {utf16LE("\ufeff" + own + "\n"), none, false},
+		"no dependency cache":           {own + "\n", none, false},
+		"no file":                       {"-", mounted, false},
+		"an empty file":                 {"", mounted, false},
+		"other variables only":          {"LANG=C.UTF-8\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/own/hook.sh\n", mounted, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			script, file := filepath.Join(dir, "check.sh"), filepath.Join(dir, ".env")
+			if tt.file != "-" {
+				mustWrite(t, file, tt.file)
+			}
+			mustWrite(t, script, "source "+shellQuote(entrypointPath(t))+"\nrefuse_replaced_hook "+shellQuote(file)+"\necho started\n")
+			r := runHook(t, script, tt.env)
+			if !tt.refused {
+				r.wantCode(t, 0)
+				r.mustHave(t, "started\n")
+				return
+			}
+			r.wantCode(t, 1)
+			r.mustHave(t, "[entrypoint] ", "ACTIONS_RUNNER_HOOK_JOB_STARTED", file)
+			r.mustNotHave(t, "started\n")
+		})
+	}
+}
+
+// utf16LE encodes ASCII text and a byte order mark the way a Windows editor saves it.
+func utf16LE(s string) string {
+	var b strings.Builder
+	for _, u := range utf16.Encode([]rune(s)) {
+		b.WriteByte(byte(u))
+		b.WriteByte(byte(u >> 8))
+	}
+	return b.String()
+}
+
+// The entrypoint makes that check before it registers or starts a runner.
+func TestEntrypointChecksTheEnvFileFirst(t *testing.T) {
+	raw, err := os.ReadFile(entrypointPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, main, _ := strings.Cut(string(raw), "\nmain() {\n")
+	check := strings.Index(main, "\n  refuse_replaced_hook \"${RUNNER_DIR}/.env\"\n")
+	register := strings.Index(main, "\n    install_jit_credentials\n")
+	if check < 0 || register < 0 || check > register {
+		t.Errorf("main checks .env at %d and installs the credentials at %d", check, register)
 	}
 }
 
@@ -378,11 +457,7 @@ func TestDispatcherFailsClosedOnABadConf(t *testing.T) {
 				d, dropins := stageDepCache(t, traceCheck("dep-cache"))
 				addCheck(t, dropins, "10-probe.sh", traceCheck("dropin"))
 				prepareBadConf(t, d, tc)
-				r := runHook(t, d, env)
-				r.wantCode(t, 1)
-				if got := r.linesWithPrefix(depConfigTitle); len(got) != 1 {
-					t.Fatalf("mode %s: annotations = %q, want one config annotation\n%s", mode, got, r.out)
-				}
+				runJobWith(t, d, env, simOptions{}).mustBeRefused(t, depConfigAnnotation(d))
 				if got := readTrace(t, trace); len(got) != 0 {
 					t.Fatalf("mode %s: ran %v after a bad settings file", mode, got)
 				}
@@ -424,11 +499,7 @@ func TestTheGateIgnoresTheEnvironment(t *testing.T) {
 			d, _ := stage(t)
 			installDepCache(t, d)
 			writeConfFile(t, confPathFor(d), confBody(conf))
-			r := runHook(t, d, rest)
-			r.wantCode(t, 1)
-			if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation(o.want) {
-				t.Fatalf("dispatcher annotations = %q", got)
-			}
+			runJobWith(t, d, rest, simOptions{}).mustBeRefused(t, depGateAnnotation(o.want))
 		})
 	}
 }
@@ -438,9 +509,5 @@ func TestTheGateIgnoresTheEnvironment(t *testing.T) {
 func TestDispatcherMapsTheConfigReason(t *testing.T) {
 	_, env := gateEnv(t)
 	d, _ := stageDepCache(t, "echo 'Dependency cache: untrusted config'\nexit 20\n")
-	r := runDep(t, d, env)
-	r.wantCode(t, 1)
-	if got := r.linesWithPrefix(depConfigTitle); len(got) != 1 {
-		t.Fatalf("annotations = %q", got)
-	}
+	runJob(t, d, env).mustBeRefused(t, depConfigAnnotation(d))
 }

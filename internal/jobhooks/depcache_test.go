@@ -467,11 +467,20 @@ func TestDispatcherHandsGitHubEnvOnlyToThePreCheck(t *testing.T) {
 	}
 }
 
-// A hanging pre-check is cut off and leaves one fixed line. The limit is a constant,
-// so the test shortens it in its own copy.
+// A hanging pre-check is cut off and leaves one fixed line, and the job runs, also on
+// a pool with an active trust gate: the gate has passed the job by then. The limit is a
+// constant, so the test shortens it in its own copy.
 func TestDispatcherTimesOutTheDepCachePreCheck(t *testing.T) {
+	_, active := gateEnv(t)
+	for name, env := range map[string]map[string]string{"gate inactive": nil, "gate active": active} {
+		t.Run(name, func(t *testing.T) { checkPreCheckTimeout(t, env) })
+	}
+}
+
+func checkPreCheckTimeout(t *testing.T, env map[string]string) {
+	t.Helper()
 	requireTimeout(t)
-	d, _ := stageDepCache(t, "echo 'Dependency cache: redirected go'\nsleep 60\n")
+	d, _ := stageDepCache(t, "[ \"$1\" != gate ] || exit 0\necho 'Dependency cache: redirected go'\nsleep 60\n")
 	src, err := os.ReadFile(d)
 	if err != nil {
 		t.Fatal(err)
@@ -483,7 +492,7 @@ func TestDispatcherTimesOutTheDepCachePreCheck(t *testing.T) {
 	mustWrite(t, d, strings.Replace(string(src), shipped, "readonly DEP_CACHE_TIMEOUT_SECONDS=1\n", 1))
 
 	start := time.Now()
-	r := runDep(t, d, nil)
+	r := runDep(t, d, env)
 	if elapsed := time.Since(start); elapsed > 20*time.Second {
 		t.Errorf("a hanging pre-check held the hook for %s", elapsed)
 	}
@@ -492,6 +501,50 @@ func TestDispatcherTimesOutTheDepCachePreCheck(t *testing.T) {
 		t.Fatalf("lines = %q, want exactly %q", lines, depTimeoutLine)
 	}
 	r.mustNotHave(t, "::warning title=Dependency cache::")
+}
+
+// Each stage does its own part only, so the dispatcher can limit them separately: the
+// gate decides without touching the volume, and the pre-check decides nothing. Without
+// a known stage the script does both.
+func TestDepCacheStages(t *testing.T) {
+	for _, tt := range []struct {
+		stage          string
+		gates, prepare bool
+	}{
+		{"gate", true, false},
+		{"precheck", false, true},
+		{"", true, true},
+		{"other", true, true},
+	} {
+		t.Run("stage "+tt.stage, func(t *testing.T) {
+			run := func(event string) (result, depTree) {
+				tr := newDepTree(t)
+				env := tr.env("go")
+				env["GITHUB_EVENT_NAME"] = event
+				script := depCacheScript(t)
+				conf, rest := splitDepInputs(env)
+				writeConfFile(t, confPathFor(script), confBody(conf))
+				return runHook(t, script, rest, tt.stage), tr
+			}
+			r, tr := run("push")
+			r.wantCode(t, 0)
+			if got := isRealDir(t, filepath.Join(tr.cache, "go", "mod")); got != tt.prepare {
+				t.Errorf("a trusted job: the volume was prepared: %v, want %v", got, tt.prepare)
+			}
+			r, tr = run("issue_comment")
+			want, code := "", 0
+			if tt.gates {
+				want, code = "Dependency cache: untrusted event\n", 20
+			}
+			r.wantCode(t, code)
+			if r.out != want {
+				t.Errorf("an untrusted job: output %q, want %q", r.out, want)
+			}
+			if got := isRealDir(t, filepath.Join(tr.cache, "go", "mod")); got == tt.gates {
+				t.Errorf("an untrusted job: the volume was prepared: %v, want %v", got, !tt.gates)
+			}
+		})
+	}
 }
 
 // The shipped dispatcher with the shipped pre-check, end to end: a planted symlink

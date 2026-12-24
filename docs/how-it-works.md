@@ -111,20 +111,26 @@ Only Go is implemented in this release.
   an empty volume; the host GC round (`act`) empties the superseded ones.
 - **Trust tiers.** `extra_specs.cache_tier = "untrusted"` gives a pool its own
   toolcache, pnpm store and dependency cache. A trusted-tier pool (the
-  default) never mounts them.
-- **Trust gate.** On a trusted-tier pool, the job-started hook stops an
+  default) never mounts them. Tiers separate nothing on a
+  `privileged-sidecar` pool, whose jobs are root-equivalent on the host, and
+  the repository's diagnostic-log volume is shared read-write by both tiers.
+- **Trust gate.** On a trusted-tier pool, the job-started hook ends an
   untrusted job before its first step: an event outside `trusted_events`
   (which may list only triggers that need write access and the pull request
   events, so `pull_request_target`, `issue_comment`, `workflow_run` and the
   like always), a fork's pull request, a pull request event whose payload
   carries no pull request, a job whose actor or triggering actor is a
-  dependency bot, or a payload it cannot read. The job fails at "Set up
-  runner" with the annotation `Dependency cache trust gate`. Any branch of the
-  repository passes.
+  dependency bot, or a payload it cannot read. The hook stops the runner
+  process that would run the steps before it decides, and kills it when it
+  refuses the job, so not even a step with `if: always()` or an action's `pre:`
+  script runs. The job fails within seconds with an annotation that starts with
+  `Dependency cache trust gate`. Any branch of the repository passes. The
+  [config reference](config-reference.md#dep_cache-dependency-cache-experimental)
+  lists what the gate cannot do.
 - **Runner side.** The image's entrypoint hands the mounted directory to the
   runner user and, as root before the runner starts, writes the gate's
   settings to the root-owned, read-only `/etc/garm/dep-cache.conf`; the gate
-  reads only that file, never the environment, and fails every job when it is
+  reads only that file, never the environment, and ends every job when it is
   missing or malformed. After the gate, the fixed `dep-cache.sh` pre-check creates
   `go/mod` and `go/build`; if one is damaged (a symlink, not a directory,
   owned by someone else, without the runner user's read, write and search
@@ -152,7 +158,10 @@ runs-on: >-
 
 The expression mirrors the gate; keep its lists in step with `[dep_cache]`. A
 workflow without it keeps working for trusted triggers, and its untrusted ones
-fail at the gate, visibly, instead of sharing the trusted cache.
+fail at the gate, visibly, instead of sharing the trusted cache. Both pools on
+one host is a trade-off: a job in the other pool can cause the resource shortage
+in which [the gate cannot hold](config-reference.md#dep_cache-dependency-cache-experimental).
+Separate them where that risk matters.
 
 **Workflow inputs.** A `setup-*` action cannot tell that its cache directory is
 already persistent, and the provider cannot change a workflow. Every workflow
@@ -163,11 +172,12 @@ that runs on a `dep_cache` pool needs:
 | `actions/setup-go` | `cache: false` |
 | `actions/cache` | no step whose `path` is inside the dependency cache or names `GOMODCACHE` or `GOCACHE` |
 | any step | no `go clean -modcache` or `go clean -cache` |
+| `go test` of anything outside the module, such as a database or an API | `-count=1`, or the test can pass as `(cached)` without running ([why](config-reference.md#dep_cache-dependency-cache-experimental)) |
 
-A workflow that misses one still passes, but downloads the archive it does not
-need and may upload the whole persistent cache to GitHub. The provider cannot
-see step inputs, so the check is on the result. With a token that has
-`actions:read`:
+A workflow that misses one of the first two still passes, but downloads the
+archive it does not need and may upload the whole persistent cache to GitHub.
+The provider cannot see step inputs, so the check is on the result. With a
+token that has `actions:read`:
 
 ```sh
 gh cache list --repo <owner>/<repo>

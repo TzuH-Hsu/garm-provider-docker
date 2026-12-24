@@ -106,7 +106,7 @@ Entrypoint tuning, not part of the provider's contract:
    dependency cache settings (`GARM_DEP_CACHE_DIR`, `_TOOLS`, `_TIER`, `_UNTRUSTED`, `_TRUSTED_EVENTS`,
    `_UNTRUSTED_ACTORS`) to `/etc/garm/dep-cache.conf`, root-owned, mode `0444`, in a root-owned `0755` directory, on
    every runner, with empty values when there is no dependency cache. A value with a line break, or a file that
-   cannot be written, stops the entrypoint: the job-started hook fails every job without this file.
+   cannot be written, stops the entrypoint: the job-started hook ends every job without this file.
 3. **Install credentials.**
    - With JIT, link `/actions-runner/.runner`, `.credentials` and `.credentials_rsaparams` to the tmpfs files. Run
      no `config.sh`.
@@ -231,7 +231,7 @@ The shipped check is `10-pnpm-store.sh`. It reads the store from `pnpm_config_st
 
 | Value | Effect |
 |---|---|
-| `fail` (default; also unset or empty) | Each finding is printed as an error annotation. After all checks have run, the hook exits 1. "Set up runner" fails, no step runs, and the job is red. |
+| `fail` (default; also unset or empty) | Each finding is printed as an error annotation. After all checks have run, the hook exits 1. "Set up runner" fails and the job is red. Its steps are skipped, except those the runner also runs in a failed job: steps with `if: always()` or `if: failure()`, and the `pre:` scripts of actions. |
 | `warn` | Each finding is printed as a warning annotation, and the job runs. |
 | `off` | No check runs. |
 
@@ -264,11 +264,12 @@ or `python3` to read the event payload. It prints one plain line and never fails
 never attests, so the slot is wiped before every job. This is defense in depth, not a boundary.
 
 **The dependency cache trust gate and pre-check (experimental).** `dep-cache.sh` also sits next to the
-dispatcher, and the dispatcher runs it after `slot-trust.sh`, before any check and whatever `GARM_JOB_HOOKS` says,
-under a 10 second timeout. Both read their settings only from `/etc/garm/dep-cache.conf`, which the entrypoint wrote
+dispatcher, and the dispatcher runs it before any check and whatever `GARM_JOB_HOOKS` says: `dep-cache.sh gate`
+first of all, under a 30 second timeout, and `dep-cache.sh precheck` after `slot-trust.sh`, under one of 10 seconds.
+Both read their settings only from `/etc/garm/dep-cache.conf`, which the entrypoint wrote
 as root before the runner started, never from the environment. The file must be a regular file owned by root that
 no one else can write, in a directory no one else can write, at most 8 KiB, with the header `garm-dep-cache v1` and
-exactly the six `key=value` lines in order, each value in its charset; otherwise the dispatcher fails the job at
+exactly the six `key=value` lines in order, each value in its charset; otherwise the dispatcher ends the job at
 once with a `Dependency cache trust gate` annotation that names the file, whether or not the runner has a
 dependency cache. With no mount point in the file, `dep-cache.sh` does nothing
 ([config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
@@ -276,7 +277,7 @@ dependency cache. With no mount point in the file, `dep-cache.sh` does nothing
 First comes the trust gate. Unless the file's tier is `untrusted` or its mode is `allow`, the job must have an event
 in the file's `trusted_events` and in the image's own list (`push`, `schedule`, `workflow_dispatch`,
 `merge_group`, `release`, `repository_dispatch`, `pull_request`, `pull_request_review`,
-`pull_request_review_comment`), an actor and a triggering actor outside `untrusted_actors`, and a readable event
+`pull_request_review_comment`), an actor and a triggering actor outside `untrusted_actors` (compared without regard to case), and a readable event
 payload. For `pull_request`, `pull_request_review` and `pull_request_review_comment` the payload must carry a
 `pull_request` object, and whenever it carries one, its head repository must be the repository itself. It reads the
 payload with `jq` or `python3` under a fixed `PATH`. The `GITHUB_*` variables it checks are set by the runner from
@@ -284,7 +285,28 @@ the job's `github` context; a workflow's `env:` does not reach the hook. An untr
 line, `Dependency cache: untrusted <reason>` (`config`, `event`, `actor`, `fork` or `payload`). While the gate is
 active the dispatcher lets the job run only on exit `0`: exit `20`, a timeout, a crash, any other status, or a
 missing `dep-cache.sh` prints one `::error title=Dependency cache trust gate::` annotation from a fixed template and
-exits 1 before any check, so no step runs.
+ends the job before any check.
+
+Ending the job takes more than a non-zero exit. The runner treats the hook as an ordinary step, and after it fails
+still runs every step whose condition holds: `if: always()` steps and the `pre:` scripts of actions. So the dispatcher
+looks up its ancestors in `/proc` and, before it does anything else, stops everything between itself and
+`Runner.Listener` with `SIGSTOP`; that is `Runner.Worker`, which would run the steps. When the gate lets the job pass, the
+dispatcher runs `slot-trust.sh` and then continues them. When it does not, the dispatcher kills them and exits only when
+they are dead. `Runner.Listener` then reports the job as failed, with the annotation's text, which the dispatcher also
+wrote to the Worker's stderr, and exits as after any job. So once the hook has stopped the Worker, no step of a refused
+job runs. If the dispatcher itself is killed after that, before it has continued the Worker, the Worker stays stopped,
+and the job looks busy until it is cancelled or times out; no step runs either. On a runner whose settings file says
+that there is no gate, the dispatcher does not stop the Worker.
+
+An image that starts the runner another way must keep these two process names and run the hook as the runner's own user:
+without a `Runner.Listener` above it the dispatcher stops and kills the topmost `Runner.Worker` above it, and without
+either every ancestor but PID 1, so that the container ends and GitHub shows a runner that lost contact instead of the
+reason.
+
+Do not set `ACTIONS_RUNNER_HOOK_JOB_STARTED` in `/actions-runner/.env` in an image for a pool with `dep_cache`, not even
+in a comment. The runner applies that file over the container's variables, which would replace this hook, so on a runner
+with a dependency cache the entrypoint exits with an error that names the file. It does the same when the file holds a
+NUL byte, as UTF-16 text does, because it cannot check such a file.
 
 Then the pre-check. For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory,
 not owned by the runner user, not readable, writable and searchable by it, or holds another user's entries where Go
@@ -292,8 +314,8 @@ writes (a step ran `sudo -E go`), it points that job's `GOMODCACHE` and `GOCACHE
 `$RUNNER_TEMP/garm-dep-cache/go/` through `$GITHUB_ENV`, and the dispatcher prints one fixed warning annotation. The
 owner search has a time limit, past which the cache counts as healthy. It is the only hook code that
 receives `GITHUB_ENV`, and it writes only those two names, each to a directory under `$RUNNER_TEMP`; a unit test
-pins this. The pre-check never fails the job. On a timeout while the gate is off the dispatcher prints
-`Dependency cache: pre-check timed out; tools run on the volume unchecked`.
+pins this. The pre-check never fails the job. On a timeout the dispatcher prints
+`Dependency cache: pre-check timed out; tools run on the volume unchecked`, whether the gate is on or off.
 
 **Adding a check in a derived image.** Copy a file into the directory, root-owned and not writable by the runner
 user, and leave the rest of the hook in place:
@@ -305,7 +327,10 @@ COPY --chmod=0755 20-my-check.sh /opt/garm/hooks/job-started.d/20-my-check.sh
 
 **Replacing the hook.** The path in `ACTIONS_RUNNER_HOOK_JOB_STARTED` must end in `.sh`, `.ps1` or `.js`. A value in
 the container's environment (an `ENV` line in a derived image, or a name the operator allowlists in
-`extra_env`) replaces ours, and then neither the dispatcher nor the pnpm check runs, unless your hook calls them.
+`extra_env`) replaces ours, and then neither the dispatcher nor the pnpm check runs, unless your hook calls them. Such a runner
+also gets no [dependency cache](../docs/config-reference.md#dep_cache-dependency-cache-experimental), even when your
+hook calls the dispatcher, because the provider cannot see that the trust gate still runs. To add a check and keep
+the cache, use a drop-in.
 An image built from another base does not carry the hook until it copies `common/hooks/` and sets the variable.
 
 ## Build

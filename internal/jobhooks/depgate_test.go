@@ -5,6 +5,7 @@ package jobhooks
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ const (
 // depGateAnnotation is the dispatcher's annotation for a reason.
 func depGateAnnotation(reason string) string {
 	return depGateTitle + "This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted (" +
-		reason + `), so it is stopped before its first step. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.`
+		reason + `), so the runner ends it before its first step, whatever the steps' conditions are. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.`
 }
 
 // mergedPR is the environment of a merged pull request's event, whose ref is the base
@@ -95,6 +96,12 @@ var gateCases = []gateCase{
 	{name: "empty trusted_events", env: map[string]string{"GARM_DEP_CACHE_TRUSTED_EVENTS": ""}, want: "event"},
 	{name: "dependabot", env: map[string]string{"GITHUB_ACTOR": "dependabot[bot]"}, want: "actor"},
 	{name: "rerun of a renovate job", env: map[string]string{"GITHUB_TRIGGERING_ACTOR": "renovate[bot]"}, want: "actor"},
+	{name: "GitHub logins ignore case: the actor", env: map[string]string{"GITHUB_ACTOR": "Dependabot[bot]"}, want: "actor"},
+	{name: "GitHub logins ignore case: the triggering actor", env: map[string]string{"GITHUB_TRIGGERING_ACTOR": "RENOVATE[BOT]"}, want: "actor"},
+	{name: "GitHub logins ignore case: the list", env: map[string]string{"GITHUB_ACTOR": "some-bot", "GARM_DEP_CACHE_UNTRUSTED_ACTORS": "renovate[bot] Some-Bot"}, want: "actor"},
+	{name: "a login that only contains a listed one", env: map[string]string{"GITHUB_ACTOR": "xdependabot[bot]"}},
+	{name: "brackets are not a pattern", env: map[string]string{"GITHUB_ACTOR": "dependabotb"}},
+	{name: "event names keep their case", env: map[string]string{"GITHUB_EVENT_NAME": "PUSH"}, want: "event"},
 	{name: "a bot removed from the list", env: map[string]string{"GITHUB_ACTOR": "dependabot[bot]", "GARM_DEP_CACHE_UNTRUSTED_ACTORS": "renovate[bot]"}},
 	{name: "missing payload", noFile: true, want: "payload"},
 	{name: "unparseable payload", payload: payloadBroken, want: "payload"},
@@ -161,6 +168,19 @@ func TestDepCacheGate(t *testing.T) {
 	}
 }
 
+// In a Turkish locale the lower case of "I" is not "i", so the comparison must not use
+// the job's locale.
+func TestDepCacheGateActorIgnoresTheLocale(t *testing.T) {
+	const locale = "tr_TR.UTF-8"
+	if out, err := exec.Command("locale", "-a").Output(); err != nil || !strings.Contains(string(out), locale+"\n") {
+		t.Skipf("the machine has no %s locale", locale)
+	}
+	r, tr := runGate(t, depCacheScript(t), gateCase{env: map[string]string{
+		"GITHUB_ACTOR": "IMAGE-BOT", "GARM_DEP_CACHE_UNTRUSTED_ACTORS": "image-bot", "LC_ALL": locale,
+	}})
+	checkGate(t, r, tr, "actor")
+}
+
 // The gate decides the same with either JSON reader, and fails closed with neither.
 func TestDepCacheGateJSONReaders(t *testing.T) {
 	base := []string{"mkdir", "head", "find"}
@@ -194,8 +214,9 @@ func gateEnv(t *testing.T) (trace string, env map[string]string) {
 	return trace, env
 }
 
-// While the gate is active, only exit 0 lets the job run; anything else fails it
-// with the fixed annotation and no drop-in runs, whatever GARM_JOB_HOOKS says.
+// While the gate is active, only exit 0 lets the job run; anything else ends it with
+// the fixed annotation, and neither a drop-in nor a step runs, whatever GARM_JOB_HOOKS
+// or the step's condition says.
 func TestDispatcherFailsClosedAtTheTrustGate(t *testing.T) {
 	tests := []struct {
 		name, body string
@@ -220,16 +241,12 @@ func TestDispatcherFailsClosedAtTheTrustGate(t *testing.T) {
 				env["GARM_JOB_HOOKS"] = mode
 				d, dropins := stageDepCache(t, tt.body)
 				addCheck(t, dropins, "10-probe.sh", traceCheck("dropin"))
-				r := runDep(t, d, env)
+				r := runJob(t, d, env)
 				if tt.want == "" {
-					r.wantCode(t, 0)
-					r.mustNotHave(t, depGateTitle)
+					r.mustRun(t)
 					continue
 				}
-				r.wantCode(t, 1)
-				if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation(tt.want) {
-					t.Fatalf("mode %s: annotations = %q, want [%q]", mode, got, depGateAnnotation(tt.want))
-				}
+				r.mustBeRefused(t, depGateAnnotation(tt.want))
 				r.mustNotHave(t, "Dependency cache: untrusted")
 				if got := readTrace(t, trace); len(got) != 0 {
 					t.Fatalf("mode %s: drop-ins ran after the gate stopped the job: %v", mode, got)
@@ -252,31 +269,25 @@ func TestDispatcherIgnoresTheGateStatusWhenInactive(t *testing.T) {
 			_, env := gateEnv(t)
 			edit(env)
 			d, _ := stageDepCache(t, "echo 'Dependency cache: untrusted fork'\nexit 20\n")
-			r := runDep(t, d, env)
-			r.wantCode(t, 0)
-			r.mustNotHave(t, depGateTitle, "Dependency cache: untrusted")
+			r := runJob(t, d, env)
+			r.mustRun(t)
+			r.mustNotHave(t, "Dependency cache: untrusted")
 		})
 	}
 }
 
-// A missing dep-cache.sh fails the job while the gate is active, and is skipped
+// A missing dep-cache.sh refuses the job while the gate is active, and is skipped
 // otherwise.
 func TestDispatcherFailsClosedWithoutTheGateScript(t *testing.T) {
 	_, env := gateEnv(t)
 	d, _ := stage(t)
-	r := runDep(t, d, env)
-	r.wantCode(t, 1)
-	if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation("check_failed") {
-		t.Fatalf("annotations = %q", got)
-	}
+	runJob(t, d, env).mustBeRefused(t, depGateAnnotation("check_failed"))
 
 	env["GARM_DEP_CACHE_TIER"] = "untrusted"
-	r = runDep(t, d, env)
-	r.wantCode(t, 0)
-	r.mustNotHave(t, depGateTitle)
+	runJob(t, d, env).mustRun(t)
 }
 
-// A gate that times out fails the job.
+// A gate that times out refuses the job.
 func TestDispatcherFailsClosedWhenTheGateTimesOut(t *testing.T) {
 	requireTimeout(t)
 	_, env := gateEnv(t)
@@ -285,18 +296,18 @@ func TestDispatcherFailsClosedWhenTheGateTimesOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const shipped = "readonly DEP_CACHE_TIMEOUT_SECONDS=10\n"
-	mustWrite(t, d, strings.Replace(string(src), shipped, "readonly DEP_CACHE_TIMEOUT_SECONDS=1\n", 1))
-	r := runDep(t, d, env)
-	r.wantCode(t, 1)
-	if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation("check_failed") {
-		t.Fatalf("annotations = %q", got)
+	const shipped = "readonly DEP_GATE_TIMEOUT_SECONDS=30\n"
+	if strings.Count(string(src), shipped) != 1 {
+		t.Fatalf("the dispatcher no longer declares %q", strings.TrimSpace(shipped))
 	}
+	mustWrite(t, d, strings.Replace(string(src), shipped, "readonly DEP_GATE_TIMEOUT_SECONDS=1\n", 1))
+	r := runJob(t, d, env)
+	r.mustBeRefused(t, depGateAnnotation("check_failed"))
 	r.mustNotHave(t, depTimeoutLine)
 }
 
 // The shipped dispatcher with the shipped dep-cache.sh, end to end: a fork pull
-// request is stopped before its first step, and a same-repository one runs.
+// request ends before its first step, and a same-repository one runs.
 func TestShippedTrustGateThroughTheDispatcher(t *testing.T) {
 	requireBash(t)
 	root := t.TempDir()
@@ -309,17 +320,11 @@ func TestShippedTrustGateThroughTheDispatcher(t *testing.T) {
 	env := tr.env("go")
 	env["GITHUB_EVENT_NAME"] = "pull_request"
 	mustWrite(t, tr.payload, payloadForkPR)
-	r := runDep(t, d, env)
-	r.wantCode(t, 1)
-	if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation("fork") {
-		t.Fatalf("annotations = %q", got)
-	}
+	runJob(t, d, env).mustBeRefused(t, depGateAnnotation("fork"))
 	if entries, _ := os.ReadDir(tr.cache); len(entries) != 0 {
 		t.Fatalf("the volume was touched for a fork: %v", entries)
 	}
 
 	mustWrite(t, tr.payload, payloadSamePR)
-	r = runDep(t, d, env)
-	r.wantCode(t, 0)
-	r.mustNotHave(t, depGateTitle)
+	runJob(t, d, env).mustRun(t)
 }

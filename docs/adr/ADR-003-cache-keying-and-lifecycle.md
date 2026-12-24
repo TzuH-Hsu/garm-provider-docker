@@ -216,7 +216,9 @@ There is no daemon, so housekeeping runs on `CreateInstance` and `ListInstances`
   suffix `-u` to its name and the label `garm.docker/cache-tier=untrusted`, and `garm.docker/cache-tier` joins the
   identity labels, so selection by identity and post-pin revalidation never cross tiers: a volume without the label
   is trusted, and a trusted-tier create refuses one labelled untrusted, including when no trusted one exists. The
-  diagnostic-log and externals volumes are not tiered. An untrusted-tier toolcache or pnpm store whose pools are
+  diagnostic-log and externals volumes are not tiered: jobs of both tiers mount the repository's diagnostic logs
+  read-write. The tiers separate nothing on a `privileged-sidecar` pool, whose jobs are root-equivalent on the
+  host. An untrusted-tier toolcache or pnpm store whose pools are
   gone stays protected while its salt is current, as any cache here does.
 - **Dependency cache kind (ADR-008 phase 1, experimental, off by default).** A new cache kind, `deps`, holds Go's
   module and build caches:

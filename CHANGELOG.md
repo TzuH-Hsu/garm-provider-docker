@@ -25,17 +25,24 @@ Earlier versions are described on the
   rounds in `act` mode empty superseded volumes and warn when they pile up;
   those in their current epoch stay while a runner image is not pulled yet. A
   create that cannot use the cache goes on without it and logs the reason.
-  Workflows on such a pool need `cache: false` on `actions/setup-go`; see
+  Workflows on such a pool need `cache: false` on `actions/setup-go`, and
+  `-count=1` on Go tests of external services, because `GOCACHE` keeps test
+  results as well; see
   [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
   `pip`, `uv` and `npm` are specified but rejected in this release.
 - A trust gate for the dependency cache. On a trusted-tier `dep_cache` pool,
   with the default `[dep_cache] untrusted = "fail"`, the runner images'
-  job-started hook fails a job at "Set up runner", before any step, when its
+  job-started hook ends a job before its first step when its
   event is not in `trusted_events`, its actor or triggering actor is in
   `untrusted_actors` (Dependabot and Renovate by default), it is a fork's pull
   request, a pull request event's payload carries no pull request, or its
-  event payload cannot be read; the gate failing itself fails the job too. It
-  runs whatever `job_hooks` says. `trusted_events` may list only `push`,
+  event payload cannot be read; the gate failing itself ends the job too. The
+  runner runs `if: always()` steps and the `pre:` scripts of actions after a
+  failed hook, so the hook stops `Runner.Worker` before it decides and kills it
+  to refuse a job, instead of only failing; the job fails within seconds with
+  the reason as its annotation. A hook that is itself killed first, for example
+  when memory runs out, leaves a job that looks busy until it is cancelled or
+  times out, and runs no step. The gate runs whatever `job_hooks` says. `trusted_events` may list only `push`,
   `schedule`, `workflow_dispatch`, `merge_group`, `release`,
   `repository_dispatch`, `pull_request`, `pull_request_review` and
   `pull_request_review_comment`; the loader, the schema and the runner image
@@ -43,13 +50,21 @@ Earlier versions are described on the
   `workflow_run` included. The gate reads its settings only from
   `/etc/garm/dep-cache.conf`, which the entrypoint writes as root before the
   runner starts, root-owned and read-only, never from the environment; the
-  hook fails every job on a runner whose file is missing or malformed, and the
+  hook ends every job on a runner whose file is missing or malformed, and the
   entrypoint refuses to start when it cannot write the file. Route untrusted
   triggers to a pool with `cache_tier = "untrusted"` or without `dep_cache`.
+  A runner that does not run the stock job-started hook, because the pool's
+  `extra_env` or the image sets another `ACTIONS_RUNNER_HOOK_JOB_STARTED`,
+  gets no dependency cache, and `ValidatePoolInfo` rejects such a pool. A
+  runner with a dependency cache whose image sets that variable in
+  `/actions-runner/.env`, which the provider cannot see, does not start.
 - `extra_specs.cache_tier` (`trusted`, the default, or `untrusted`). An
   untrusted-tier pool gets its own toolcache, pnpm store and dependency cache,
   named with `-u` and labelled `garm.docker/cache-tier=untrusted`, which no
   trusted-tier pool mounts. Trusted-tier volumes keep their names and labels.
+  Tiers separate nothing on `privileged-sidecar` pools, whose jobs are
+  root-equivalent on the host, and jobs of both tiers share the repository's
+  diagnostic-log volume read-write.
 - The runner images carry the `garm.docker/dep-cache` label and a
   `dep-cache.sh` hook that holds the trust gate and moves a damaged tool
   directory to a job-local one.
@@ -65,6 +80,11 @@ Earlier versions are described on the
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
   pre-check receives `GITHUB_ENV`.
+- The documentation of `job_hooks = "fail"` no longer says that no step runs
+  after a check found damage. The job fails, and the runner still runs the
+  steps that run in a failed job: those with `if: always()` or
+  `if: failure()`, and the `pre:` scripts of actions. The behaviour has not
+  changed.
 
 ## [0.2.19] - 2026-12-24
 

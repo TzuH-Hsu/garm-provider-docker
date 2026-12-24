@@ -26,10 +26,14 @@
 package verify
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // chromeLibs are sonames that Chrome for Testing links against and that the base
@@ -105,10 +109,15 @@ func verifyJobStartedHooks(t *testing.T, tag string) {
 	if err != nil || strings.TrimSpace(conf) != "root:root 755\nroot:root 444" {
 		t.Errorf("dependency cache settings: %v\n%s, want root:root 755 and root:root 444", err, conf)
 	}
-	// Without the file the hook fails every job.
-	if out, err := dockerTry("run", "--rm", "--user", "runner", "--entrypoint", "bash", tag, "-c", plant+"run"); err == nil ||
-		!strings.Contains(out, "::error title=Dependency cache trust gate::The runner's dependency cache settings") {
-		t.Errorf("hook did not fail closed without the dependency cache settings: %v\n%s", err, out)
+	// Without the file the hook refuses every job: it kills the shell that started it,
+	// which ends the container, so only what it wrote to that shell's stderr before the
+	// kill is certain to be seen. The shell must not be PID 1: that ignores signals from
+	// inside its container, and the hook would wait for its death for good.
+	if out, err := dockerTryNamed(t, time.Minute, "garm-verify-refusing-hook", "--init", "--user", "runner",
+		"--entrypoint", "bash", tag, "-c", plant+"run; echo the shell goes on"); err == nil ||
+		!strings.Contains(out, "Dependency cache trust gate: The runner's dependency cache settings") ||
+		strings.Contains(out, "the shell goes on") {
+		t.Errorf("hook did not refuse the job without the dependency cache settings: %v\n%s", err, out)
 	}
 	if out, err := runner("run"); err != nil {
 		t.Errorf("hook failed on a healthy store: %v\n%s", err, out)
@@ -127,6 +136,21 @@ func verifyJobStartedHooks(t *testing.T, tag string) {
 	if !strings.Contains(out, "::warning title=Job-started check found damage%3A pnpm-store::") || strings.Contains(out, "::error") {
 		t.Errorf("warn mode must annotate with a warning only:\n%s", out)
 	}
+}
+
+// dockerTryNamed is dockerTry for a "docker run" that could hang: it gives up after
+// limit and removes the container.
+func dockerTryNamed(t *testing.T, limit time.Duration, name string, args ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	name = fmt.Sprintf("%s-%d", name, os.Getpid())
+	out, err := exec.CommandContext(ctx, "docker", append([]string{"run", "--rm", "--name", name}, args...)...).CombinedOutput()
+	if ctx.Err() != nil {
+		_, _ = dockerTry("rm", "-f", name)
+		return string(out), fmt.Errorf("no end within %s: %w", limit, ctx.Err())
+	}
+	return string(out), err
 }
 
 // verifyGitLFSFilters checks that Git LFS is registered system-wide, as on

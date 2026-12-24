@@ -6,9 +6,11 @@
 //
 //	go test -tags dockerverify -v -timeout 25m -run TestVerifyDepCache ./internal/verify/
 //
-// Only a job is simulated: simjob.sh runs the job-started hook and then a step, with
-// the environment the runner gives each. Whether GitHub's own events carry what the
-// gate expects is the live gate's to show.
+// Only a job is simulated: simjob.sh stands in for Runner.Listener and Runner.Worker,
+// and runs the job-started hook and then the steps, with the environment the runner
+// gives each and under the conditions the runner applies: a pre: script and an always()
+// step run after a failed hook too. Whether GitHub's own events carry what the gate
+// expects, and what GitHub shows of a job the gate ended, is the live gate's to show.
 //
 // The provider runs with [host_gc] mode = "act", which rotation needs, scoped to this
 // run's controller ID. No volume can be wiped here, because the shortest grace is
@@ -23,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,8 +41,10 @@ const (
 	depCacheConfFile = "/etc/garm/dep-cache.conf"
 	depTrustedSpecs  = `{"dep_cache":["go"]}`
 
-	// simHookFailedExit is simjob.sh's exit status when the hook stops the job.
-	simHookFailedExit = 90
+	// simWorkerKilledExit is simjob.sh's exit status when the hook ended the job by
+	// killing the Worker. A hook that only fails makes it 90, after the pre: script and
+	// the always() step ran.
+	simWorkerKilledExit = 91
 
 	depPushPayload   = `{"repository":{"full_name":"o/r"}}`
 	depSameRepoPR    = `{"repository":{"full_name":"o/r"},"pull_request":{"head":{"repo":{"full_name":"o/r"}}}}`
@@ -189,14 +194,21 @@ func (l depLab) mustRun(t *testing.T, name string, j simJob) string {
 	return out
 }
 
-// mustStop runs a job the trust gate must stop for reason, before its first step.
+// mustStop runs a job the trust gate must end for reason, before any step runs,
+// whatever the step's condition, and with the reason left for the Listener to report.
 func (l depLab) mustStop(t *testing.T, name, reason string, j simJob) {
 	t.Helper()
 	j.step = "echo STEP-RAN"
 	out, code := l.run(name, j)
-	if code != simHookFailedExit || strings.Contains(out, "STEP-RAN") ||
-		!strings.Contains(out, "::error title=Dependency cache trust gate::") || !strings.Contains(out, "("+reason+")") {
-		t.Errorf("exit=%d, want the gate to stop the job with reason %q before any step:\n%s", code, reason, out)
+	if code != simWorkerKilledExit || strings.Contains(out, "-RAN") {
+		t.Errorf("exit=%d, want the gate to end the job before any step:\n%s", code, out)
+	}
+	for _, prefix := range []string{"::error title=Dependency cache trust gate::", "job annotation: Dependency cache trust gate: "} {
+		if !slices.ContainsFunc(strings.Split(out, "\n"), func(l string) bool {
+			return strings.HasPrefix(l, prefix) && strings.Contains(l, "("+reason+")")
+		}) {
+			t.Errorf("no line starts with %q and names the reason %q:\n%s", prefix, reason, out)
+		}
 	}
 }
 
@@ -243,6 +255,11 @@ func verifyDepGateStops(t *testing.T, lab depLab) {
 	// job_hooks = "off" turns the damage checks off, not the gate.
 	lab.create(t, "depcache-hooksoff", `{"dep_cache":["go"],"job_hooks":"off"}`)
 	lab.mustStop(t, "depcache-hooksoff", "fork", simJob{event: "pull_request", payload: depForkPR})
+	// A gate that cannot decide ends the job as well, even a trusted one.
+	dockerOut(t, "exec", "-u", "root", "depcache-hooksoff", "rm", "/opt/garm/hooks/dep-cache.sh")
+	lab.mustStop(t, "depcache-hooksoff", "check_failed", simJob{})
+	dockerOut(t, "exec", "-u", "root", "depcache-hooksoff", "rm", depCacheConfFile)
+	lab.mustStop(t, "depcache-hooksoff", depCacheConfFile, simJob{})
 
 	if out := dockerOut(t, "exec", "depcache-a", "ls", "-A", depCacheDir); out != "" {
 		t.Errorf("a stopped job changed the volume: %q", out)

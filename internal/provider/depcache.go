@@ -24,9 +24,13 @@ const (
 // known only at create time, so the create falls back to no volume and does not fail
 // (ADR-008, Configuration).
 const (
-	depReasonCeiling           = "ceiling"
-	depReasonScope             = "scope"
-	depReasonImageLabel        = "image_label"
+	depReasonCeiling    = "ceiling"
+	depReasonScope      = "scope"
+	depReasonImageLabel = "image_label"
+	// depReasonJobStartedHook is a runner whose job-started hook is not the images'
+	// dispatcher, because the pool's extra_env or the image names another one or none:
+	// nothing would keep an untrusted job off the volume.
+	depReasonJobStartedHook    = "job_started_hook"
 	depReasonHostGCUnavailable = "host_gc_unavailable"
 	// depReasonNoPoolID is a pool-scoped cache whose bootstrap names no pool: without
 	// a pool key the volume could only be shared by every pool, which is what the
@@ -53,6 +57,7 @@ type depCacheRequest struct {
 	runnerImage string
 	tools       []string
 	tier        spec.CacheTier
+	extraEnv    map[string]string
 	nonce       string
 }
 
@@ -76,12 +81,16 @@ func (p *Provider) planDepCache(ctx context.Context, req depCacheRequest) (depCa
 		return depCachePlan{}, nil
 	}
 
-	labels, imageID, err := p.runnerImageLabels(ctx, req.runnerImage)
+	image, err := p.inspectRunnerImage(ctx, req.runnerImage)
 	if err != nil {
 		return depCachePlan{}, err
 	}
-	if !spec.RunnerDepCacheCapable(labels) {
+	if !spec.RunnerDepCacheCapable(image.labels) {
 		p.logDepCacheIneligible(ctx, req, depReasonImageLabel)
+		return depCachePlan{}, nil
+	}
+	if !spec.RunsStockJobStartedHook(image.env, req.extraEnv) {
+		p.logDepCacheIneligible(ctx, req, depReasonJobStartedHook)
 		return depCachePlan{}, nil
 	}
 	rotate := dc.RotateDaysFor(req.tier.Untrusted())
@@ -89,7 +98,7 @@ func (p *Provider) planDepCache(ctx context.Context, req depCacheRequest) (depCa
 		p.logDepCacheIneligible(ctx, req, depReasonHostGCUnavailable)
 		return depCachePlan{}, nil
 	}
-	osKey, err := spec.RunnerOSKey(labels, imageID)
+	osKey, err := spec.RunnerOSKey(image.labels, image.id)
 	if err != nil {
 		return depCachePlan{}, fmt.Errorf("runner image %q: %w", req.runnerImage, err)
 	}
@@ -215,15 +224,21 @@ func (p *Provider) logDepCacheIneligible(ctx context.Context, req depCacheReques
 		"rotate_days", p.cfg.DepCache.RotateDaysFor(req.tier.Untrusted()))
 }
 
-// runnerImageLabels returns the labels and content ID of the locally present runner
-// image.
-func (p *Provider) runnerImageLabels(ctx context.Context, runnerImage string) (map[string]string, string, error) {
+// runnerImageInfo is what planDepCache reads from the runner image.
+type runnerImageInfo struct {
+	id     string
+	labels map[string]string
+	env    []string
+}
+
+// inspectRunnerImage reads the locally present runner image.
+func (p *Provider) inspectRunnerImage(ctx context.Context, runnerImage string) (runnerImageInfo, error) {
 	insp, _, err := p.cli.ImageInspectWithRaw(ctx, runnerImage)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to inspect runner image %q for its dependency cache label: %w", runnerImage, err)
+		return runnerImageInfo{}, fmt.Errorf("failed to inspect runner image %q for its dependency cache support: %w", runnerImage, err)
 	}
 	if insp.Config == nil {
-		return nil, insp.ID, nil
+		return runnerImageInfo{id: insp.ID}, nil
 	}
-	return insp.Config.Labels, insp.ID, nil
+	return runnerImageInfo{id: insp.ID, labels: insp.Config.Labels, env: insp.Config.Env}, nil
 }

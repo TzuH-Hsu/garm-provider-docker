@@ -186,6 +186,31 @@ func RunnerDepCacheCapable(imageLabels map[string]string) bool {
 	return imageLabels[LabelDepCacheCapability] == "1"
 }
 
+// JobStartedHookEnv is the variable that names the script the runner runs before a
+// job's first step, and JobStartedHookPath the runner images' own dispatcher, which
+// their ENV points it at (ADR-002). The dispatcher runs the dependency cache's trust
+// gate and pre-check.
+const (
+	JobStartedHookEnv  = "ACTIONS_RUNNER_HOOK_JOB_STARTED"
+	JobStartedHookPath = "/opt/garm/hooks/job-started.sh"
+)
+
+// RunsStockJobStartedHook reports whether a runner with this image environment and
+// this pool environment, which wins over the image's as it does in Docker, runs the
+// images' dispatcher. With any other hook, or none, nothing gates the dependency cache.
+func RunsStockJobStartedHook(imageEnv []string, poolEnv map[string]string) bool {
+	if v, ok := poolEnv[JobStartedHookEnv]; ok {
+		return v == JobStartedHookPath
+	}
+	hook := ""
+	for _, kv := range imageEnv {
+		if v, ok := strings.CutPrefix(kv, JobStartedHookEnv+"="); ok {
+			hook = v
+		}
+	}
+	return hook == JobStartedHookPath
+}
+
 // DepCacheGate is what the job-started trust gate needs (ADR-008, Trust gate): the
 // pool's tier, [dep_cache].untrusted ("fail" or "allow") and the two trust lists. The
 // gate is active on the trusted tier unless Untrusted is "allow".

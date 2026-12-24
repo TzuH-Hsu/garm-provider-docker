@@ -20,6 +20,9 @@ import (
 
 const depCacheTestImage = "ghcr.io/example/runner@sha256:deadbeef"
 
+// stockHookEnv is the environment of a runner image that runs the stock job-started hook.
+var stockHookEnv = []string{"PATH=/usr/bin", "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh"}
+
 // newDepCacheProvider is newCacheProvider with [dep_cache] on for go at a 30-day
 // rotation, host GC in act mode with a config path, a reaping PID 1, a capable runner
 // image and a settable daemon clock.
@@ -30,6 +33,7 @@ func newDepCacheProvider(t *testing.T) (*Provider, *docker.FakeClient, *testCloc
 		spec.LabelOSRelease:          testOSKey,
 		spec.LabelDepCacheCapability: "1",
 	}
+	fake.ImageEnv[depCacheTestImage] = stockHookEnv
 	fake.PresentImages[depCacheTestImage] = true
 	dc := config.DefaultDepCache()
 	dc.Enabled = true
@@ -206,6 +210,23 @@ func TestDependencyCacheIneligibleCreates(t *testing.T) {
 		{name: "image with another capability value", setup: func(_ *testing.T, _ *Provider, fake *docker.FakeClient) {
 			fake.ImageLabels[depCacheTestImage] = map[string]string{spec.LabelOSRelease: testOSKey, spec.LabelDepCacheCapability: "true"}
 		}},
+		// Without the stock dispatcher nothing gates the volume (ADR-008, Trust gate).
+		{name: "pool sets its own job-started hook",
+			specs: `{"dep_cache": ["go"], "extra_env": {"ACTIONS_RUNNER_HOOK_JOB_STARTED": "/opt/own/hook.sh"}}`,
+			setup: func(_ *testing.T, p *Provider, _ *docker.FakeClient) {
+				p.cfg.ExtraSpecs.AllowedEnv = []string{"ACTIONS_RUNNER_HOOK_JOB_STARTED"}
+			}},
+		{name: "pool empties the job-started hook",
+			specs: `{"dep_cache": ["go"], "extra_env": {"ACTIONS_RUNNER_HOOK_JOB_STARTED": ""}}`,
+			setup: func(_ *testing.T, p *Provider, _ *docker.FakeClient) {
+				p.cfg.ExtraSpecs.AllowedEnv = []string{"ACTIONS_RUNNER_HOOK_JOB_STARTED"}
+			}},
+		{name: "image with its own job-started hook", setup: func(_ *testing.T, _ *Provider, fake *docker.FakeClient) {
+			fake.ImageEnv[depCacheTestImage] = []string{"ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/own/hook.sh"}
+		}},
+		{name: "image without a job-started hook", setup: func(_ *testing.T, _ *Provider, fake *docker.FakeClient) {
+			fake.ImageEnv[depCacheTestImage] = nil
+		}},
 		{name: "rotation on, host GC in log mode", setup: func(_ *testing.T, p *Provider, _ *docker.FakeClient) {
 			p.cfg.HostGC.Mode = config.HostGCModeLog
 		}},
@@ -282,6 +303,7 @@ func TestDependencyCacheVolumeKeys(t *testing.T) {
 	defer srv.Close()
 	p, fake, clk := newDepCacheProvider(t)
 	fake.ImageLabels[resoluteImage] = map[string]string{spec.LabelOSRelease: "ubuntu-26.04", spec.LabelDepCacheCapability: "1"}
+	fake.ImageEnv[resoluteImage] = stockHookEnv
 	fake.PresentImages[resoluteImage] = true
 	p.cfg.Flavors = map[string]config.Flavor{"resolute": {RunnerImage: resoluteImage}}
 

@@ -31,7 +31,7 @@ const (
 
 // [dep_cache].untrusted values (ADR-008, Trust gate).
 const (
-	// DepCacheUntrustedFail stops an untrusted job on a trusted-tier pool before its
+	// DepCacheUntrustedFail ends an untrusted job on a trusted-tier pool before its
 	// first step. The default.
 	DepCacheUntrustedFail = "fail"
 	// DepCacheUntrustedAllow turns the gate off for the provider entry.
@@ -99,7 +99,7 @@ type DepCache struct {
 	AllowOrgShared bool `toml:"allow_org_shared"`
 
 	// Untrusted is "fail" (default): on a trusted-tier pool the job-started trust gate
-	// stops an untrusted job before its first step. "allow" turns the gate off.
+	// ends an untrusted job before its first step. "allow" turns the gate off.
 	Untrusted string `toml:"untrusted"`
 
 	// TrustedEvents and UntrustedActors are the gate's rule, with the semantics of

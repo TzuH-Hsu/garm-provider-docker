@@ -328,7 +328,7 @@ dep_cache_conf_content() {
 # able to steer; the file is written here, as root, before the runner starts, so no
 # job can have touched it, and it is root-owned and read-only, in a root-owned
 # directory, so no job can change it. The replacement is atomic. Fails CLOSED: the
-# hooks fail every job of a runner without a valid file, so a runner that cannot
+# hooks end every job of a runner without a valid file, so a runner that cannot
 # write it never starts.
 write_dep_cache_conf() {
   local dir="${DEP_CACHE_CONF%/*}" content tmp
@@ -347,6 +347,28 @@ write_dep_cache_conf() {
     fail "could not write the dependency cache settings to ${DEP_CACHE_CONF}"
   fi
   log "wrote the dependency cache settings to ${DEP_CACHE_CONF}"
+}
+
+# refuse_replaced_hook FILE stops a runner with a dependency cache when FILE, the
+# runner's .env, sets ACTIONS_RUNNER_HOOK_JOB_STARTED. The runner sets the variables in
+# that file over the container's own, so an image built on this one could replace the
+# hook with the trust gate where the provider cannot see it (ADR-008). It looks for the
+# name anywhere in the file, and so does not depend on how the runner splits lines; a
+# comment that sets the variable counts too. The runner also reads UTF-16, in which that
+# search finds nothing, so a file with a NUL byte is refused as well. No-op without a
+# dependency cache.
+refuse_replaced_hook() {
+  local file="$1" name="ACTIONS_RUNNER_HOOK_JOB_STARTED" nuls rc=0
+  [[ -n "${GARM_DEP_CACHE_DIR:-}" && -f "${file}" ]] || return 0
+  nuls="$(LC_ALL=C tr -dc '\000' <"${file}" | wc -c)" || nuls=""
+  [[ "${nuls}" =~ ^[[:space:]]*0$ ]] \
+    || fail "${file} holds a NUL byte, as UTF-16 text does, or could not be read, so it cannot be checked for ${name}; save it as UTF-8 in the image, or use a pool without dep_cache"
+  grep -qF -- "${name}=" "${file}" || rc=$?
+  case "${rc}" in
+    0) fail "${file} sets ${name}, which replaces the hook with the dependency cache trust gate; remove that line from the image, or use a pool without dep_cache" ;;
+    1) return 0 ;;
+    *) fail "could not read ${file} to check that it does not set ${name}" ;;
+  esac
 }
 
 # raise_nofile_soft_limit lifts the open-file soft limit (RLIMIT_NOFILE) toward
@@ -688,6 +710,10 @@ main() {
 
   # Own the dependency cache mount point (if any); nothing inside it (ADR-008).
   prepare_dep_cache
+
+  # Refuse to start a runner whose .env replaces the hook with the trust gate
+  # (ADR-008). No-op when GARM_DEP_CACHE_DIR is unset.
+  refuse_replaced_hook "${RUNNER_DIR}/.env"
 
   # Write the settings the dependency cache trust gate reads, root-owned and
   # read-only, before the runner (and so any job) starts (ADR-008).

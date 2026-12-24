@@ -103,7 +103,7 @@
     "job_hooks": {
       "type": "string",
       "enum": ["", "fail", "warn", "off"],
-      "description": "Default job-hook mode: what the runner image's job-started hook does when one of its checks finds damage (ADR-002), such as a 0-byte pnpm binary in the repository's persistent pnpm store. \"fail\" (the default; an empty string means the same) stops the job before its first step, \"warn\" prints the finding and runs the job, \"off\" skips the checks. A pool may override it with extra_specs.job_hooks. No allowed_* ceiling applies. The provider passes the resolved value to the runner as GARM_JOB_HOOKS."
+      "description": "Default job-hook mode: what the runner image's job-started hook does when one of its checks finds damage (ADR-002), such as a 0-byte pnpm binary in the repository's persistent pnpm store. \"fail\" (the default; an empty string means the same) fails the job before its first step, after which GitHub still runs steps with if: always() or if: failure() and the pre: scripts of actions, \"warn\" prints the finding and runs the job, \"off\" skips the checks. A pool may override it with extra_specs.job_hooks. No allowed_* ceiling applies. The provider passes the resolved value to the runner as GARM_JOB_HOOKS."
     },
     "storage_driver": {
       "type": "string",
@@ -198,9 +198,9 @@
         "untrusted_rotate_days": { "type": "integer", "minimum": 7, "maximum": 365, "description": "Untrusted tier's rotation period in days. Default 7. Never off; an untrusted-tier dep_cache pool needs [host_gc].mode = \"act\"." },
         "scope": { "type": "string", "enum": ["repository", "pool"], "description": "Default \"repository\": one volume per repository, OS release and tier. \"pool\" also keys it by pool." },
         "allow_org_shared": { "type": "boolean", "description": "Default false. Gives organization and enterprise pools a dependency cache; needs [cache].allow_org_shared = true." },
-        "untrusted": { "type": "string", "enum": ["fail", "allow"], "description": "Default \"fail\": on a trusted-tier pool, an untrusted job fails at Set up runner before its first step. \"allow\" turns the trust gate off for this provider entry." },
+        "untrusted": { "type": "string", "enum": ["fail", "allow"], "description": "Default \"fail\": on a trusted-tier pool, the runner image ends an untrusted job before its first step, whatever the steps' conditions are. \"allow\" turns the trust gate off for this provider entry." },
         "trusted_events": { "type": "array", "maxItems": 32, "items": { "type": "string", "enum": ["push", "schedule", "workflow_dispatch", "merge_group", "release", "repository_dispatch", "pull_request", "pull_request_review", "pull_request_review_comment"] }, "description": "GitHub Actions events whose jobs pass the trust gate, on any branch of the repository; a pull request event must carry a pull request from the repository itself. Default [\"push\", \"schedule\", \"workflow_dispatch\", \"merge_group\", \"pull_request\"]. Only the events listed here may be named: a trigger that needs write access, or a pull request event whose payload the gate's fork test checks. Every other event (pull_request_target, issue_comment, issues, discussion, workflow_run, check_run, status and the rest) is refused." },
-        "untrusted_actors": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,62}(\\[bot\\])?$" }, "description": "Actors whose jobs never pass the trust gate, checked against both the actor and the triggering actor. Default [\"dependabot[bot]\", \"renovate[bot]\"]." }
+        "untrusted_actors": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,62}(\\[bot\\])?$" }, "description": "Actors whose jobs never pass the trust gate, checked against both the actor and the triggering actor, without regard to case. Default [\"dependabot[bot]\", \"renovate[bot]\"]." }
       }
     },
     "extra_specs": {
