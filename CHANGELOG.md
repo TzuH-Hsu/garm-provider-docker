@@ -10,6 +10,52 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Fixed
+
+- The host GC disk probe now reports one filesystem, `both`, when image layers
+  and volumes share one. Overlay gives each mount a filesystem ID of its own on
+  current kernels, so the probe listed such a disk twice, as `volumes` and
+  `layers`, and called the second reading advisory. The probe helper now also
+  makes a few empty directories in its own writable layer and checks that both
+  readings change together. When that is not shown (on btrfs, on a full disk, or
+  under very busy writers), the disk is still listed twice, as before. The
+  pressure level does not change
+  ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)).
+
+## [0.2.19] - 2026-12-24
+
+This release repairs the runner images of v0.2.18. The provider itself has not
+changed. If you use the runner images, move `runner_image` and every flavor to
+the images of this release.
+
+### Changed
+
+- The runner 2.339.1 in the v0.2.18 images no longer bundles Node 20. Actions
+  that declare `node20` run on Node 24, and the old opt-out
+  `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` is gone. The v0.2.18 notes did not
+  say so.
+
+### Fixed
+
+- The runner images have `npm` and `npx` in the runner's bundled Node again. The
+  base image deletes them, and the v0.2.18 images were the first with that base,
+  so a job that runs `pnpm/action-setup` without setting up Node.js first failed
+  there with `spawn npm ENOENT`. On the Noble image v6 of that action still needs
+  `actions/setup-node` before it, as with earlier releases, because the image's
+  Node 18 is too old for it. `corepack` in the bundled Node is not restored: use
+  `actions/setup-node`. The image build now fails when a documented tool is
+  missing, and the live gate runs `pnpm/action-setup`.
+
+## [0.2.18] - 2026-12-24
+
+Before you upgrade, check two things: `[dind_cache].trusted_events` accepts fewer
+events (see Security), and the runner images of earlier releases carry a runner
+version that GitHub retires by 2027-01-04 (see Changed).
+
+Known problem: in the runner images of this release, `pnpm/action-setup` fails
+with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
+`actions/setup-node` first, or use the images of v0.2.19.
+
 ### Added
 
 - Host space management, second phase: `[host_gc] mode = "act"` (opt-in; the
@@ -69,15 +115,6 @@ Earlier versions are described on the
   `host-gc run` names the cause and what to do, and
   [troubleshooting](docs/troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run)
   has the steps.
-- The host GC disk probe now reports one filesystem, `both`, when image layers
-  and volumes share one. Overlay gives each mount a filesystem ID of its own on
-  current kernels, so the probe listed such a disk twice, as `volumes` and
-  `layers`, and called the second reading advisory. The probe helper now also
-  makes a few empty directories in its own writable layer and checks that both
-  readings change together. When that is not shown (on btrfs, on a full disk, or
-  under very busy writers), the disk is still listed twice, as before. The
-  pressure level does not change
-  ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)).
 
 ### Security
 
@@ -426,7 +463,9 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.19...HEAD
+[0.2.19]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...v0.2.19
+[0.2.18]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...v0.2.15

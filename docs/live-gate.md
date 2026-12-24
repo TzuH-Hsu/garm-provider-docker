@@ -290,7 +290,10 @@ the scale set's name (or the pool's tags with `--pool`), and a job that does
 runner stays up long enough for Step 4's checks — this runner is
 single-job ephemeral by design, `ADR-002`; the `--dind` variant adds
 `docker run --rm hello-world`, a `docker build` step, a shared-workspace
-step and a published-port step). Then polls
+step and a published-port step). Every variant then calls the `npm` of the
+runner's bundled Node and runs `pnpm/action-setup`, which on the Resolute image
+uses that `npm` (on Noble the job sets up Node.js first, because the image's
+Node 18 is too old for the action). Then polls
 `docker ps --filter label=garm.docker/managed=true --filter label=garm.docker/role=runner` and GARM's runner list
 (`garm-cli scaleset runner list <id>`, the id looked up by name, or
 `SCALESET_ID`) every few seconds until you've triggered the workflow and a
