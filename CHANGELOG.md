@@ -53,7 +53,9 @@ Earlier versions are described on the
   triggers to a pool with `cache_tier = "untrusted"` or without `dep_cache`.
   A runner that does not run the stock job-started hook, because the pool's
   `extra_env` or the image sets another `ACTIONS_RUNNER_HOOK_JOB_STARTED`,
-  gets no dependency cache, and `ValidatePoolInfo` rejects such a pool.
+  gets no dependency cache, and `ValidatePoolInfo` rejects such a pool. A
+  runner with a dependency cache whose image sets that variable in
+  `/actions-runner/.env`, which the provider cannot see, does not start.
 - `extra_specs.cache_tier` (`trusted`, the default, or `untrusted`). An
   untrusted-tier pool gets its own toolcache, pnpm store and dependency cache,
   named with `-u` and labelled `garm.docker/cache-tier=untrusted`, which no

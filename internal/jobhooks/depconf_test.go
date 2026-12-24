@@ -187,9 +187,13 @@ func TestEntrypointWritesTheFileTheHooksRead(t *testing.T) {
 func entrypointConf(t *testing.T, env map[string]string) result {
 	t.Helper()
 	script := filepath.Join(t.TempDir(), "conf.sh")
-	ep := filepath.Join(repoRoot(t), "runner-images", "common", "entrypoint.sh")
-	mustWrite(t, script, "source "+shellQuote(ep)+"\ndep_cache_conf_content\n")
+	mustWrite(t, script, "source "+shellQuote(entrypointPath(t))+"\ndep_cache_conf_content\n")
 	return runHook(t, script, env)
+}
+
+func entrypointPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(repoRoot(t), "runner-images", "common", "entrypoint.sh")
 }
 
 // What the entrypoint writes is what the gate accepts: a trusted-tier runner's file
@@ -231,6 +235,63 @@ func TestEntrypointConfRefusesALineBreak(t *testing.T) {
 		if r.code == 0 {
 			t.Fatalf("a value %q was accepted: %q", v, r.out)
 		}
+	}
+}
+
+// The runner sets the variables in its .env file over the container's, so a line there
+// replaces the hook with the trust gate. The provider cannot see that file, so the
+// entrypoint does not start a runner with a dependency cache then.
+func TestEntrypointRefusesAnEnvFileThatReplacesTheHook(t *testing.T) {
+	requireBash(t)
+	const own = "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/own/hook.sh"
+	mounted := map[string]string{"GARM_DEP_CACHE_DIR": "/opt/dep-cache"}
+	none := map[string]string{}
+	for name, tt := range map[string]struct {
+		file    string // "-" writes no file
+		env     map[string]string
+		refused bool
+	}{
+		"another hook":                  {"LANG=C.UTF-8\n" + own + "\n", mounted, true},
+		"no trailing newline":           {own, mounted, true},
+		"an empty value":                {"ACTIONS_RUNNER_HOOK_JOB_STARTED=\n", mounted, true},
+		"a carriage return ends a line": {"LANG=C.UTF-8\r" + own + "\r", mounted, true},
+		"a byte order mark in front":    {"\ufeff" + own + "\n", mounted, true},
+		"no dependency cache":           {own + "\n", none, false},
+		"no file":                       {"-", mounted, false},
+		"an empty file":                 {"", mounted, false},
+		"other variables only":          {"LANG=C.UTF-8\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/own/hook.sh\n", mounted, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			script, file := filepath.Join(dir, "check.sh"), filepath.Join(dir, ".env")
+			if tt.file != "-" {
+				mustWrite(t, file, tt.file)
+			}
+			mustWrite(t, script, "source "+shellQuote(entrypointPath(t))+"\nrefuse_replaced_hook "+shellQuote(file)+"\necho started\n")
+			r := runHook(t, script, tt.env)
+			if !tt.refused {
+				r.wantCode(t, 0)
+				r.mustHave(t, "started\n")
+				return
+			}
+			r.wantCode(t, 1)
+			r.mustHave(t, "ACTIONS_RUNNER_HOOK_JOB_STARTED", file)
+			r.mustNotHave(t, "started\n")
+		})
+	}
+}
+
+// The entrypoint makes that check before it registers or starts a runner.
+func TestEntrypointChecksTheEnvFileFirst(t *testing.T) {
+	raw, err := os.ReadFile(entrypointPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, main, _ := strings.Cut(string(raw), "\nmain() {\n")
+	check := strings.Index(main, "\n  refuse_replaced_hook \"${RUNNER_DIR}/.env\"\n")
+	register := strings.Index(main, "\n    install_jit_credentials\n")
+	if check < 0 || register < 0 || check > register {
+		t.Errorf("main checks .env at %d and installs the credentials at %d", check, register)
 	}
 }
 

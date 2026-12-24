@@ -349,6 +349,23 @@ write_dep_cache_conf() {
   log "wrote the dependency cache settings to ${DEP_CACHE_CONF}"
 }
 
+# refuse_replaced_hook FILE stops a runner with a dependency cache when FILE, the
+# runner's .env, sets ACTIONS_RUNNER_HOOK_JOB_STARTED. The runner sets the variables in
+# that file over the container's own, so an image built on this one could replace the
+# hook with the trust gate where the provider cannot see it (ADR-008). It looks for the
+# name anywhere in the file, and so does not depend on how the runner splits lines; a
+# comment that sets the variable counts too. No-op without a dependency cache.
+refuse_replaced_hook() {
+  local file="$1" name="ACTIONS_RUNNER_HOOK_JOB_STARTED" rc=0
+  [[ -n "${GARM_DEP_CACHE_DIR:-}" && -f "${file}" ]] || return 0
+  grep -qF -- "${name}=" "${file}" || rc=$?
+  case "${rc}" in
+    0) fail "${file} sets ${name}, which replaces the hook with the dependency cache trust gate; remove that line from the image, or use a pool without dep_cache" ;;
+    1) return 0 ;;
+    *) fail "could not read ${file} to check that it does not set ${name}" ;;
+  esac
+}
+
 # raise_nofile_soft_limit lifts the open-file soft limit (RLIMIT_NOFILE) toward
 # NOFILE_SOFT_TARGET while still root. Docker starts containers with a 1024 soft
 # limit (the hard limit is typically 524288), far below the ~65536 a GitHub-hosted
@@ -688,6 +705,10 @@ main() {
 
   # Own the dependency cache mount point (if any); nothing inside it (ADR-008).
   prepare_dep_cache
+
+  # Refuse to start a runner whose .env replaces the hook with the trust gate
+  # (ADR-008). No-op when GARM_DEP_CACHE_DIR is unset.
+  refuse_replaced_hook "${RUNNER_DIR}/.env"
 
   # Write the settings the dependency cache trust gate reads, root-owned and
   # read-only, before the runner (and so any job) starts (ADR-008).

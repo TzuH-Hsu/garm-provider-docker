@@ -1051,7 +1051,11 @@ with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache
   `/opt/garm/hooks/job-started.sh`, from the image or from the pool's
   `extra_env`, which wins. This holds on both tiers and with
   `untrusted = "allow"`, because the hook also creates and checks the cache
-  directories.
+  directories. The provider cannot see `/actions-runner/.env` in the image, whose
+  variables the runner applies over the container's: when that file sets
+  `ACTIONS_RUNNER_HOOK_JOB_STARTED` and a dependency cache is mounted, the
+  entrypoint exits with an error that names the file, and the runner never
+  starts. Remove the line from the image.
 
 **When a pool gets no cache.** A create never fails because the cache cannot
 be used. It goes on without the mount and logs `dep_cache=ineligible` with one

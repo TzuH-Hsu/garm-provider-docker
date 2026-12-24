@@ -688,10 +688,11 @@ because the provider mounts it before GitHub assigns the job, but nothing of the
     ([`JobExtension.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/JobExtension.cs#L315-L332));
   - an image without the hook. The capability label blocks this: an image without `garm.docker/dep-cache=1` gets
     no volume, and neither does a runner whose `ACTIONS_RUNNER_HOOK_JOB_STARTED`, from the pool's `extra_env` or else
-    from the image, is not the stock dispatcher's path. A derived image that keeps the label and the path but removes
-    or replaces the files behind them is
-    beyond what the provider can check; the documentation says the label promises both. A missing `dep-cache.sh`
-    under the stock dispatcher refuses the job;
+    from the image, is not the stock dispatcher's path. The runner also sets the variables in its `.env` file, over
+    the container's, and the provider cannot see that file: the entrypoint refuses to start a runner with a dependency
+    cache whose `.env` sets the hook. A derived image that keeps the label and the path but removes or replaces the
+    files behind them, or the entrypoint, is beyond what either can check; the documentation says the label promises
+    all of them. A missing `dep-cache.sh` under the stock dispatcher refuses the job;
   - untrusted code inside a trusted job: a dependency a collaborator merges, a third-party action, or a
     `workflow_run` chain the operator listed. That is the same-repository boundary;
   - `untrusted = "allow"`, and a pool an operator labels with the wrong tier.
