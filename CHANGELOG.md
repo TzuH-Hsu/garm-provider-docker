@@ -24,7 +24,10 @@ that steer the runner's shell and interpreters (see Security).
 - The diagnostic-log prune also deletes files dated in the future, links,
   FIFOs, sockets and empty directories once they are past
   `diagnostic_log_retention_days`, and with `0` everything whatever its date.
-  The runner's own `pages` and `blocks` directories stay. A custom runner image
+  The runner's own `pages` and `blocks` directories stay, and files in them are
+  deleted only after 5 days, the longest a job can run: with a shorter
+  retention, `0` included, the prune could delete the log of a running job
+  before it was uploaded. A custom runner image
   needs a `find` that has `-cmin`: GNU findutils has it, Alpine's BusyBox does
   not. Without it nothing is pruned.
 - Text read from the DinD sidecar is cut to a fixed length in the

@@ -98,7 +98,36 @@ func TestDiagPruneScriptAlsoDecidesByChangeTime(t *testing.T) {
 	if s := diagPruneScript(7); !strings.Contains(s, `\( -mmin +10080 -o -cmin +10080 \)`) {
 		t.Errorf("script does not test the change time: %s", s)
 	}
-	if s := diagPruneScript(0); strings.Contains(s, "min +") {
-		t.Errorf("a retention of 0 must not test any time: %s", s)
+}
+
+// The runner keeps a step's output in pages and blocks until it has uploaded it. Deleting
+// it there loses the log of a running job, so no retention may take a file from these two
+// directories while a job that wrote it can still run.
+func TestDiagPruneScriptKeepsTheLogsOfRunningJobs(t *testing.T) {
+	for _, days := range []int{0, 1, 4} {
+		dir := seedDiagDir(t)
+		// A step that has printed nothing for three days. Only the modification time can
+		// be set here; the change time is now.
+		quiet := time.Now().AddDate(0, 0, -3)
+		for _, name := range []string{"pages/step_1.log", "blocks/step_1.1"} {
+			p := filepath.Join(dir, name)
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, quiet, quiet); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runDiagPrune(t, dir, days)
+		got := diagEntries(t, dir)
+		for _, want := range []string{"pages/step_1.log", "blocks/step_1.1"} {
+			if !slices.Contains(got, want) {
+				t.Errorf("retention %d deleted %s of a job that can still run; left: %q", days, want, got)
+			}
+		}
+		// What no running job can own goes there too.
+		if slices.Contains(got, "pages/old_1.log") {
+			t.Errorf("retention %d kept pages/old_1.log, 30 days old", days)
+		}
 	}
 }

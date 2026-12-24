@@ -62,9 +62,15 @@ const diagMinutesPerDay = 24 * 60
 // fail a running job.
 var diagRunnerDirs = []string{"pages", "blocks"}
 
+// diagRunnerDirsMinDays is the least age at which a file inside diagRunnerDirs is deleted,
+// whatever the retention. The runner keeps a step's output there until it has uploaded it,
+// so deleting it earlier loses the log of a running job. GitHub ends a job on a self-hosted
+// runner after 5 days, so an older file belongs to no running job.
+const diagRunnerDirsMinDays = 5
+
 // diagPruneScript deletes what is older than retentionDays on the one mounted volume:
 // every entry that is not a directory, and directories left empty. With 0 it tests no
-// time at all. It runs as the image's default user, root on the runner image, so it can
+// time, except inside diagRunnerDirs (see diagRunnerDirsMinDays). It runs as the image's default user, root on the runner image, so it can
 // delete runner-owned logs.
 //
 // A job owns these entries and can give them any modification time, a future one too,
@@ -75,14 +81,26 @@ var diagRunnerDirs = []string{"pages", "blocks"}
 func diagPruneScript(retentionDays int) string {
 	age := ""
 	if retentionDays > 0 {
-		window := " +" + strconv.Itoa(retentionDays*diagMinutesPerDay)
-		age = ` \( -mmin` + window + " -o -cmin" + window + ` \)`
+		age = " " + diagOlderThan(retentionDays)
 	}
 	emptyDir := "-empty"
+	outside := ""
 	for _, d := range diagRunnerDirs {
 		emptyDir += " ! -path " + diagPruneMountDir + "/" + d
+		outside += " ! -path '" + diagPruneMountDir + "/" + d + "/*'"
 	}
-	return "find " + diagPruneMountDir + " -mindepth 1" + age + ` \( ! -type d -o ` + emptyDir + ` \) -delete`
+	inUse := ""
+	if retentionDays < diagRunnerDirsMinDays {
+		inUse = ` \(` + outside + " -o " + diagOlderThan(diagRunnerDirsMinDays) + ` \)`
+	}
+	return "find " + diagPruneMountDir + " -mindepth 1" + age + inUse + ` \( ! -type d -o ` + emptyDir + ` \) -delete`
+}
+
+// diagOlderThan returns the find test for an entry whose modification or change time is
+// more than days ago.
+func diagOlderThan(days int) string {
+	window := " +" + strconv.Itoa(days*diagMinutesPerDay)
+	return `\( -mmin` + window + " -o -cmin" + window + ` \)`
 }
 
 // BuildDiagPruneContainer returns the config of the helper that prunes one diag volume.

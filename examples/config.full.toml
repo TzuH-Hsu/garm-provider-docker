@@ -158,7 +158,8 @@ insecure_registries = ["registry.lan.example:5001"]
   stale_cache_eviction_days = 30
 
   # Days to keep runner diagnostic logs. The provider deletes older files.
-  # 0 deletes every file at each prune round. Default: 7.
+  # 0 deletes every file at each prune round, except logs a running job may
+  # still upload; those go after 5 days. Default: 7.
   diagnostic_log_retention_days = 7
 
 [extra_specs]
