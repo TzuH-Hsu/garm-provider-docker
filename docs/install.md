@@ -129,8 +129,13 @@ Scale sets are the tested path. To create a pool instead:
 ```sh
 garm-cli pool add --repo <repo> --provider-name docker_local \
   --min-idle-runners 0 --max-runners <n> --image unused \
-  --flavor unused --tags <your-labels>
+  --flavor unused --tags <your-labels> --enabled
 ```
+
+Without `--enabled` GARM creates the pool disabled and it never starts a
+runner. GARM learns of jobs for a pool from GitHub webhooks, so the repository
+also needs a [webhook](https://github.com/cloudbase/garm/blob/main/doc/webhooks.md)
+that GitHub can deliver to GARM. Scale sets need none.
 
 `--image` and `--flavor` are required by `garm-cli` but ignored by this provider.
 GARM's `--flavor` is a different thing from this provider's flavors: to pick a
