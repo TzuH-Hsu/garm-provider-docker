@@ -157,7 +157,9 @@ field that could cross that line needs its own explicit bound there.
   `workflow_dispatch`, `merge_group`, `release`, `repository_dispatch`, `pull_request`, `pull_request_review` and
   `pull_request_review_comment`, in the loader and the schema alike. A second new key, `cache_tier` (`trusted` or `untrusted`), selects the pool's cache tier;
   `ValidatePoolInfo` rejects `dep_cache` on the untrusted tier with `pip` or `uv`, or without
-  `[host_gc] mode = "act"`. None of the table's keys can be set from `extra_specs`. `CreateInstance` goes on
+  `[host_gc] mode = "act"`, and on either tier next to an `extra_env` that replaces the job-started hook
+  (`ACTIONS_RUNNER_HOOK_JOB_STARTED`), which holds the cache's trust gate. The name stays outside the hard-reserved
+  set: without `dep_cache` a pool may still replace the hook. None of the table's keys can be set from `extra_specs`. `CreateInstance` goes on
   without the cache instead of failing when the ceiling no longer allows a pool's request, so turning the ceiling
   off is a safe rollback. Remove `dep_cache` and `cache_tier` from pools before downgrading to a release without
   them.

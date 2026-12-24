@@ -283,6 +283,36 @@ func TestDepsAdoptionKeepsTierAndScope(t *testing.T) {
 	}
 }
 
+// The images' dispatcher holds the trust gate, so only a runner that runs it may mount
+// the cache. The pool's variable wins over the image's, as it does in Docker.
+func TestRunsStockJobStartedHook(t *testing.T) {
+	const stock = "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh"
+	own := map[string]string{JobStartedHookEnv: "/opt/own/hook.sh"}
+	tests := []struct {
+		name     string
+		imageEnv []string
+		poolEnv  map[string]string
+		want     bool
+	}{
+		{"stock image", []string{"PATH=/usr/bin", stock}, map[string]string{"FOO": "bar"}, true},
+		{"image without a hook", []string{"PATH=/usr/bin"}, nil, false},
+		{"image with another hook", []string{JobStartedHookEnv + "=/opt/own/hook.sh"}, nil, false},
+		{"image with an empty hook", []string{JobStartedHookEnv + "="}, nil, false},
+		{"image with a longer name only", []string{JobStartedHookEnv + "_X=" + JobStartedHookPath}, nil, false},
+		{"last image value wins", []string{stock, JobStartedHookEnv + "=/opt/own/hook.sh"}, nil, false},
+		{"pool replaces the hook", []string{stock}, own, false},
+		{"pool empties the hook", []string{stock}, map[string]string{JobStartedHookEnv: ""}, false},
+		{"pool names the stock hook", nil, map[string]string{JobStartedHookEnv: JobStartedHookPath}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RunsStockJobStartedHook(tt.imageEnv, tt.poolEnv); got != tt.want {
+				t.Errorf("RunsStockJobStartedHook = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRunnerDepCacheCapable(t *testing.T) {
 	tests := []struct {
 		labels map[string]string

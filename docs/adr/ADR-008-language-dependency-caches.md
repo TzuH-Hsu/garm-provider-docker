@@ -675,7 +675,9 @@ because the provider mounts it before GitHub assigns the job, but nothing of the
     code: the runner calls it when it starts the job's containers, a step that comes after the job-started hook
     ([`JobExtension.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/JobExtension.cs#L315-L332));
   - an image without the hook. The capability label blocks this: an image without `garm.docker/dep-cache=1` gets
-    no volume. A derived image that keeps the label but removes or replaces `dep-cache.sh` or the dispatcher is
+    no volume, and neither does a runner whose `ACTIONS_RUNNER_HOOK_JOB_STARTED`, from the pool's `extra_env` or else
+    from the image, is not the stock dispatcher's path. A derived image that keeps the label and the path but removes
+    or replaces the files behind them is
     beyond what the provider can check; the documentation says the label promises both. A missing `dep-cache.sh`
     under the stock dispatcher refuses the job;
   - untrusted code inside a trusted job: a dependency a collaborator merges, a third-party action, or a
@@ -845,11 +847,13 @@ defaults to `trusted`. `ValidatePoolInfo` rejects:
 - `dep_cache` when `[dep_cache].enabled` is false or a name is not in `allowed_tools`;
 - `pip` or `uv` in `dep_cache` on an untrusted-tier pool (Decision);
 - `dep_cache` on an untrusted-tier pool unless `[host_gc].mode = "act"`, since that tier always rotates;
+- `dep_cache` next to an `extra_env` that sets `ACTIONS_RUNNER_HOOK_JOB_STARTED` to anything but the stock
+  dispatcher, which holds the trust gate;
 - a `cache_tier` other than `trusted` or `untrusted`.
 
 Its message for a trusted-tier `dep_cache` pool, and the documentation, say that untrusted triggers fail there
 unless the provider entry sets `untrusted = "allow"`, and how to route them (Trust gate). The URL's scope
-(repository or organization), the image label, and
+(repository or organization), the image label, the image's own job-started hook, and
 whether rounds can run at all (ADR-007's `no_reaper` case: no reaping init, so no wipes) are known only at create
 time, so an ineligible create falls back to no volume with an INFO line and never fails, as ADR-006's opt-ins do.
 A create with rotation on where rounds cannot run is ineligible with reason `host_gc_unavailable`.
@@ -857,7 +861,7 @@ A create with rotation on where rounds cannot run is ineligible with reason `hos
 ### Observability
 
 One field set on the existing create log line: `dep_cache=mounted|off|ineligible`, the reason when ineligible
-(`scope`, `image_label`, `ceiling`, `host_gc_unavailable`), the tools, the tier, the gate mode (`fail`, `allow`, or
+(`scope`, `no_pool_id`, `image_label`, `job_started_hook`, `ceiling`, `host_gc_unavailable`), the tools, the tier, the gate mode (`fail`, `allow`, or
 `none` on the untrusted tier), the rotation and epoch, and the volume name at DEBUG. A job the gate ends fails within
 seconds, with the gate's reason as an annotation of the job, and has no step logs; the provider sees only an instance
 that ran no step. `deps` volumes are listed with `docker volume ls --filter
@@ -1312,6 +1316,14 @@ as untrusted either way.
   found trusted. The dispatcher now runs `dep-cache.sh gate` (30 seconds) and then `dep-cache.sh precheck` (10
   seconds). The gate reads only the settings file and the event payload, never the volume, and a timeout there
   still refuses the job. A pre-check that times out leaves the job on the volume, unchecked.
+- **No volume without the stock hook (phase 1).** An operator can allowlist `ACTIONS_RUNNER_HOOK_JOB_STARTED` for
+  `extra_env`, and a pool that then set its own hook got the trusted volume with no gate in front of it. Such a pool
+  is now rejected by `ValidatePoolInfo`, and a create whose runner would not run the stock dispatcher, because of the
+  pool or because of the image, falls back to no volume with reason `job_started_hook`, as every other ineligible
+  create does. Reserving the name was rejected: replacing the hook is documented and harmless without this cache. No
+  other variable a pool can set gets around the gate: `BASH_ENV`, `ENV`, `IFS`, `PATH`, `LD_*`, `NODE_OPTIONS`,
+  `RUNNER_*` and `GARM_*` are hard-reserved (ADR-005), the runner sets the `GITHUB_*` names over the container's, and
+  the settings come from a file.
 - **A refusal ends the runner's Worker (phase 1).** The gate exited 1 and relied on the runner to run no step after
   a failed hook. The runner does not do that (fact 11), so a fork's pull request could run an `if: always()` step on
   the mounted trusted volume and leave whatever it liked for the next trusted build. Trust gate now describes what a

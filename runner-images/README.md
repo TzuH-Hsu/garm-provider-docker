@@ -313,7 +313,10 @@ COPY --chmod=0755 20-my-check.sh /opt/garm/hooks/job-started.d/20-my-check.sh
 
 **Replacing the hook.** The path in `ACTIONS_RUNNER_HOOK_JOB_STARTED` must end in `.sh`, `.ps1` or `.js`. A value in
 the container's environment (an `ENV` line in a derived image, or a name the operator allowlists in
-`extra_env`) replaces ours, and then neither the dispatcher nor the pnpm check runs, unless your hook calls them.
+`extra_env`) replaces ours, and then neither the dispatcher nor the pnpm check runs, unless your hook calls them. Such a runner
+also gets no [dependency cache](../docs/config-reference.md#dep_cache-dependency-cache-experimental), even when your
+hook calls the dispatcher, because the provider cannot see that the trust gate still runs. To add a check and keep
+the cache, use a drop-in.
 An image built from another base does not carry the hook until it copies `common/hooks/` and sets the variable.
 
 ## Build

@@ -203,6 +203,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		runnerImage: runnerImage,
 		tools:       resolved.DepCacheTools,
 		tier:        resolved.CacheTier,
+		extraEnv:    resolved.ExtraEnv,
 		nonce:       nonce,
 	})
 	if err != nil {

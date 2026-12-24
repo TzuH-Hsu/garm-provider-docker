@@ -53,6 +53,7 @@ func TestResolveSortsTheDepCacheTools(t *testing.T) {
 func TestCheckDepCache(t *testing.T) {
 	on := testConfig()
 	on.DepCache = config.DepCache{Enabled: true, AllowedTools: []string{config.DepToolGo}}
+	on.ExtraSpecs.AllowedEnv = []string{"ACTIONS_RUNNER_HOOK_JOB_STARTED"}
 	onAct := on
 	onAct.HostGC.Mode = config.HostGCModeAct
 	onPip := onAct
@@ -77,6 +78,11 @@ func TestCheckDepCache(t *testing.T) {
 		{name: "pip on the untrusted tier", cfg: onPip, payload: `{"dep_cache": ["pip"], "cache_tier": "untrusted"}`, wantErr: "untrusted-tier"},
 		{name: "uv on the untrusted tier", cfg: onPip, payload: `{"dep_cache": ["go", "uv"], "cache_tier": "untrusted"}`, wantErr: "untrusted-tier"},
 		{name: "pip on the trusted tier", cfg: onPip, payload: `{"dep_cache": ["pip"]}`},
+		{name: "own job-started hook", cfg: on, payload: `{"dep_cache": ["go"], "extra_env": {"ACTIONS_RUNNER_HOOK_JOB_STARTED": "/opt/own/hook.sh"}}`, wantErr: "ACTIONS_RUNNER_HOOK_JOB_STARTED"},
+		{name: "emptied job-started hook", cfg: on, payload: `{"dep_cache": ["go"], "extra_env": {"ACTIONS_RUNNER_HOOK_JOB_STARTED": ""}}`, wantErr: "ACTIONS_RUNNER_HOOK_JOB_STARTED"},
+		{name: "own job-started hook on the untrusted tier", cfg: onAct, payload: `{"dep_cache": ["go"], "cache_tier": "untrusted", "extra_env": {"ACTIONS_RUNNER_HOOK_JOB_STARTED": "/opt/own/hook.sh"}}`, wantErr: "ACTIONS_RUNNER_HOOK_JOB_STARTED"},
+		{name: "stock job-started hook named by the pool", cfg: on, payload: `{"dep_cache": ["go"], "extra_env": {"ACTIONS_RUNNER_HOOK_JOB_STARTED": "/opt/garm/hooks/job-started.sh"}}`},
+		{name: "own job-started hook without dep_cache", cfg: on, payload: `{"extra_env": {"ACTIONS_RUNNER_HOOK_JOB_STARTED": "/opt/own/hook.sh"}}`},
 		{name: "untrusted tier without dep_cache needs nothing", cfg: off, payload: `{"cache_tier": "untrusted"}`},
 	}
 	for _, tt := range tests {

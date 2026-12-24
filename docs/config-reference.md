@@ -66,7 +66,7 @@ and the `privileged` flag out of this channel: they have no field at all.
 | `runner_labels` | array of strings | Appended to the runner's labels. **Non-JIT mode only.** With JIT, GARM bakes the label set server-side, so these are inert. |
 | `extra_env` | object of string→string | Extra runner-container env. Governed by an **operator allowlist** and a **hard-reserved** set (see below). |
 | `dind_cache` | boolean | Opts the pool into the DinD image cache. Needs the `[dind_cache]` ceiling and an effective `dind_mode` of `privileged-sidecar`; otherwise `ValidatePoolInfo` rejects it. See [`[dind_cache]`](#dind_cache-dind-image-cache). |
-| `dep_cache` | array of tool names (`go`, `pip`, `uv`, `npm`) | **Experimental.** Opts the pool into the per-repository dependency cache for these tools. Needs the `[dep_cache]` ceiling and every tool in `allowed_tools`, and on the untrusted tier `[host_gc] mode = "act"` and no `pip` or `uv`; otherwise `ValidatePoolInfo` rejects it. Only `go` is available in this release. **On a trusted-tier pool the trust gate fails fork pull requests, `pull_request_target`, `issue_comment`, dependency bots and every event not in `trusted_events` before their first step.** See [`[dep_cache]`](#dep_cache-dependency-cache-experimental). |
+| `dep_cache` | array of tool names (`go`, `pip`, `uv`, `npm`) | **Experimental.** Opts the pool into the per-repository dependency cache for these tools. Needs the `[dep_cache]` ceiling and every tool in `allowed_tools`, and on the untrusted tier `[host_gc] mode = "act"` and no `pip` or `uv`, and an `extra_env` that does not replace the job-started hook; otherwise `ValidatePoolInfo` rejects it. Only `go` is available in this release. **On a trusted-tier pool the trust gate fails fork pull requests, `pull_request_target`, `issue_comment`, dependency bots and every event not in `trusted_events` before their first step.** See [`[dep_cache]`](#dep_cache-dependency-cache-experimental). |
 | `cache_tier` | `"trusted"` or `"untrusted"` | The pool's cache trust tier. Default `"trusted"`. `"untrusted"` gives the pool its own toolcache, pnpm store and dependency cache, which no trusted-tier pool mounts. See [Trust tiers](#dep_cache-dependency-cache-experimental). |
 
 ### GARM-reserved keys (accepted and ignored)
@@ -98,6 +98,7 @@ they are rejected rather than silently ignored.
 
   The provider, the runner-image entrypoint or the interpreter relies on these names. `RUNNER_EPHEMERAL=false` or `DOCKER_HOST=...` would break the single-job teardown model or the DinD socket guarantees. `RUN_AS_ROOT=true` would run the runner and its job as **root**. The entrypoint reads `GARM_CRED_WAIT_SECONDS` and `WAIT_FOR_DOCKER_SECONDS` into Bash arithmetic, where a crafted value is command substitution as root. `BASH_ENV`, `LD_*` and `PATH` are shell and loader hijack vectors. A non-reserved, allowlisted name that collides with another provider-injected variable is dropped in favour of the provider's value: **provider-injected environment always wins**.
 - **`GARM_JOB_HOOKS` is reserved like every other `GARM_` name.** The runner image's job-started hook reads it, but the provider sets it from the typed `job_hooks` setting (next section), so `extra_env` cannot, even if you allowlist the name.
+- **`ACTIONS_RUNNER_HOOK_JOB_STARTED` is not reserved, but it rules out the dependency cache.** An allowlisted value replaces the runner image's job-started hook, and with it the pnpm store check and the [dependency cache](#dep_cache-dependency-cache-experimental)'s trust gate. `ValidatePoolInfo` therefore rejects a pool that sets it to anything but `/opt/garm/hooks/job-started.sh` together with `dep_cache`, and a runner that would start with another hook, or none, gets no dependency-cache volume.
 
 ### Job hooks (`job_hooks`)
 
@@ -1032,6 +1033,12 @@ with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache
   [`runner-images/`](../runner-images/README.md) do. The volume's OS key
   follows the toolcache's rule: the `garm.docker/os-release` label, else the
   image's content ID.
+- **Runners that run the stock job-started hook.** The hook holds the trust
+  gate, so `ACTIONS_RUNNER_HOOK_JOB_STARTED` must be
+  `/opt/garm/hooks/job-started.sh`, from the image or from the pool's
+  `extra_env`, which wins. This holds on both tiers and with
+  `untrusted = "allow"`, because the hook also creates and checks the cache
+  directories.
 
 **When a pool gets no cache.** A create never fails because the cache cannot
 be used. It goes on without the mount and logs `dep_cache=ineligible` with one
@@ -1043,6 +1050,7 @@ be used. It goes on without the mount and logs `dep_cache=ineligible` with one
 | `scope` | The entity is an organization or enterprise and one of the two `allow_org_shared` switches is off. |
 | `no_pool_id` | `scope = "pool"` and the bootstrap names no pool. |
 | `image_label` | The runner image lacks `garm.docker/dep-cache=1`. |
+| `job_started_hook` | The pool's `extra_env` or the runner image sets `ACTIONS_RUNNER_HOOK_JOB_STARTED` to something other than the stock hook, or the image does not set it. |
 | `host_gc_unavailable` | The tier rotates (always on the untrusted tier), but host GC rounds cannot run from this process: `mode` is not `act`, the provider has no config path to start a round with, or its PID 1 does not reap the round's detached process. Without rounds, each rotation would strand a full volume. |
 
 A mounted create logs one INFO line, `CreateInstance: dependency cache

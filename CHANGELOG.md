@@ -49,6 +49,9 @@ Earlier versions are described on the
   hook ends every job on a runner whose file is missing or malformed, and the
   entrypoint refuses to start when it cannot write the file. Route untrusted
   triggers to a pool with `cache_tier = "untrusted"` or without `dep_cache`.
+  A runner that does not run the stock job-started hook, because the pool's
+  `extra_env` or the image sets another `ACTIONS_RUNNER_HOOK_JOB_STARTED`,
+  gets no dependency cache, and `ValidatePoolInfo` rejects such a pool.
 - `extra_specs.cache_tier` (`trusted`, the default, or `untrusted`). An
   untrusted-tier pool gets its own toolcache, pnpm store and dependency cache,
   named with `-u` and labelled `garm.docker/cache-tier=untrusted`, which no

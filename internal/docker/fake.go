@@ -67,6 +67,10 @@ type FakeClient struct {
 	// ImageLabels holds the config labels ImageInspectWithRaw reports for a ref.
 	ImageLabels map[string]map[string]string
 
+	// ImageEnv holds the config environment ImageInspectWithRaw reports for a ref that
+	// has ImageLabels.
+	ImageEnv map[string][]string
+
 	// PullErr, when set, is returned by ImagePull.
 	PullErr error
 
@@ -336,6 +340,7 @@ func NewFakeClient() *FakeClient {
 		volumes:       make(map[string]*fakeVolume),
 		PresentImages: make(map[string]bool),
 		ImageLabels:   make(map[string]map[string]string),
+		ImageEnv:      make(map[string][]string),
 		ServerArch:    "amd64",
 	}
 }
@@ -389,7 +394,7 @@ func (f *FakeClient) ImagePull(_ context.Context, refStr string, _ image.PullOpt
 // ImageInspectWithRaw reports a ref in PresentImages, or the ID of one, as present, else
 // NotFound. The ID is a "sha256:<hex>" derived from the ref, stable per ref and
 // different across refs, like the real content-addressed ID. Config.Labels comes
-// from ImageLabels.
+// from ImageLabels, and Config.Env from ImageEnv.
 func (f *FakeClient) ImageInspectWithRaw(_ context.Context, imageID string) (image.InspectResponse, []byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -404,7 +409,10 @@ func (f *FakeClient) ImageInspectWithRaw(_ context.Context, imageID string) (ima
 	insp := image.InspectResponse{ID: f.imageID(key)}
 	insp.RepoDigests, insp.RepoTags = f.repoFields(insp.ID)
 	if labels, ok := f.ImageLabels[key]; ok {
-		insp.Config = &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{Labels: maps.Clone(labels)}}
+		insp.Config = &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{
+			Labels: maps.Clone(labels),
+			Env:    slices.Clone(f.ImageEnv[key]),
+		}}
 	}
 	return insp, nil, nil
 }
