@@ -105,8 +105,10 @@ the claim marker: while it exists, a concurrent same-name `CreateInstance` canno
 create volumes that this still-running teardown would delete. Teardown lists once per resource kind and removes
 each resource by the name or ID it read. Before each removal it re-asserts ownership on the labels
 in hand, and the generation, which protects the stable-named network. Every step tolerates "not found", so
-teardown is idempotent. `DeleteInstance` on an instance that is already gone returns 30, which GARM treats as
-success. The same order applies to `DeleteInstance`, the sweep, the creation guard and `RemoveAllInstances`.
+teardown is idempotent. When another process is already removing a container, the daemon answers 409. The container
+may still run then, so teardown retries for up to 15 seconds per container until it is gone, and fails if it is
+not. `DeleteInstance` on an instance that is already gone returns 30, which GARM treats as success. The same order
+applies to `DeleteInstance`, the sweep, the creation guard and `RemoveAllInstances`.
 
 ### Teardown scope
 

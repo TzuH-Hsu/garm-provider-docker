@@ -22,6 +22,9 @@ Earlier versions are described on the
   the cache on, and GARM retries it. Before, such a create could start its runner
   on the network of a newer create of the same instance, and `DeleteInstance`
   could not remove the result.
+- `DeleteInstance` no longer fails with `removal of container ... is already in
+  progress` when an orphan sweep is removing the same container. It waits up to 15
+  seconds for that removal to finish.
 
 ## [0.2.19] - 2026-12-24
 

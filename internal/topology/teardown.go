@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 
@@ -203,10 +204,38 @@ func (m *Manager) removeContainers(ctx context.Context, f filters.Args, scope *t
 // container regardless.
 func (m *Manager) stopAndRemove(ctx context.Context, id string) error {
 	_ = m.cli.ContainerStop(ctx, id, container.StopOptions{})
-	if err := m.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := m.removeContainer(ctx, id); err != nil {
 		return fmt.Errorf("failed to remove container %s: %w", id, err)
 	}
 	return nil
+}
+
+// removeContainer force-removes a container and returns nil only once it is gone. The
+// daemon answers 409 while another process, such as a sweep in a concurrent create, is
+// removing the same container. That is not yet a removal: a sidecar's daemon may still
+// run, and the caller releases its slot lease next. So a 409 is retried, for at most
+// peerRemovalWait. The retry also takes over if the other removal fails.
+func (m *Manager) removeContainer(ctx context.Context, id string) error {
+	deadline := time.NewTimer(m.peerRemovalWait)
+	defer deadline.Stop()
+	poll := time.NewTicker(peerRemovalPoll)
+	defer poll.Stop()
+	for {
+		err := m.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true})
+		if err == nil || cerrdefs.IsNotFound(err) {
+			return nil
+		}
+		if !cerrdefs.IsConflict(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-deadline.C:
+			return fmt.Errorf("still not removed after %s: %w", m.peerRemovalWait, err)
+		case <-poll.C:
+		}
+	}
 }
 
 // runsSlotDaemon reports whether a job-scoped container can run a dockerd on a DinD
