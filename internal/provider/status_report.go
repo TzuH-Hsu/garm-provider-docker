@@ -17,6 +17,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/pkg/stdcopy"
 
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/logging"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/metadata"
 )
@@ -141,7 +142,7 @@ func (p *Provider) waitRunnerListening(ctx context.Context, containerID string, 
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	rc, err := p.cli.ContainerLogs(waitCtx, containerID, container.LogsOptions{ShowStdout: true, Follow: true})
+	rc, err := p.followRunnerLogs(waitCtx, containerID)
 	if err != nil {
 		if waitCtx.Err() != nil {
 			return false, false, waitCtx.Err()
@@ -176,6 +177,23 @@ func (p *Provider) waitRunnerListening(ctx context.Context, containerID string, 
 		return false, false, waitCtx.Err()
 	}
 	return false, false, errLogStreamEnded
+}
+
+// followRunnerLogs opens the runner's stdout. While no daemon answers, as during a daemon
+// restart, it tries again until ctx ends: only an answer from the daemon says whether the
+// logs can be read.
+func (p *Provider) followRunnerLogs(ctx context.Context, containerID string) (io.ReadCloser, error) {
+	for backoff := exitWaitBackoff; ; backoff = min(2*backoff, exitWaitBackoffMax) {
+		rc, err := p.cli.ContainerLogs(ctx, containerID, container.LogsOptions{ShowStdout: true, Follow: true})
+		if err == nil || !docker.IsConnectionFailed(err) {
+			return rc, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+	}
 }
 
 // confirmRunning reports whether the runner is still running after a readiness signal.

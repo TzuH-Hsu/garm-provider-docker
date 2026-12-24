@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -41,6 +42,7 @@ type exitWatchOptions struct {
 	inspectErr      error   // what every ContainerInspect fails with
 	inspectErrs     []error // what the first ContainerInspect calls fail with
 	logEnds         int     // how many of the first log streams end at once
+	logErrs         []error // what the next ContainerLogs calls fail with
 }
 
 // flakyClient fails the first calls of a kind, as a restarting daemon does.
@@ -50,16 +52,22 @@ type flakyClient struct {
 	errs        []error
 	inspectErrs []error
 	logEnds     int
+	logErrs     []error
 }
 
 func (c *flakyClient) ContainerLogs(ctx context.Context, id string, o container.LogsOptions) (io.ReadCloser, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.logEnds == 0 {
+	if c.logEnds > 0 {
+		c.logEnds--
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	if len(c.logErrs) == 0 {
 		return c.FakeClient.ContainerLogs(ctx, id, o)
 	}
-	c.logEnds--
-	return io.NopCloser(strings.NewReader("")), nil
+	err := c.logErrs[0]
+	c.logErrs = c.logErrs[1:]
+	return nil, err
 }
 
 func (c *flakyClient) ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error) {
@@ -100,7 +108,7 @@ func startExitWatchWith(t *testing.T, o exitWatchOptions) *exitWatch {
 	cb, rec := newStatusCallbackServer(t, o.onStatus)
 	p, fake := newTestProvider(t)
 	fake.WaitForExit = true
-	p.cli = &flakyClient{FakeClient: fake, errs: o.waitErrs, inspectErrs: o.inspectErrs, logEnds: o.logEnds}
+	p.cli = &flakyClient{FakeClient: fake, errs: o.waitErrs, inspectErrs: o.inspectErrs, logEnds: o.logEnds, logErrs: o.logErrs}
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &exitWatch{fake: fake, id: startFakeRunner(t, fake), rec: rec, done: make(chan struct{}), stop: cancel}
 	fake.InspectErr = o.inspectErr
@@ -426,6 +434,39 @@ func TestStatusWatchOutlivesADaemonRestart(t *testing.T) {
 				t.Errorf("last message = %q, want the exit code", msg)
 			}
 		})
+	}
+}
+
+// connectionError is what the Docker client returns when no daemon listens.
+func connectionError(t *testing.T) error {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l.Close()
+	cli, err := docker.NewMobyClient("tcp://" + l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = cli.ContainerLogs(context.Background(), "x", container.LogsOptions{}); !docker.IsConnectionFailed(err) {
+		t.Fatalf("error = %v, want a connection failure", err)
+	}
+	return err
+}
+
+// A daemon that is away is not a log driver that cannot be read: the watcher waits for the
+// daemon and reads the logs, instead of the weaker look at the process list.
+func TestStatusWatchReadsLogsAfterADaemonRestart(t *testing.T) {
+	down := connectionError(t)
+	w := startExitWatchWith(t, exitWatchOptions{
+		timeout: 30 * time.Second, window: time.Minute, logEnds: 1, inspectErrs: []error{down}, logErrs: []error{down, down},
+	})
+	w.fake.AppendLog(w.id, docker.LogStdout, "2026-12-25 01:00:00Z: Listening for Jobs")
+	w.waitDone(t)
+	wantReports(t, w.rec, "installing,idle")
+	if msg := w.rec.lastMessage(); msg != statusMessageIdle {
+		t.Errorf("last message = %q, want %q", msg, statusMessageIdle)
 	}
 }
 

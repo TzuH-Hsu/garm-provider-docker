@@ -59,6 +59,10 @@ func withoutUserinfo(dockerHost string) string {
 
 var _ Client = (*mobyClient)(nil)
 
+// IsConnectionFailed reports whether err means that no daemon answered, as while the
+// daemon restarts, rather than that the daemon refused the call.
+func IsConnectionFailed(err error) bool { return client.IsErrConnectionFailed(err) }
+
 // buildCacheTypeMinAPI is the first API version whose /system/df honours
 // type=build-cache. An older daemon ignores the filter and sizes every volume.
 const buildCacheTypeMinAPI = "1.42"
