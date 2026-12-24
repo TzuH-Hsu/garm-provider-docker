@@ -17,6 +17,11 @@ Earlier versions are described on the
   labels behind, which no later cleanup would find. Earlier releases may have
   left some: they are named `<instance>-<32 hex>-workspace`, `-socket` or
   `-dind-state` and have no labels.
+- With `[cache].enabled = false` a create now also fails when it takes more than
+  20 minutes from its claim network to its created runner, as it already did with
+  the cache on, and GARM retries it. Before, such a create could start its runner
+  on the network of a newer create of the same instance, and `DeleteInstance`
+  could not remove the result.
 
 ## [0.2.19] - 2026-12-24
 

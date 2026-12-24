@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -314,6 +315,30 @@ func TestCreateTornDownMidwayLeavesNoVolume(t *testing.T) {
 			if v.Labels[spec.LabelCache] != "true" {
 				t.Errorf("left behind: volume %s with labels %v", v.Name, v.Labels)
 			}
+		}
+	})
+}
+
+// TestStaleCreateDoesNotJoinNewerGeneration: a create whose claim network was torn down
+// must not start its runner on the network a newer create of the same name claimed. That
+// mixed allocation would match neither generation, so DeleteInstance could not remove it.
+func TestStaleCreateDoesNotJoinNewerGeneration(t *testing.T) {
+	forCacheOnAndOff(t, func(t *testing.T, p *Provider, fake *docker.FakeClient) {
+		const name = "Test-Instance-01"
+		err := createTornDownDuringPull(t, p, fake, func() {
+			id := spec.AllocationIdentity{ControllerID: p.controllerID, PoolID: "pool-xyz", InstanceName: name}
+			if _, dup, err := p.topo.CreateClaimNetwork(context.Background(), id, "newer", false); dup != nil || err != nil {
+				t.Errorf("claiming the newer generation: %v, %v", dup, err)
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "claim networks with this attempt's nonce") {
+			t.Errorf("CreateInstance = %v, want it to miss its own claim network", err)
+		}
+		if n := listAll(t, p); n != 0 {
+			t.Errorf("%d container(s) left on the newer generation's network", n)
+		}
+		if net, ok := netByName(t, fake, spec.JobNetworkName(name)); !ok || net.Labels[spec.LabelCreateNonce] != "newer" {
+			t.Errorf("the newer generation's claim network did not survive: %v", net.Labels)
 		}
 	})
 }
