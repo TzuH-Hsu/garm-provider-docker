@@ -10,6 +10,12 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Fixed
+
+- `[dind_cache].untrusted_actors` matches a login whatever its case, as GitHub
+  does. Before, an entry written as `Some-Bot` did not match `some-bot`. The
+  default entries are not affected. This needs the new runner image.
+
 ## [0.2.19] - 2026-12-24
 
 This release repairs the runner images of v0.2.18. The provider itself has not
