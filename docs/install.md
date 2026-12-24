@@ -102,6 +102,11 @@ docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-runner-resolute:latest
 skopeo inspect docker://ghcr.io/tzuh-hsu/garm-runner-noble:latest
 ```
 
+A pinned image also pins the GitHub runner inside it. GitHub
+[stops assigning jobs](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#runner-software-updates-on-self-hosted-runners)
+to a runner that is not updated within 63 days of a newer version, so follow
+the releases and re-pin in time.
+
 ## Inspecting image provenance and SBOMs
 
 The images are built by [`images.yml`](../.github/workflows/images.yml) with
