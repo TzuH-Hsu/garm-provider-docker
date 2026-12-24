@@ -84,10 +84,12 @@ docker volume prune -a \
 cache slots (`garm.docker/cache-kind=dind-state`): a slot leased by a running
 job is in use and skipped, and removing an idle one costs its pool one cold
 start. The provider itself never removes a slot volume, but it empties slots
-idle for `max_idle_days` and wipes slots when free space is low. The provider does prune files inside
-the diagnostic-log volume to `diagnostic_log_retention_days`, at most once every
-6 hours per controller. That interval is recorded in a never-started
-`garm-diagprune-stamp-*` container, and `ListInstances` throttles its orphan sweep
+idle for `max_idle_days` and wipes slots when free space is low. The provider
+does prune files inside the diagnostic-log volume to
+`diagnostic_log_retention_days`, at most once every 6 hours per controller;
+files that can still be part of a running job's log stay for at least 6 days.
+That interval is recorded in a never-started `garm-diagprune-stamp-*` container,
+and `ListInstances` throttles its orphan sweep
 (3 minutes) with a `garm-sweep-stamp-*` container. These are safe to remove. The
 DinD image cache's trust check keeps two more never-started containers per slot,
 `garm-dind-untrusted-*` and `garm-dind-trusted-*`; removing them, for example
@@ -201,7 +203,11 @@ because GARM v0.2.1 never calls the v0.1.1-only commands.
 After delivering credentials, the provider reports the runner `installing` to
 GARM's instance callback, then `idle` once the runner logs `Listening for Jobs`,
 waiting 90 seconds by default. The provider process makes the call, so the runner
-container never sees the instance token.
+container never sees the instance token. If the runner exits before it is `idle`,
+the provider sends GARM the exit code and the runner's last output as a message;
+`garm-cli runner show` prints it until GARM removes the runner, a few minutes
+later. GARM accepts no report after `idle`, so a later exit is only in the
+provider's log.
 
 GARM v0.2.1 scale sets need this: they move a runner to `active` only from `idle`,
 so a runner left at `pending` stalls the scale set when it picks up a job. Upstream
