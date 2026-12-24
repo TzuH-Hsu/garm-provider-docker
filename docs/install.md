@@ -234,10 +234,13 @@ you change its own `config.toml`.
 1. **Remove the provider's runners through GARM.** Disable each scale set and
    pool that uses this provider, scale it to zero, wait until GARM lists no
    runners for it, and delete it (`garm-cli scaleset update <id>
-   --enabled=false`, then `garm-cli scaleset delete <id>`; for pools,
-   `garm-cli pool update <id> --min-idle-runners 0 --enabled=false` and
-   `garm-cli pool delete <id>`). GARM calls `DeleteInstance` for each runner,
-   which removes its containers, network and job volumes. A non-JIT runner
+   --min-idle-runners 0 --enabled=false`, then `garm-cli scaleset delete <id>`;
+   for pools, `garm-cli pool update <id> --min-idle-runners 0 --enabled=false`
+   and `garm-cli pool delete <id>`). GARM does not scale down a disabled pool,
+   so remove its idle runners with `garm-cli runner rm <runner name>`; GARM
+   refuses to delete a pool or scale set that still has runners. GARM calls
+   `DeleteInstance` for each runner, which removes its containers, network and
+   job volumes. A non-JIT runner
    that never ran a job stays `pending`; remove it with `garm-cli runner rm`,
    and delete its offline registration on GitHub if one remains.
 2. **Remove the `[[provider]]` entry** from GARM's `config.toml` and restart
