@@ -1833,8 +1833,9 @@ npm_steps_yaml() {
         id: node
         run: |
           for npm in /actions-runner/externals/node*/bin/npm; do
-            echo "${npm}: $(PATH="${npm%/npm}:${PATH}" npm --version)"
             test -x "${npm}"
+            version="$(PATH="${npm%/npm}:${PATH}" npm --version)"
+            echo "${npm}: ${version}"
           done
           echo "major=$(node -p 'process.versions.node.split(".")[0]')" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
