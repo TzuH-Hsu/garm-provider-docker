@@ -17,7 +17,7 @@ import (
 const defaultDockerHost = "unix:///var/run/docker.sock"
 
 // Config is the operator tier of the provider's configuration (ADR-005). Load
-// ignores unknown TOML keys and does not validate against the published JSON
+// ignores unknown TOML keys, listing them in UnknownKeys, and does not validate against the published JSON
 // Schema (see JSONSchema).
 type Config struct {
 	DockerHost string `toml:"docker_host"`
@@ -75,6 +75,10 @@ type Config struct {
 	StatusReport StatusReport     `toml:"status_report"`
 	Logging      Logging          `toml:"logging"`
 	HostGC       HostGC           `toml:"host_gc"`
+
+	// UnknownKeys lists the keys Load found in the file and ignored, so a caller can
+	// warn about a misspelled one.
+	UnknownKeys []string `toml:"-"`
 }
 
 // Load reads the TOML config file at path, applies defaults and validates the
@@ -95,9 +99,11 @@ func Load(path string) (Config, error) {
 		HostGC:    defaultHostGC(),
 	}
 
-	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+	md, err := toml.DecodeFile(path, &cfg)
+	if err != nil {
 		return Config{}, fmt.Errorf("failed to parse config file %q: %w", path, err)
 	}
+	cfg.UnknownKeys = unknownKeys(md)
 
 	// docker_host = "" means the same as an omitted key.
 	if cfg.DockerHost == "" {
@@ -109,6 +115,24 @@ func Load(path string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// unknownKeys returns the dotted names of the keys no Config field takes, in file order.
+// An unknown table is listed once, without the keys inside it.
+func unknownKeys(md toml.MetaData) []string {
+	var unknown []string
+	seen := map[string]bool{}
+	for _, key := range md.Undecoded() {
+		covered := false
+		for i := range key {
+			covered = covered || seen[key[:i+1].String()]
+		}
+		if !covered {
+			seen[key.String()] = true
+			unknown = append(unknown, key.String())
+		}
+	}
+	return unknown
 }
 
 // Validate checks every invariant of c, including a Config built without Load.

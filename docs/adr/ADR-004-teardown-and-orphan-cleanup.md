@@ -151,7 +151,9 @@ The sweep logs them before it removes an exited runner (`orphan sweep: runner ex
 that crashes mid-job usually reaches `DeleteInstance` first, because GARM marks the instance for deletion as
 soon as the job's completed message arrives, so `DeleteInstance` logs the same fields
 (`teardown: runner was not running at delete`) before it stops anything, for a runner whose state is not
-`running`. Nothing is sent to GARM. Both lines carry `runner_phase` (`before_listening`, `listening_no_job`,
+`running`. Neither line is sent to GARM. An exit before `idle` is also reported there, by the status watcher
+([ADR-002](ADR-002-runner-image-and-jit-delivery.md)), but GARM deletes that message with the runner, minutes later,
+so these lines are the lasting record. Both lines carry `runner_phase` (`before_listening`, `listening_no_job`,
 `job_started`, `job_completed` or `unknown`), classified from the listener's own lines in the log tail
 before the tail is screened for credentials, so a marker on a withheld line still counts. A tail with no
 marker is `before_listening` only if it could have shown one: a full tail may have scrolled past the markers,
@@ -160,10 +162,10 @@ Markers are matched at the start of a line or after `: `, so a job's display nam
 ephemeral end (`job_completed`, exit 0, not OOM-killed) logs at debug, anything else at warn. A running runner
 gets no line and no extra Docker call. The report costs at most 2 seconds per teardown, in total.
 
-This happens at teardown and not in the status watcher ([ADR-002](ADR-002-runner-image-and-jit-delivery.md)),
-because keeping the watcher alive for hours would hold a process and a log stream per idle runner, and it
-could not report to GARM anyway: GARM v0.2.1's instance middleware rejects an instance token once the runner
-has left `installing` or `pending`. Docker keeps the exit state until teardown, so reading it there is free
+For a runner that became `idle`, this happens at teardown and not in the status watcher, because keeping the
+watcher alive for hours would hold a process per idle runner, and it could not report to GARM anyway: the
+instance middleware of GARM v0.2.1 and v0.2.2 rejects an instance token once the runner has left `installing` or
+`pending`. Docker keeps the exit state until teardown, so reading it there is free
 and survives a provider restart. The cost is timing: the line appears at teardown and not at the exit. Two
 paths that overlap before either has removed the container can each log it. A job that writes a
 marker-shaped line to the listener's stdout can misclassify the phase, which is why the tail is logged beside it.

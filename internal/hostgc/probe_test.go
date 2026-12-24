@@ -1,6 +1,11 @@
 package hostgc
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,18 +28,111 @@ func reading(path, fsid string, freeGiB int64) FSReading {
 
 func TestParseProbe(t *testing.T) {
 	out := "/ abc 4096 1000 500 100 50\n/garm-gc-probe abc 4096 1000 500 100 50\n"
-	root, vol, err := ParseProbe(out)
-	if err != nil || root.FSID != "abc" || vol.Path != ProbeMountDir || vol.FreeBytes() != 500*4096 {
-		t.Fatalf("parse: %+v %+v %v", root, vol, err)
+	p, err := ParseProbe(out)
+	if err != nil || p.Root.FSID != "abc" || p.Volume.Path != ProbeMountDir || p.Volume.FreeBytes() != 500*4096 || !p.OneFilesystem {
+		t.Fatalf("parse: %+v %v", p, err)
 	}
 	for _, bad := range []string{
 		"", "/ abc 4096 1000 500 100 50", "/ abc 4096 1000 x 100 50\n/garm-gc-probe abc 4096 1000 500 100 50",
 		"/ abc 4096 1000 2000 100 50\n/garm-gc-probe abc 4096 1000 500 100 50",
 		"/ abc 0 1000 500 100 50\n/garm-gc-probe abc 4096 1000 500 100 50",
 	} {
-		if _, _, err := ParseProbe(bad); err == nil {
+		if _, err := ParseProbe(bad); err == nil {
 			t.Errorf("%q: want an error", bad)
 		}
+	}
+}
+
+// TestParseProbeCapturedOutputs reads outputs of ProbeScript captured from Docker
+// Engine 29.10 on Linux 7.0, with loopback filesystems under the data root and
+// containerd's root.
+func TestParseProbeCapturedOutputs(t *testing.T) {
+	tests := []struct {
+		file string
+		want bool
+	}{
+		{"overlay2-xfs-one-disk", true},
+		{"overlay2-xfs-one-disk-busy", true},
+		{"overlay2-ext4-one-disk", true},
+		{"containerd-xfs-one-disk", true},
+		{"containerd-ext4-one-disk", true},
+		{"vfs-ext4-one-disk", true},
+		{"overlay2-xfs-two-disks", false},
+		{"containerd-ext4-two-disks", false},
+		{"containerd-ext4-two-disks-busy", false},
+		// One disk, but the helper can write nothing, so nothing is proven.
+		{"containerd-ext4-one-disk-full", false},
+		// One pool, but btrfs shows a write in its counters only after a commit.
+		{"containerd-btrfs-subvolumes", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			out, err := os.ReadFile(filepath.Join("testdata", "probe", tt.file+".txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := ParseProbe(string(out))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.OneFilesystem != tt.want {
+				t.Fatalf("one filesystem: got %v want %v", p.OneFilesystem, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseProbeOneFilesystemNeedsCountersThatMoveTogether(t *testing.T) {
+	// pair is both readings, with IDs that never match, as overlay reports them.
+	pair := func(rootBlocks, rootAvail, rootInodes, volAvail, volInodes int) string {
+		return fmt.Sprintf("/ a 4096 %d %d 1000 %d\n%s b 4096 1000 %d 1000 %d\n", rootBlocks, rootAvail, rootInodes, ProbeMountDir, volAvail, volInodes)
+	}
+	tests := []struct {
+		name string
+		out  string
+		want bool
+	}{
+		{"one pair of equal counters", pair(1000, 500, 90, 500, 90), false},
+		{"equal counters that never move", strings.Repeat(pair(1000, 500, 90, 500, 90), 9), false},
+		{"identical disks, only / moves", pair(1000, 500, 90, 500, 90) + pair(1000, 499, 89, 500, 90) + pair(1000, 498, 88, 500, 90), false},
+		{"a quota on /", pair(200, 150, 90, 500, 90) + pair(200, 149, 89, 499, 89), false},
+		{"inodes move together", pair(1000, 500, 90, 500, 90) + pair(1000, 500, 89, 500, 89), true},
+		{"blocks move together", pair(1000, 500, 0, 500, 0) + pair(1000, 499, 0, 499, 0), true},
+		{"other writers split some pairs", pair(1000, 500, 90, 497, 90) + pair(1000, 496, 89, 496, 89) + pair(1000, 480, 88, 470, 88) + pair(1000, 460, 87, 460, 87), true},
+		{"an ID of 0 is no ID", strings.NewReplacer(" a ", " 0 ", " b ", " 0 ").Replace(pair(1000, 500, 90, 300, 70)), false},
+		{"a cut last line", pair(1000, 500, 90, 500, 90) + pair(1000, 499, 89, 499, 89) + "/ a 40", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := ParseProbe(tt.out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.OneFilesystem != tt.want {
+				t.Fatalf("got %v want %v", p.OneFilesystem, tt.want)
+			}
+		})
+	}
+}
+
+// TestProbeScriptSurvivesAFullLayer runs the script with a mktemp that fails: the
+// first readings must still come out, and the exit code must be 0.
+func TestProbeScriptSurvivesAFullLayer(t *testing.T) {
+	stat := "stat() { echo '/ a 4096 1000 0 1000 0'; echo '" + ProbeMountDir + " b 4096 1000 0 1000 0'; }\n"
+	for name, stub := range map[string]string{
+		"mktemp fails": "mktemp() { return 1; }\n",
+		"mkdir fails":  "mktemp() { echo /nonexistent; }\nmkdir() { return 1; }\n",
+	} {
+		out, err := exec.Command("/bin/sh", "-c", stat+stub+ProbeScript).Output()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if p, err := ParseProbe(string(out)); err != nil || p.OneFilesystem {
+			t.Fatalf("%s: %+v %v", name, p, err)
+		}
+	}
+	if err := exec.Command("/bin/sh", "-c", "stat() { return 1; }\n"+ProbeScript).Run(); err == nil {
+		t.Fatal("a failed first reading must fail the helper")
 	}
 }
 
@@ -76,17 +174,17 @@ func TestFilesystemLevelThresholdsAndHysteresis(t *testing.T) {
 func TestEvaluatePressureLayerFilesystem(t *testing.T) {
 	volOK := reading(ProbeMountDir, "vol", 50)
 	rootLow := reading("/", "root", 5)
-	if p := EvaluatePressure(testHostGC(config.LayerFilesystemAdvisory), rootLow, volOK, 0, LevelNone); p.Level != LevelNone || len(p.Filesystems) != 2 || p.Filesystems[1].Level != LevelHard {
+	if p := EvaluatePressure(testHostGC(config.LayerFilesystemAdvisory), Probe{Root: rootLow, Volume: volOK}, 0, LevelNone); p.Level != LevelNone || len(p.Filesystems) != 2 || p.Filesystems[1].Level != LevelHard {
 		t.Fatalf("advisory root must be assessed but not counted: %+v", p)
 	}
-	if p := EvaluatePressure(testHostGC(config.LayerFilesystemUse), rootLow, volOK, 0, LevelNone); p.Level != LevelHard {
+	if p := EvaluatePressure(testHostGC(config.LayerFilesystemUse), Probe{Root: rootLow, Volume: volOK}, 0, LevelNone); p.Level != LevelHard {
 		t.Fatalf("use must count the root: %+v", p)
 	}
-	if p := EvaluatePressure(testHostGC(config.LayerFilesystemIgnore), rootLow, volOK, 0, LevelNone); len(p.Filesystems) != 1 {
+	if p := EvaluatePressure(testHostGC(config.LayerFilesystemIgnore), Probe{Root: rootLow, Volume: volOK}, 0, LevelNone); len(p.Filesystems) != 1 {
 		t.Fatalf("ignore must not read the root: %+v", p)
 	}
-	same := reading("/", "vol", 50)
-	if p := EvaluatePressure(testHostGC(config.LayerFilesystemAdvisory), same, volOK, 0, LevelNone); len(p.Filesystems) != 1 || p.Filesystems[0].UsedBy != UsedByBoth {
+	same := Probe{Root: reading("/", "root", 50), Volume: volOK, OneFilesystem: true}
+	if p := EvaluatePressure(testHostGC(config.LayerFilesystemAdvisory), same, 0, LevelNone); len(p.Filesystems) != 1 || p.Filesystems[0].UsedBy != UsedByBoth {
 		t.Fatalf("one filesystem must be counted once: %+v", p)
 	}
 }

@@ -171,9 +171,10 @@ you change its own `config.toml`.
    ```
 3. **Check your config against the new binary** before it goes live: run the
    [version check](#check-the-installed-version) above with the downloaded
-   file and your current config. The loader ignores keys it does not know, so
-   a key that a release renamed or removed is not reported. Compare your file
-   with the changelog and the [configuration reference](config-reference.md).
+   file and your current config. A key the binary does not know, such as one a release
+   renamed or removed, does not fail the check: a `WARN` line on stderr names
+   it. Compare your file with the changelog and the
+   [configuration reference](config-reference.md).
 4. **Replace the binary atomically.** Overwriting the file in place can fail
    with `Text file busy` while GARM runs it, or let GARM start a half-written
    file. Install the new file next to the old one, then rename it over the
@@ -187,8 +188,7 @@ you change its own `config.toml`.
    ```
 
    Calls already running finish with the old binary. A runner status watcher
-   started by the old binary also finishes on its own, within
-   `[status_report].timeout_seconds` plus about 25 seconds.
+   started by the old binary also finishes on its own, within about 11 minutes.
 5. **Re-pin the runner images.** Each release publishes runner images under
    its tag, and the live gate runs a release's binary with the runner images
    of the same tag. Look up the new digests

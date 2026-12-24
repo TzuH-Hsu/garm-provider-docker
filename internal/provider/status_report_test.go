@@ -272,8 +272,8 @@ func TestCreateInstanceStatusRunnerExitsBeforeListening(t *testing.T) {
 	if got := rec.seen(); strings.Join(got, ",") != "installing,installing" {
 		t.Fatalf("reported statuses = %v, want [installing installing]", got)
 	}
-	if msg := rec.lastMessage(); msg != statusMessageRunnerStopped {
-		t.Errorf("last status message = %q, want %q", msg, statusMessageRunnerStopped)
+	if msg := rec.lastMessage(); !strings.Contains(msg, "before it was listening for jobs") || !strings.Contains(msg, "timed out waiting for the Docker daemon") {
+		t.Errorf("last status message = %q, want the exit and the runner's last output", msg)
 	}
 }
 
