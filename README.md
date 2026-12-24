@@ -43,8 +43,8 @@ every job.
 
 **Status:** pre-1.0, with one maintainer. The live gate runs real GitHub jobs
 through GARM v0.2.1 and v0.2.2 on `linux/amd64`; see
-[verification status](#verification-status). It runs Linux runners for GitHub;
-Gitea is not supported.
+[verification status](#verification-status). The provider creates Linux runners
+for GitHub; Gitea is not supported.
 
 ## Highlights
 
