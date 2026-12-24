@@ -45,7 +45,8 @@ func (p *Provider) daemonNow(ctx context.Context) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-// observeNow reads the daemon's time and checks that the runner image is present.
+// observeNow reads the daemon's time and checks that the runner image is present. With
+// errNoRunnerImage, the observation is valid but for its image.
 func (p *Provider) observeNow(ctx context.Context) (hostGCObservation, error) {
 	now, err := p.daemonNow(ctx)
 	if err != nil {

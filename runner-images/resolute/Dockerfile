@@ -14,7 +14,7 @@
 # manifest, so the multi-platform build in images.yml resolves the right image
 # per architecture:
 #   docker buildx imagetools inspect myoung34/github-runner:ubuntu-resolute
-FROM myoung34/github-runner:ubuntu-resolute@sha256:68259be6cff0e40b231ba0f0793de918fca9999f932e3ad2bfa07f17c3b2af86
+FROM myoung34/github-runner:ubuntu-resolute@sha256:3d50a85e73549899a8d37c8e9268d209787f7ff87cb6ee7f66a36ccac5d2a248
 
 # garm.docker/os-release is read by the provider at create time and keys the
 # persistent toolcache and pnpm store volumes: contents built on one Ubuntu
@@ -112,6 +112,17 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/pnpm; \
     pnpm --version
 
+# The actions/runner release bundles npm with its own Node, and actions such as
+# pnpm/action-setup call it. The base deletes npm, npx and corepack there, so
+# put npm and npx back: the version that Node release ships. NPM_INTEGRITY is
+# the registry's hash, as for pnpm above; change the two together, in both
+# runner Dockerfiles. The script is mounted, not copied into the image.
+ARG NPM_VERSION=11.21.3
+ARG NPM_INTEGRITY=sha512-5Cf+jE+XctbhH/zjOOqXC+ity7eec/Tkk4Ql38tf6w+1htp2wYPHmE4c1R1Es3DY227Ac14+SLrlYJwkBicbTg==
+RUN --mount=type=bind,source=common/build,target=/mnt/build \
+    NPM_VERSION="${NPM_VERSION}" NPM_INTEGRITY="${NPM_INTEGRITY}" \
+    /mnt/build/install-runner-npm.sh /actions-runner/externals
+
 # Create the pnpm store mount point owned by the runner user (uid/gid 1001).
 # Docker copies an image directory's ownership onto an empty volume only when
 # the path already exists in the image; otherwise the volume mounts root-owned
@@ -150,6 +161,11 @@ COPY --chmod=0755 common/hooks/job-started.d/ /opt/garm/hooks/job-started.d/
 # runner whose sidecar uses a cached slot. It writes /var/tmp/garm-slot-trust.
 COPY --chmod=0755 common/hooks/slot-trust.sh /opt/garm/hooks/slot-trust.sh
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh
+
+# Fail the build if a documented tool is missing, as the runner user, because a
+# base image update can drop one without any other sign.
+RUN --mount=type=bind,source=common/build,target=/mnt/build \
+    gosu runner /mnt/build/check-tools.sh /actions-runner/externals
 
 ENTRYPOINT ["/entrypoint.sh"]
 # CMD is documentation only: the entrypoint always execs ./run.sh.

@@ -69,8 +69,10 @@ image's `garm.docker/os-release` label. Org-shared caches are opt-in
 (`allow_org_shared`).
 
 Cache volumes are never deleted automatically, because Docker has no atomic
-label-qualified volume delete. The garbage collection pass only logs what it
-finds. Reclaim space at a quiet moment:
+label-qualified volume delete. By default the garbage collection pass only logs
+what it finds; with `[host_gc] mode = "act"`, [host GC rounds](#host-gc-rounds)
+empty superseded cache volumes but keep the volumes themselves. To reclaim space
+by hand, at a quiet moment:
 
 ```sh
 docker volume prune -a \
@@ -100,7 +102,11 @@ With `[host_gc] mode` at its default, `log`, `ListInstances` and
 `CreateInstance` do not run the cache collection and the other housekeeping
 themselves. They start a detached **round**, at most once per controller every
 5 minutes, which runs that housekeeping, probes the disk and records what it
-could reclaim. Under `log` a round deletes no cache volume and no image.
+could reclaim. Under `log` a round deletes no cache volume and no image. With
+`mode = "act"` (opt-in) it also empties superseded cache volumes and removes
+retired provider images once their graces pass; read
+[what to do before turning it on](hosts.md#host-gc-rounds) first.
+
 A round needs an init process where the provider runs. Without one, or with
 `mode = "off"`, the calls run the cache collection themselves, throttled to once
 per 5 minutes by a `garm-cachegc-stamp-*` container.
@@ -117,7 +123,10 @@ with the controller ID:
 | `garm-gcrecord-*` volumes | empty volumes whose creation time records when a volume or image was first seen as superseded or retired |
 
 Removing them loses only that history; the next round writes the ones it needs
-again. See [hosts](hosts.md#host-gc-rounds) for running rounds from a timer and
+again. Under `act` there are also `garm-reclaim-*` containers. Each marks a cache
+volume that is being emptied or was a short time ago, and stops a create from
+using it half empty. Leave them alone; the provider removes them itself. See
+[hosts](hosts.md#host-gc-rounds) for running rounds from a timer and
 [ADR-007](adr/ADR-007-host-cleanup.md).
 
 ## Credentials
@@ -125,11 +134,21 @@ again. See [hosts](hosts.md#host-gc-rounds) for running rounds from a timer and
 The instance token stays with the provider and never enters the container. The
 provider uses it to fetch `.runner`, `.credentials` and `.credentials_rsaparams`,
 which reach the runner only through a memory-backed `tmpfs` at `/run/garm`,
-streamed in with `docker exec` after the container is created. They are not in the
-environment, on host disk or in the container's writable layer. Without JIT the
-provider delivers a registration token the same way, and the entrypoint deletes
-it as soon as it has read it. See
-[ADR-002](adr/ADR-002-runner-image-and-jit-delivery.md).
+streamed in with `docker exec` after the container is created. They are never in
+the environment or in the container's writable layer.
+
+There are two exceptions to keeping credentials in memory:
+
+- **Without JIT** (pools with `disable_jit_config`) the provider delivers a
+  registration token the same way, and the entrypoint deletes it as soon as it has
+  read it. The runner's own registration then writes the three credential files to
+  the container's writable layer, which is on the host's disk, and the entrypoint
+  moves them to the `tmpfs` right after. If the container is killed in between,
+  they stay there until the container is removed.
+- **Swap.** The kernel can swap `tmpfs` pages out to disk. On a host with swap,
+  encrypt it or turn it off.
+
+See [ADR-002](adr/ADR-002-runner-image-and-jit-delivery.md).
 
 ## IPv4-only localhost
 

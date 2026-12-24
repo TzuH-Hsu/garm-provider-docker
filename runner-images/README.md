@@ -51,8 +51,10 @@ tmpfs at `/run/garm` (`mode=0700`, owned by the runner user, uid and gid 1001), 
 into the tmpfs with a `docker exec` of `tar -x`. The last entry is a `.delivered` marker, so the entrypoint never
 sees a partial set. `docker cp` cannot be used, because Docker resolves its archive paths in a view that excludes a
 running container's user tmpfs mounts. The entrypoint symlinks the files from `/run/garm` into `/actions-runner`
-and never copies them to the writable layer. They exist only in container memory: not in the image, not in
-`docker inspect` output, not on host disk. The job's user can read them, since they are its own runner's
+and never copies them to the writable layer. They are not in the image or in `docker inspect` output, and they
+reach the host's disk only if the host swaps the tmpfs out, so encrypt or disable swap there. Without JIT,
+`config.sh` writes the files to the writable layer first, and the entrypoint moves them to the tmpfs right after
+it succeeds. The job's user can read them, since they are its own runner's
 credentials. The registration token that non-JIT pools receive is the exception: it is not scoped to one runner,
 so the entrypoint deletes it as soon as it has read it, before `config.sh` runs and before any job starts.
 
@@ -183,6 +185,20 @@ curl -fsSL https://registry.npmjs.org/pnpm/<version> | jq -r .dist.integrity
 Then confirm it another way. For example, in an empty directory, `npm install --ignore-scripts pnpm@<version>`
 followed by `npm audit signatures` checks the registry's signature over that hash, which
 `package-lock.json` records.
+
+**The runner's own Node.** The `actions/runner` release bundles a Node (24 since runner 2.339.0) in
+`/actions-runner/externals` to run JavaScript actions, and npm with it. Some actions call that npm:
+`pnpm/action-setup` v6 does when the job has not set up Node.js before it. The `myoung34/github-runner` bases delete
+`npm`, `npx` and `corepack` there, so both images put `npm` and `npx` back, in the version that Node release ships
+(`ARG NPM_VERSION`, checked against `ARG NPM_INTEGRITY` like pnpm). When the base brings a new Node 24, look up its
+npm version in <https://nodejs.org/dist/index.json> and change both arguments in both Dockerfiles. This npm is not on
+a job's `PATH`. A job that runs `npm` itself, or needs `corepack`, sets up Node.js with `actions/setup-node`, and
+doing that before `pnpm/action-setup` also makes it independent of the runner's npm. On Noble it is required for
+v6 of that action, which runs the npm with the Node on `PATH`: Noble's Node 18 is too old for it.
+
+**Tool check.** The last build step runs [`common/build/check-tools.sh`](common/build/check-tools.sh), which fails the
+build when a tool listed above is missing or the bundled npm cannot install a package. When you add a tool to the
+images, add it there.
 
 ## Job-started hook
 

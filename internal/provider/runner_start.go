@@ -124,6 +124,14 @@ func (p *Provider) createAndStartRunnerOnce(ctx context.Context, cfg *container.
 		p.bestEffortRemoveContainer(ctx, created.ID)
 		return "", rerr
 	}
+	// Every wipe hold assumes a create pins its caches within the in-flight deadline
+	// of its claim network; a slower one fails closed (ADR-007).
+	if len(plan.cacheRefs) > 0 {
+		if werr := p.checkCreateWindow(ctx, plan.allocNonce); werr != nil {
+			p.bestEffortRemoveContainer(ctx, created.ID)
+			return "", werr
+		}
+	}
 
 	// The entrypoint now blocks waiting for the delivery marker.
 	if err := p.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {

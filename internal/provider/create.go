@@ -40,7 +40,7 @@ var credentialDeliverCmd = []string{"tar", "-x", "-p", "-C", spec.CredentialDir}
 
 // CreateInstance provisions one runner's allocation (job network, volumes, caches,
 // runner and, in a DinD mode, a sidecar) and delivers its credentials into the running
-// container's tmpfs, so they never reach its environment or host disk (ADR-001,
+// container's tmpfs, so they never reach its environment or writable layer (ADR-001,
 // ADR-002). It returns the instance name as provider_id.
 //
 // An instance name that is already claimed returns the duplicate error (exit 31). Any
@@ -93,7 +93,14 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 
 	// Best-effort and, unlike the sweep above, throttled: with host GC on, it starts a
 	// detached round instead of running the housekeeping in this call (ADR-007).
-	p.housekeep(ctx, "CreateInstance")
+	p.housekeep(ctx, callCreate)
+
+	// With hard_pressure_action = "refuse", a host under hard pressure that a round has
+	// already tried to reclaim takes no new runner (ADR-007, Q3). Unknown readings
+	// never refuse.
+	if err := p.refuseUnderHardPressure(ctx, instanceName); err != nil {
+		return params.ProviderInstance{}, err
+	}
 
 	// enable_job_network=false is reserved and not honored: the network is both the
 	// isolation boundary and the claim marker, so it is always created.
@@ -187,6 +194,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	if err != nil {
 		return guarded(err)
 	}
+	plan.allocNonce = nonce
 
 	// Fetched before the runner exists, so a slow fetch cannot outlive the entrypoint's
 	// credential wait.
@@ -202,12 +210,13 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	// Every entity scope gets externals: they carry no repository data. A failed seed
 	// fails the allocation, but the volume is a cache and is not rolled back.
 	if p.cfg.Cache.Enabled {
-		externalsVolume, externalsLabels, err := p.planExternals(ctx, runnerImage)
+		ext, err := p.planExternals(ctx, runnerImage)
 		if err != nil {
 			return guarded(fmt.Errorf("failed to prepare externals cache for %q: %w", instanceName, err))
 		}
-		plan.externalsVolume = externalsVolume
-		plan.addCacheRef(externalsVolume, externalsLabels)
+		plan.externalsVolume = ext.name
+		plan.externalsWipeID = ext.wipeID
+		plan.addCacheRef(ext.name, ext.labels)
 	}
 
 	// One timestamp for both containers' created-at labels.
@@ -285,7 +294,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	p.deliverSlotTrustRequest(ctx, runnerID, dindRoot, instanceName, nonce)
 
 	// docker cp cannot write to a running container's user tmpfs, so the tar goes
-	// through exec stdin and never touches host disk (ADR-002).
+	// through exec stdin and is never written to a file (ADR-002).
 	code, err := p.cli.ExecStream(ctx, runnerID, credentialDeliverCmd, archive)
 	if err != nil {
 		return guarded(fmt.Errorf("failed to deliver credentials to %q: %w", instanceName, err))
@@ -342,6 +351,14 @@ func (p *Provider) revalidateReferencedCaches(ctx context.Context, plan cachePla
 			slog.WarnContext(ctx, "CreateInstance: referenced cache volume is not our validated cache; leaving it in place as cruft and failing this allocation closed so GARM retries and reconciles around the slot",
 				"resource", "cache-volume", "volume", ref.name, "error", verr)
 			bad = append(bad, ref.name+" ("+verr.Error()+")")
+			continue
+		}
+		// The same pin decides against a host GC wipe of the volume (ADR-007).
+		kind := spec.CacheKind(ref.want[spec.LabelCacheKind])
+		if terr := p.checkMountedTombstone(ctx, ref.name, kind, plan.externalsWipeID); terr != nil {
+			slog.WarnContext(ctx, "CreateInstance: a referenced cache volume is claimed by a host GC wipe; failing this allocation closed",
+				"resource", "cache-volume", "volume", ref.name, "error", terr)
+			bad = append(bad, ref.name+" ("+terr.Error()+")")
 		}
 	}
 	if len(bad) > 0 {
@@ -371,7 +388,8 @@ func withReadyMarker(files []metadata.CredentialFileContent) []metadata.Credenti
 	return out
 }
 
-// ensureImage pulls imageRef if it is not present locally.
+// ensureImage pulls imageRef if it is not present locally, and then publishes this
+// provider entry's protection record, which now can name it (ADR-007).
 func (p *Provider) ensureImage(ctx context.Context, imageRef string) error {
 	if _, _, err := p.cli.ImageInspectWithRaw(ctx, imageRef); err == nil {
 		return nil // already present
@@ -388,6 +406,7 @@ func (p *Provider) ensureImage(ctx context.Context, imageRef string) error {
 	if _, err := io.Copy(io.Discard, rc); err != nil {
 		return fmt.Errorf("failed to complete pull of image %q: %w", imageRef, err)
 	}
+	p.publishAfterPull(ctx)
 	return nil
 }
 

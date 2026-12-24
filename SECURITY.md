@@ -40,7 +40,13 @@ These are documented and are not vulnerabilities by themselves:
   VM-based provider would contain.
 - `privileged-sidecar` gives job code a path to root on the host.
 - Jobs have passwordless `sudo` inside their own container.
-- Jobs have outbound network access by default.
+- Jobs have outbound network access by default. With `[network].internal = true`
+  they have no route to other networks, but still reach services on the host
+  that listen on all interfaces.
+- On pools with `disable_jit_config`, registration writes the runner's
+  credentials to the container's writable layer for a short time before they
+  move to a memory-backed `tmpfs`. On a host with swap, `tmpfs` contents can be
+  swapped to disk.
 - Jobs for the same repository share caches, so one job can affect a later one.
 - With the opt-in DinD image cache (`[dind_cache]` and a pool's
   `"dind_cache": true`, off by default), a `privileged-sidecar` pool's jobs
