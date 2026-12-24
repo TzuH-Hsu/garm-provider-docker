@@ -38,8 +38,9 @@ go vet ./...
 golangci-lint run ./...
 gofmt -l .
 go test ./... -race -count=1
-shellcheck runner-images/common/entrypoint.sh runner-images/common/hooks/*.sh \
-  runner-images/common/hooks/job-started.d/*.sh scripts/*.sh
+shellcheck runner-images/common/entrypoint.sh runner-images/common/build/*.sh \
+  runner-images/common/hooks/*.sh runner-images/common/hooks/job-started.d/*.sh \
+  scripts/*.sh
 ```
 
 `scripts/check-go-version.sh` checks that the installed Go, the `toolchain`
