@@ -3,6 +3,8 @@ package logging
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -131,6 +133,11 @@ func TestSafeLogLinesKeepsOrdinaryRunnerOutput(t *testing.T) {
 		"[entrypoint] waiting up to 120s for the delivery marker /run/garm/.delivered",
 		"[entrypoint] dropping privileges to runner via gosu",
 		"[entrypoint] raised open-file soft limit from 1024 to 65536 (hard limit 524288)",
+		"Basic authentication is not supported by this proxy",
+		"running the basic tests",
+		"PWD=/home/runner OLDPWD=/",
+		"docker login failed: connection refused",
+		"mkdir -p /home/runner",
 	}
 	safe, withheld := SafeLogLines(kept, 0)
 	if withheld != 0 {
@@ -172,6 +179,59 @@ func TestSafeLogLinesWithholdsLongRunsWhateverTheirMix(t *testing.T) {
 	}
 }
 
+// Short credentials that neither the run rule nor a risky word catches.
+func TestSafeLogLinesWithholdsShortCredentials(t *testing.T) {
+	for _, line := range []string{
+		"Basic " + base64.StdEncoding.EncodeToString([]byte("user:pass")),
+		"proxy sent basic " + base64.StdEncoding.EncodeToString([]byte("aa:b")),
+		`"Basic ` + base64.StdEncoding.EncodeToString([]byte("bob:hunter22")) + `"`,
+		"pwd=S3cr3t!",
+		"DB_PWD: S3cr3t!",
+		`{"pwd": "S3cr3t!"}`,
+		"docker login -u bob -p hunter2 registry.example",
+		"+ docker login -phunter2",
+	} {
+		if safe, withheld := SafeLogLines([]string{line}, 0); withheld != 1 {
+			t.Errorf("%q was kept as %q, want it withheld", line, safe[0])
+		}
+	}
+}
+
+// The entrypoint's last line is the reason GARM is given for a runner that never came
+// up, so the screen must not withhold it. The non-JIT registration messages are left
+// out: those runners report no status.
+func TestSafeLogLinesKeepsEntrypointFailureReasons(t *testing.T) {
+	script, err := os.ReadFile("../../runner-images/common/entrypoint.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{
+		"RUNNER_USER": "runner", "grp": "dockersock", "gid": "999",
+		"READY_MARKER": ".delivered", "CRED_DIR": "/run/garm", "DOCKER_HOST": "unix:///run/docker.sock",
+		"marker": "/actions-runner/externals/.garm-seeded", "EXTERNALS_WAIT_SECONDS": "300",
+	}
+	checked := 0
+	for _, m := range regexp.MustCompile(`\bfail "([^"]+)"`).FindAllStringSubmatch(string(script), -1) {
+		if strings.Contains(m[1], "registration") {
+			continue
+		}
+		line := "[entrypoint] ERROR: " + os.Expand(m[1], func(name string) string {
+			v, ok := values[name]
+			if !ok {
+				t.Errorf("no sample value for ${%s} in %q", name, m[1])
+			}
+			return v
+		})
+		if _, withheld := SafeLogLines([]string{line}, 0); withheld != 0 {
+			t.Errorf("the screen withholds %q", line)
+		}
+		checked++
+	}
+	if checked < 5 {
+		t.Errorf("checked %d failure messages, want at least 5; did the script's format change?", checked)
+	}
+}
+
 // TestSafeLogLinesMakesLinesPrintableAndBounded pins that a kept line cannot
 // carry control characters or exceed the byte cap, and is cut on a rune
 // boundary.
@@ -189,5 +249,13 @@ func TestSafeLogLinesMakesLinesPrintableAndBounded(t *testing.T) {
 	}
 	if strings.Contains(safe[2], "\xff") {
 		t.Errorf("invalid UTF-8 survived: %q", safe[2])
+	}
+
+	// Bidi overrides, invisible characters and Unicode line breaks can make a line
+	// read as something else.
+	hidden := "\u202e\u2066\u200b\ufeff\u2028\u2029"
+	safe, _ = SafeLogLines([]string{"exit" + hidden + "code"}, 0)
+	if want := "exit" + strings.Repeat(" ", 6) + "code"; safe[0] != want {
+		t.Errorf("line = %q, want %q", safe[0], want)
 	}
 }

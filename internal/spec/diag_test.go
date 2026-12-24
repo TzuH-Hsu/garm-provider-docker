@@ -76,7 +76,7 @@ func TestBuildDiagPruneContainer(t *testing.T) {
 	// A retention-scoped `find -delete`, not an unscoped operation. The window is
 	// minute-precise (-mmin +<days*1440>), because -mtime rounds down to whole days and
 	// widens 7d to 8d.
-	for _, want := range []string{"find " + diagPruneMountDir, "-type f", "-mmin +10080", "-delete"} {
+	for _, want := range []string{"find " + diagPruneMountDir, "-mindepth 1", "-mmin +10080", "-delete"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("prune script missing %q\nscript: %s", want, script)
 		}
