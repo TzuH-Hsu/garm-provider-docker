@@ -183,6 +183,7 @@ Nothing is created: the check runs before any Docker call.
 even when allowlisted. Check a pool's `extra_specs` before you apply it with
 the `ValidatePoolInfo` command shown in
 [Emitting the schemas](config-reference.md#emitting-the-schemas-from-the-binary-v011).
+It does not report a missing `dind_image`; only `CreateInstance` does.
 
 ## Creates fail: `sysbox-runc` runtime missing
 
