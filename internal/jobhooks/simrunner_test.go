@@ -71,18 +71,21 @@ exit 0
 `
 
 	// simWorker runs the hook, then the job's steps, each when its condition holds.
+	// The hook's process notes its own PID: once the hook runs, it may stop the Worker.
 	simWorker = simDescribe + `
 parent=$$
+echo "$$" >"$SIM_DIR/worker-pid"
 describe "$$" "$SIM_WORKER_NAME" "$PPID"
+start_hook='echo "$$" >"$SIM_DIR/hook-pid"; exec bash --noprofile --norc -e -o pipefail "$SIM_HOOK"'
+export start_hook
 if [ "$SIM_WRAPPER" = 1 ]; then
   # Another process between the Worker and the hook.
-  hook_command='describe "$$" sh "$parent"; bash --noprofile --norc -e -o pipefail "$SIM_HOOK"; exit "$?"'
+  hook_command='echo "$$" >"$SIM_DIR/wrapper-pid"; describe "$$" sh "$parent"; bash --noprofile --norc -c "$start_hook"; exit "$?"'
   export -f describe
   parent=$parent bash --noprofile --norc -c "$hook_command" >"$SIM_DIR/hook-out" 2>&1 &
 else
-  bash --noprofile --norc -e -o pipefail "$SIM_HOOK" >"$SIM_DIR/hook-out" 2>&1 &
+  bash --noprofile --norc -c "$start_hook" >"$SIM_DIR/hook-out" 2>&1 &
 fi
-echo "$!" >"$SIM_DIR/hook-pid"
 wait "$!"
 status=$?
 echo "$status" >"$SIM_DIR/hook-status"
@@ -100,6 +103,8 @@ type simOptions struct {
 	wrapper  bool   // put another process between the Worker and the hook
 	realProc bool   // let the hook walk the machine's /proc (Linux only)
 	cancelAt string // stop the hook as a cancelled step once this file is in the hook's directory
+	killAt   string // SIGKILL the hook once this file is in the hook's directory
+	dies     bool   // the hook dies of SIGKILL on its own, before it has ended the job
 }
 
 // simRun is what a job on the simulated runner left behind.
@@ -109,6 +114,7 @@ type simRun struct {
 	reason string   // what reached the Listener on the Worker's stderr
 	killed bool     // the Worker died of SIGKILL
 	gone   bool     // the Listener died of SIGKILL
+	frozen bool     // the Worker was stopped, and stayed so, after the hook had died
 }
 
 // procDirFor is where a patched copy of the dispatcher looks for processes.
@@ -116,20 +122,18 @@ func procDirFor(script string) string {
 	return filepath.Join(filepath.Dir(script), "proc")
 }
 
-// patchProc rewrites a copied dispatcher so it looks for processes in procDirFor and
-// does not wait before it kills the Worker. Other scripts are left alone.
+// patchProc rewrites a copied dispatcher so it looks for processes in procDirFor. Other
+// scripts are left alone.
 func patchProc(t *testing.T, script, src string) string {
 	t.Helper()
 	procRE := regexp.MustCompile(`(?m)^readonly PROC_DIR=.*\n`)
-	graceRE := regexp.MustCompile(`(?m)^readonly JOB_END_GRACE_SECONDS=.*\n`)
 	if filepath.Base(script) != "job-started.sh" {
 		return src
 	}
-	if len(procRE.FindAllString(src, -1)) != 1 || len(graceRE.FindAllString(src, -1)) != 1 {
-		t.Fatal("job-started.sh no longer has exactly one PROC_DIR and one JOB_END_GRACE_SECONDS line")
+	if len(procRE.FindAllString(src, -1)) != 1 {
+		t.Fatal("job-started.sh no longer has exactly one PROC_DIR line")
 	}
-	src = procRE.ReplaceAllLiteralString(src, "readonly PROC_DIR="+shellQuote(procDirFor(script))+"\n")
-	return graceRE.ReplaceAllLiteralString(src, "readonly JOB_END_GRACE_SECONDS=0\n")
+	return procRE.ReplaceAllLiteralString(src, "readonly PROC_DIR="+shellQuote(procDirFor(script))+"\n")
 }
 
 // requirePatchedProc fails the test when script is a dispatcher that would walk the
@@ -199,6 +203,12 @@ func runJobWith(t *testing.T, script string, env map[string]string, opt simOptio
 		cancelHook(t, dir, filepath.Join(filepath.Dir(script), opt.cancelAt))
 	}
 	var run simRun
+	if opt.killAt != "" {
+		_ = syscall.Kill(waitForHook(t, dir, filepath.Join(filepath.Dir(script), opt.killAt)), syscall.SIGKILL)
+	}
+	if opt.killAt != "" || opt.dies {
+		run.frozen = endAbandonedWorker(t, dir)
+	}
 	select {
 	case err := <-done:
 		run.gone = diedOf(err, syscall.SIGKILL)
@@ -234,16 +244,8 @@ const simPatience = 60 * time.Second
 // the file at exists. The simulated Worker, like the real one, then goes on to the steps.
 func cancelHook(t *testing.T, dir, at string) {
 	t.Helper()
-	var pid int
-	waitFor(t, "the hook to reach "+filepath.Base(at), func() bool {
-		if _, err := os.Stat(at); err != nil {
-			return false
-		}
-		var err error
-		pid, err = strconv.Atoi(strings.TrimSpace(readSim(t, dir, "hook-pid")))
-		return err == nil && pid > 1
-	})
-	alive := func() bool { return syscall.Kill(pid, 0) == nil }
+	pid := waitForHook(t, dir, at)
+	alive := func() bool { return !ended(processState(pid)) }
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		_ = syscall.Kill(pid, sig)
 		for end := time.Now().Add(simCancelWait); alive() && time.Now().Before(end); {
@@ -255,6 +257,69 @@ func cancelHook(t *testing.T, dir, at string) {
 
 // simCancelWait is what the runner waits after SIGINT, rounded up.
 const simCancelWait = 8 * time.Second
+
+// waitForHook waits for the file at, if any, and returns the hook's PID.
+func waitForHook(t *testing.T, dir, at string) int {
+	t.Helper()
+	if at != "" {
+		waitFor(t, "the hook to reach "+filepath.Base(at), func() bool {
+			_, err := os.Stat(at)
+			return err == nil
+		})
+	}
+	return simPID(t, dir, "hook-pid")
+}
+
+// simPID waits for a PID that a simulated process notes in a file.
+func simPID(t *testing.T, dir, name string) int {
+	t.Helper()
+	var pid int
+	waitFor(t, name, func() bool {
+		var err error
+		pid, err = strconv.Atoi(strings.TrimSpace(readSim(t, dir, name)))
+		return err == nil && pid > 1
+	})
+	return pid
+}
+
+// processState is the first letter of a process's state (T for stopped, Z for a
+// zombie), or "" when there is no such process.
+func processState(pid int) string {
+	var state string
+	if raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status"); err == nil {
+		_, rest, _ := strings.Cut(string(raw), "\nState:")
+		state = strings.TrimSpace(rest)
+	} else if runtime.GOOS != "linux" {
+		out, _ := exec.Command("ps", "-o", "state=", "-p", strconv.Itoa(pid)).Output()
+		state = strings.TrimSpace(string(out))
+	}
+	if state == "" {
+		return ""
+	}
+	return state[:1]
+}
+
+func ended(state string) bool { return state == "" || state == "Z" }
+
+// endAbandonedWorker waits for the hook to die and gives the Worker time to go on. It
+// then does what the Listener does with a Worker that does not react to a cancelled or
+// timed-out job (JobDispatcher.cs): it kills it. A stopped process between the Worker
+// and the hook goes with the container. It reports whether the Worker was stopped until
+// then.
+func endAbandonedWorker(t *testing.T, dir string) (frozen bool) {
+	t.Helper()
+	hook, worker := waitForHook(t, dir, ""), simPID(t, dir, "worker-pid")
+	waitFor(t, "the hook to die", func() bool { return ended(processState(hook)) })
+	time.Sleep(time.Second)
+	state := processState(worker)
+	if !ended(state) {
+		_ = syscall.Kill(worker, syscall.SIGKILL)
+	}
+	if readSim(t, dir, "wrapper-pid") != "" {
+		_ = syscall.Kill(simPID(t, dir, "wrapper-pid"), syscall.SIGKILL)
+	}
+	return state == "T"
+}
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
@@ -338,8 +403,8 @@ func TestSimulatedRunnerRunsAlwaysStepsAfterAFailedHook(t *testing.T) {
 	}
 }
 
-// A process between the Worker and the hook dies as well, and after the Worker: if it
-// died first, the Worker would see its step fail and start the next one.
+// A process between the Worker and the hook dies as well. All of them are stopped by
+// then, so none can react to the end of another, whichever dies first.
 func TestTheGateKillsAWrapperToo(t *testing.T) {
 	_, env := gateEnv(t)
 	d, _ := stageDepCache(t, "echo 'Dependency cache: untrusted fork'\nexit 20\n")
@@ -349,14 +414,10 @@ func TestTheGateKillsAWrapperToo(t *testing.T) {
 }
 
 // refuseWith runs an untrusted job on a simulated runner with these options.
-// The gate takes a moment and says in the file "deciding" when it starts.
 func refuseWith(t *testing.T, opt simOptions) simRun {
 	t.Helper()
-	_, env := gateEnv(t)
-	d, _ := stageDepCache(t, "touch \"${BASH_SOURCE[0]%/*}/deciding\"\nsleep 0.5\necho 'Dependency cache: untrusted fork'\nexit 20\n")
-	conf, rest := splitDepInputs(env)
-	writeConfFile(t, confPathFor(d), confBody(conf))
-	return runJobWith(t, d, rest, opt)
+	d, env := stageRefusal(t)
+	return runJobWith(t, d, env, opt)
 }
 
 // Without a Runner.Listener above it, the hook goes by the Worker's name. Whatever
@@ -399,8 +460,7 @@ func TestCancellingTheHookRunsNoStep(t *testing.T) {
 // An error or a signal inside the dispatcher before the gate has decided must not end
 // it with an ordinary failure, which would let always() steps run.
 func TestTheGateRefusesWhenTheDispatcherBreaks(t *testing.T) {
-	const marker = "read_dep_cache_conf || stop_untrusted config\n"
-	for name, inject := range map[string]string{
+	for name, code := range map[string]string{
 		"a failed command":   "false\n",
 		"an unset variable":  "echo \"$no_such_variable\"\n",
 		"an exit":            "exit 0\n",
@@ -409,17 +469,161 @@ func TestTheGateRefusesWhenTheDispatcherBreaks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, env := gateEnv(t)
 			d, _ := stageDepCache(t, "exit 0\n")
-			raw, err := os.ReadFile(d)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Count(string(raw), marker) != 1 {
-				t.Fatalf("the dispatcher no longer has exactly one %q line", strings.TrimSpace(marker))
-			}
-			mustWrite(t, d, strings.Replace(string(raw), marker, inject+marker, 1))
+			inject(t, d, code, beforeTheSettings)
 			runJob(t, d, env).mustBeRefused(t, depGateAnnotation("check_failed"))
 		})
 	}
+}
+
+// Lines of the dispatcher in front of which the tests put a fault.
+const (
+	beforeEverything  = "readonly DAMAGE_EXIT=10\n"
+	beforeTheSettings = "read_dep_cache_conf || stop_untrusted config\n"
+	beforeTheRefusal  = "    stop_untrusted \"$dep_reason\"\n"
+	inTheRefusal      = "  trap '' HUP INT PIPE TERM\n"
+)
+
+// inject puts code in front of a line of a staged script.
+func inject(t *testing.T, script, code, line string) {
+	t.Helper()
+	raw, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(raw), line) != 1 {
+		t.Fatalf("%s no longer has exactly one %q line", filepath.Base(script), strings.TrimSpace(line))
+	}
+	mustWrite(t, script, strings.Replace(string(raw), line, code+line, 1))
+}
+
+// stageRefusal stages an untrusted job, with a gate that takes a moment and says in the
+// file "deciding" when it starts, and returns the dispatcher and the job's environment.
+func stageRefusal(t *testing.T) (dispatcher string, env map[string]string) {
+	t.Helper()
+	_, env = gateEnv(t)
+	d, _ := stageDepCache(t, "touch \"${BASH_SOURCE[0]%/*}/deciding\"\nsleep 0.5\necho 'Dependency cache: untrusted fork'\nexit 20\n")
+	return d, stageConf(t, d, env)
+}
+
+// The runner makes the hook a likelier victim of the kernel's OOM killer than the
+// Worker (ProcessInvoker.cs, oom_score_adj), and no trap runs on SIGKILL. A hook that
+// dies that way before it has decided, or before it has ended the job, must leave a
+// Worker that cannot go on.
+func TestAKilledHookLeavesNoRunningWorker(t *testing.T) {
+	for name, tt := range map[string]struct {
+		line string // where the hook dies; "" for while the gate decides
+		opt  simOptions
+	}{
+		"while the gate decides":             {"", simOptions{killAt: "deciding"}},
+		"with a process in between":          {"", simOptions{killAt: "deciding", wrapper: true}},
+		"without a known Listener":           {"", simOptions{killAt: "deciding", listener: "something-else"}},
+		"before it has read the settings":    {beforeTheSettings, simOptions{dies: true}},
+		"after the gate refused the job":     {beforeTheRefusal, simOptions{dies: true}},
+		"in the middle of the refusal":       {inTheRefusal, simOptions{dies: true}},
+		"in the refusal, process in between": {inTheRefusal, simOptions{dies: true, wrapper: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, env := stageRefusal(t)
+			if tt.line != "" {
+				inject(t, d, "kill -KILL $$\n", tt.line)
+			}
+			r := runJobWith(t, d, env, tt.opt)
+			if len(r.steps) != 0 || !r.frozen {
+				t.Errorf("steps %v, Worker stopped: %v; want no step and a stopped Worker\n%s", r.steps, r.frozen, r.out)
+			}
+		})
+	}
+}
+
+// When the hook can start no process, because PIDs or memory have run out, it must
+// still end the job. Bash ends the script at the first fork that fails.
+func TestTheGateRefusesWithoutBeingAbleToFork(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the process limit does not apply to root")
+	}
+	const noFork = "ulimit -u 1\n"
+	for name, tt := range map[string]struct{ line, reason string }{
+		"from the start":                  {beforeEverything, "check_failed"},
+		"before it has read the settings": {beforeTheSettings, "check_failed"},
+		"after the gate refused the job":  {beforeTheRefusal, "fork"},
+		"in the middle of the refusal":    {inTheRefusal, "fork"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, env := stageRefusal(t)
+			inject(t, d, noFork, tt.line)
+			runJobWith(t, d, env, simOptions{}).mustBeRefused(t, depGateAnnotation(tt.reason))
+		})
+	}
+	t.Run("only the gate itself", func(t *testing.T) {
+		_, env := gateEnv(t)
+		d, _ := stage(t)
+		installDepCache(t, d)
+		inject(t, filepath.Join(filepath.Dir(d), "dep-cache.sh"), noFork, "if ! read_dep_cache_conf; then\n")
+		runJob(t, d, env).mustBeRefused(t, depGateAnnotation("check_failed"))
+	})
+}
+
+// workerState is shell code that prints whether the simulated Worker is stopped.
+const workerState = `worker=$(cat "$SIM_DIR/worker-pid")
+if [ -r "/proc/$worker/status" ]; then state=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$worker/status"); else state=$(ps -o state= -p "$worker"); fi
+case "$state" in T*) state=stopped ;; *) state=running ;; esac
+`
+
+// The Worker is stopped while the gate decides, and only then. It reads the hook's
+// output, so the hook must not print anything before the Worker runs again: a full pipe
+// would block the hook for good.
+func TestTheWorkerIsStoppedOnlyWhileTheGateDecides(t *testing.T) {
+	gated := []string{"gate stopped 0", "slot-trust running", "precheck running"}
+	for name, tt := range map[string]struct {
+		edit func(env map[string]string)
+		want []string
+	}{
+		"trusted job":       {func(map[string]string) {}, gated},
+		"job_hooks = off":   {func(env map[string]string) { env["GARM_JOB_HOOKS"] = "off" }, gated},
+		"no cache":          {func(env map[string]string) { env["GARM_DEP_CACHE_DIR"] = "" }, gated[1:]},
+		"untrusted tier":    {func(env map[string]string) { env["GARM_DEP_CACHE_TIER"] = "untrusted" }, gated[1:]},
+		"untrusted = allow": {func(env map[string]string) { env["GARM_DEP_CACHE_UNTRUSTED"] = "allow" }, gated[1:]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			trace, env := gateEnv(t)
+			tt.edit(env)
+			d, _ := stageDepCache(t, workerState+`printed=
+[ "$1" != gate ] || printed=" $(wc -c <"$SIM_DIR/hook-out" | tr -d ' ')"
+echo "$1 $state$printed" >>"$TRACE"
+`)
+			mustWrite(t, filepath.Join(filepath.Dir(d), "slot-trust.sh"), workerState+`echo "slot-trust $state" >>"$TRACE"
+echo 'DinD image cache: kept'
+`)
+			r := runJob(t, d, env)
+			r.mustRun(t)
+			r.mustHave(t, "DinD image cache: kept\n")
+			raw, err := os.ReadFile(trace)
+			if want := strings.Join(tt.want, "\n") + "\n"; err != nil || string(raw) != want {
+				t.Errorf("trace = %q, %v; want %q", raw, err, want)
+			}
+		})
+	}
+}
+
+// On a runner that has no gate, the hook never stops the Worker, so a hook that dies
+// there leaves a failed job and not one that hangs.
+func TestAKilledHookWithoutAGateDoesNotHangTheJob(t *testing.T) {
+	_, env := gateEnv(t)
+	env["GARM_DEP_CACHE_DIR"] = ""
+	d, _ := stageDepCache(t, "exit 0\n")
+	inject(t, d, "kill -KILL $$\n", beforeTheSettings)
+	r := runJobWith(t, d, stageConf(t, d, env), simOptions{dies: true})
+	if got := strings.Join(r.steps, " "); r.frozen || got != stepPre+" "+stepAlways {
+		t.Errorf("Worker stopped: %v, steps %q; want what the runner does after any failed hook", r.frozen, got)
+	}
+}
+
+// stageConf writes env's GARM_DEP_CACHE_* values to the settings file and returns the rest.
+func stageConf(t *testing.T, script string, env map[string]string) map[string]string {
+	t.Helper()
+	conf, rest := splitDepInputs(env)
+	writeConfFile(t, confPathFor(script), confBody(conf))
+	return rest
 }
 
 // The walk works on a real /proc, with a pipe as the Worker's stderr. The simulated
@@ -429,18 +633,27 @@ func TestTheGateOnTheRealProc(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("needs /proc")
 	}
-	_, env := gateEnv(t)
-	d, _ := stageDepCache(t, "echo 'Dependency cache: untrusted fork'\nexit 20\n")
-	raw, err := os.ReadFile(d)
-	if err != nil {
-		t.Fatal(err)
+	run := func(t *testing.T, opt simOptions) simRun {
+		t.Helper()
+		d, env := stageRefusal(t)
+		raw, err := os.ReadFile(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		patched := "readonly PROC_DIR=" + shellQuote(procDirFor(d)) + "\n"
+		if !strings.Contains(string(raw), patched) {
+			t.Fatal("the dispatcher is not patched")
+		}
+		mustWrite(t, d, strings.Replace(string(raw), patched, "readonly PROC_DIR=/proc\n", 1))
+		opt.realProc = true
+		return runJobWith(t, d, env, opt)
 	}
-	patched := "readonly PROC_DIR=" + shellQuote(procDirFor(d)) + "\n"
-	if !strings.Contains(string(raw), patched) {
-		t.Fatal("the dispatcher is not patched")
-	}
-	mustWrite(t, d, strings.Replace(string(raw), patched, "readonly PROC_DIR=/proc\n", 1))
-	conf, rest := splitDepInputs(env)
-	writeConfFile(t, confPathFor(d), confBody(conf))
-	runJobWith(t, d, rest, simOptions{realProc: true}).mustBeRefused(t, depGateAnnotation("fork"))
+	t.Run("refused", func(t *testing.T) {
+		run(t, simOptions{}).mustBeRefused(t, depGateAnnotation("fork"))
+	})
+	t.Run("the hook is killed", func(t *testing.T) {
+		if r := run(t, simOptions{killAt: "deciding"}); len(r.steps) != 0 || !r.frozen {
+			t.Errorf("steps %v, Worker stopped: %v; want no step and a stopped Worker", r.steps, r.frozen)
+		}
+	})
 }

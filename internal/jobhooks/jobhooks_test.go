@@ -93,14 +93,16 @@ type result struct {
 }
 
 // runHook runs script the way the runner does, with env as the whole
-// environment apart from PATH. The runner passes no args.
+// environment apart from PATH. The runner passes no args. A shell of its own starts the
+// script: the dispatcher stops, and may kill, the process that started it.
 func runHook(t *testing.T, script string, env map[string]string, args ...string) result {
 	t.Helper()
 	requirePatchedProc(t, script)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "bash", append([]string{"--noprofile", "--norc", "-e", "-o", "pipefail", script}, args...)...)
+	const parent = `bash --noprofile --norc -e -o pipefail "$0" "$@"; exit "$?"`
+	cmd := exec.CommandContext(ctx, "bash", append([]string{"--noprofile", "--norc", "-c", parent, script}, args...)...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "LC_ALL=C"}
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)

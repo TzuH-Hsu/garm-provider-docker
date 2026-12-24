@@ -58,7 +58,7 @@ readonly PROC_DIR=/proc
 readonly RUNNER_LISTENER=Runner.Listener
 readonly RUNNER_WORKER=Runner.Worker
 readonly MAX_ANCESTORS=64
-readonly JOB_END_GRACE_SECONDS=2
+readonly KILL_SPIN_SECONDS=5
 
 hooks_dir="${BASH_SOURCE[0]%/*}"
 [ "$hooks_dir" = "${BASH_SOURCE[0]}" ] && hooks_dir=.
@@ -76,22 +76,19 @@ safe_token() {
 
 # Escape text for the data part of a workflow command, as the Actions toolkit
 # does: % first, then CR and LF. Afterwards the text has no line break, so it
-# cannot start a second command.
+# cannot start a second command. The result is left in escaped: a refusal at the
+# trust gate prints an annotation too, and must not need a process for it.
 escape_data() {
-  local s=$1
-  s=${s//'%'/%25}
-  s=${s//$'\r'/%0D}
-  s=${s//$'\n'/%0A}
-  printf '%s' "$s"
+  escaped=${1//'%'/%25}
+  escaped=${escaped//$'\r'/%0D}
+  escaped=${escaped//$'\n'/%0A}
 }
 
 # Escape text for a property value (the title): data escapes plus : and ,.
 escape_property() {
-  local s
-  s=$(escape_data "$1")
-  s=${s//:/%3A}
-  s=${s//,/%2C}
-  printf '%s' "$s"
+  escape_data "$1"
+  escaped=${escaped//:/%3A}
+  escaped=${escaped//,/%2C}
 }
 
 # 10-pnpm-store.sh -> pnpm-store
@@ -102,11 +99,12 @@ check_label() {
 
 # annotate LEVEL TITLE MESSAGE prints one escaped workflow command.
 annotate() {
-  printf '::%s title=%s::%s\n' "$1" "$(escape_property "$2")" "$(escape_data "$3")"
+  local title escaped
+  escape_property "$2"
+  title=$escaped
+  escape_data "$3"
+  printf '::%s title=%s::%s\n' "$1" "$title" "$escaped"
 }
-
-have_timeout=0
-command -v timeout >/dev/null 2>&1 && have_timeout=1
 
 # The dependency cache trust gate and pre-check (dep-cache.sh, ADR-008) also run
 # whatever GARM_JOB_HOOKS says: an untrusted job must not run on a cache the
@@ -128,8 +126,19 @@ command -v timeout >/dev/null 2>&1 && have_timeout=1
 # Refusing a job takes more than a non-zero exit. The runner treats this hook as an
 # ordinary step: after it fails, the runner still runs every step whose condition
 # holds, such as if: always(), and the pre: scripts of actions, on the mounted
-# volume. So stop_untrusted ends the process that runs the job's steps, and this
-# script returns only once that process is dead (end_job below).
+# volume. So the hook does not let the runner decide:
+#   1. Before anything else it stops (SIGSTOP) the process that runs the job's steps,
+#      Runner.Worker. From then on, a hook that dies, whatever kills it, leaves a job
+#      that hangs and not one that goes on. That includes the kernel's OOM killer,
+#      for which the runner makes the hook a likelier victim than the Worker, and
+#      after which no trap runs.
+#   2. When the gate lets the job pass, the hook continues the Worker (SIGCONT).
+#   3. When it does not, the hook kills the Worker (SIGKILL), which also works on a
+#      stopped process, and returns only once it is dead.
+# Steps 1 and 3 use only what bash does itself, because no process can be started when
+# memory or PIDs have run out, and bash ends a script at the first fork that fails.
+# The Worker reads this hook's output, so the hook prints nothing while it is stopped.
+# A runner whose settings say it has no gate never has its Worker stopped.
 #
 # After the gate, "dep-cache.sh precheck" runs under its own time limit, and nothing
 # it does refuses the job. Its output is parsed, never printed: only "Dependency
@@ -216,77 +225,105 @@ proc_field() {
   return 0
 }
 
-# is_dead PID: the process can run no more code. It is gone, or a zombie its parent
-# has not collected yet. A process this user may not signal is not dead.
-is_dead() {
-  local err
-  err=$(LC_ALL=C; kill -0 "$1" 2>&1)
-  case "$err" in
-    *"No such process"*) return 0 ;;
-  esac
-  proc_field "$1" State
-  case "$field" in
-    Z | X) return 0 ;;
-  esac
-  return 1
+# gate_may_refuse reports whether the job could still be refused. It is false only when
+# the settings file says that there is no gate: no mount point, the untrusted tier or
+# untrusted = "allow". It starts no process and trusts nothing: read_dep_cache_conf
+# checks the same file properly afterwards.
+gate_may_refuse() {
+  local key value dir="" tier="" mode="" seen=0
+  [ -f "$DEP_CACHE_CONF" ] && [ -r "$DEP_CACHE_CONF" ] || return 0
+  while IFS='=' read -r key value; do
+    case "$key" in
+      dir) dir=$value seen=1 ;;
+      tier) tier=$value ;;
+      untrusted) mode=$value ;;
+    esac
+  done 2>/dev/null <"$DEP_CACHE_CONF" || return 0
+  [ "$seen" -eq 0 ] || { [ -n "$dir" ] && [ "$tier" != untrusted ] && [ "$mode" != allow ]; }
 }
 
-# end_job TEXT ends the job for good: it returns only when no process is left that
-# could start one of the job's steps.
+# find_runner sets runner_pids to the processes that could start one of the job's
+# steps, the topmost first.
 #
-# The runner's processes are Runner.Listener, which takes one job from GitHub and
-# starts Runner.Worker for it, and the Worker, which runs this hook and then the
-# job's steps. The hook runs as the same user, so it can kill the Worker, and nothing
-# of the job has run yet that could interfere. Everything between this script and the
-# Listener is killed, the topmost process first, so that none sees a child fail and
-# moves on. The Listener stays: it reports the job to GitHub as failed at once, with
-# what the Worker wrote to stderr as the job's annotation, and then exits, which ends
-# the container. TEXT therefore also goes to the Worker's stderr; the annotation this
-# hook prints dies with the Worker, except in a log someone is watching live, which
-# gets JOB_END_GRACE_SECONDS to receive it.
-#
-# Without a Listener above this script, the Worker is found by its own name, and
-# whatever started it stays. Without a Worker either, every ancestor below PID 1 is
-# killed: in the runner images PID 1 is run.sh, which exits when its child dies, and
-# the container with it. GitHub then only sees the runner disappear. That is still
-# better than to wait here with the Worker alive: what it does once this hook is
-# stopped, after a cancellation for example, would be up to the runner. The script
-# waits forever only for a process that it told to die and that did not.
-end_job() {
+# Runner.Listener takes one job from GitHub and starts Runner.Worker for it, and the
+# Worker runs this hook and then the job's steps. So these are the ancestors of this
+# script below the Listener, which stays out of it: it reports the job to GitHub and
+# then exits, which ends the container. Without a Listener among the ancestors, the
+# Worker is found by its own name. Without a Worker either, it is every ancestor below
+# PID 1: in the runner images PID 1 is run.sh, which exits when its child dies. PID 0
+# is a parent outside the container (docker exec), and to kill it means this script's
+# own process group.
+runner_pids=()
+runner_stopped=0
+find_runner() {
   local pid=$PPID listener=0 depth=0
-  local -a chain=() worker_chain=()
+  local -a worker_pids=()
+  runner_pids=()
   while [ "$depth" -lt "$MAX_ANCESTORS" ]; do
+    # The process that waits for this script counts in any case, even as PID 1 and
+    # whatever its name.
+    case "$pid" in
+      "" | 0 | *[!0-9]*) break ;;
+      1) [ "$depth" -eq 0 ] || break ;;
+    esac
     proc_field "$pid" Name
-    # The process that waits for this script goes in any case, whatever its name.
     if [ "$field" = "$RUNNER_LISTENER" ] && [ "$depth" -gt 0 ]; then
       listener=1
       break
     fi
-    chain=("$pid" ${chain[@]+"${chain[@]}"})
-    [ "$field" != "$RUNNER_WORKER" ] || worker_chain=("${chain[@]}")
+    runner_pids=("$pid" ${runner_pids[@]+"${runner_pids[@]}"})
+    [ "$field" != "$RUNNER_WORKER" ] || worker_pids=("${runner_pids[@]}")
     proc_field "$pid" PPid
     pid=$field
-    case "$pid" in
-      "" | 0 | 1 | *[!0-9]*) break ;;
-    esac
     depth=$((depth + 1))
   done
-  if [ "$listener" -eq 0 ] && [ "${#worker_chain[@]}" -gt 0 ]; then
-    chain=("${worker_chain[@]}")
+  if [ "$listener" -eq 0 ] && [ "${#worker_pids[@]}" -gt 0 ]; then
+    runner_pids=("${worker_pids[@]}")
   fi
-  # <> because opening a pipe this way never blocks.
-  { printf '%s\n' "$1" 1<>"$PROC_DIR/${chain[0]}/fd/2"; } 2>/dev/null
-  sleep "$JOB_END_GRACE_SECONDS"
-  kill -KILL "${chain[@]}" 2>/dev/null
-  for pid in "${chain[@]}"; do
-    until is_dead "$pid"; do sleep 0.2; done
-  done
 }
 
-# stop_untrusted REASON refuses the job at the trust gate.
+# stop_runner stops these processes, and fails when it may not stop one of them.
+stop_runner() {
+  local pid
+  find_runner
+  for pid in ${runner_pids[@]+"${runner_pids[@]}"}; do
+    kill -STOP "$pid" 2>/dev/null || return 1
+  done
+  runner_stopped=1
+}
+
+# continue_runner lets them go on, if stop_runner stopped them.
+continue_runner() {
+  [ "$runner_stopped" -eq 1 ] || return 0
+  kill -CONT ${runner_pids[@]+"${runner_pids[@]}"} 2>/dev/null || true
+  runner_stopped=0
+}
+
+# is_dead PID: the process can run no more code. It is gone, or a zombie its parent
+# has not collected yet. A process of another user, which this one may not signal, is
+# not dead.
+is_dead() {
+  if kill -0 "$1" 2>/dev/null; then
+    proc_field "$1" State
+    case "$field" in
+      Z | X) return 0 ;;
+    esac
+    return 1
+  fi
+  proc_field "$1" Uid
+  [ -z "$field" ] || [ "$field" = "$EUID" ]
+}
+
+# stop_untrusted REASON refuses the job at the trust gate. It returns to the runner only
+# when no process is left that could start one of the job's steps.
+#
+# The runner's processes are stopped, so none can react to the end of another. The
+# Listener reports the job as failed at once, with what the Worker wrote to stderr as
+# the job's annotation, so the reason goes there. The annotation printed afterwards has
+# no reader in a real job; it is for a hook that is run by hand.
 stop_untrusted() {
-  local text
-  # Nothing may end this script before end_job is done.
+  local text pid
+  # Nothing may end this script before the runner's processes are dead.
   set +eu
   trap '' HUP INT PIPE TERM
   if [ "$1" = config ]; then
@@ -294,11 +331,35 @@ stop_untrusted() {
   else
     text="This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted ($1), so the runner ends it before its first step, whatever the steps' conditions are. Run untrusted triggers on a pool with cache_tier = \"untrusted\" or without dep_cache."
   fi
+  [ "$runner_stopped" -eq 1 ] || stop_runner
+  # <> because opening a pipe this way never blocks.
+  { printf 'Dependency cache trust gate: %s\n' "$text" 1<>"$PROC_DIR/${runner_pids[0]}/fd/2"; } 2>/dev/null
+  kill -KILL "${runner_pids[@]}" 2>/dev/null
   annotate error "Dependency cache trust gate" "$text"
-  end_job "Dependency cache trust gate: $text"
+  # A killed process is gone within milliseconds, so look again at once; only one that
+  # hangs in the kernel is worth a sleep, which is a process of its own.
+  SECONDS=0
+  for pid in "${runner_pids[@]}"; do
+    until is_dead "$pid"; do
+      [ "$SECONDS" -lt "$KILL_SPIN_SECONDS" ] || sleep 1
+    done
+  done
   trap - EXIT
   exit 1
 }
+
+# From here until the gate has let the job pass, this script must not end in any
+# other way than through stop_untrusted: not by an unexpected error, and not by a
+# signal it can catch, which would leave the job to the runner's step conditions or
+# hanging. Nothing that starts a process may come before the runner is stopped.
+trap 'stop_untrusted check_failed' EXIT
+trap : HUP INT TERM
+if gate_may_refuse; then
+  stop_runner || stop_untrusted check_failed
+fi
+
+have_timeout=0
+command -v timeout >/dev/null 2>&1 && have_timeout=1
 
 # run_dep_cache STAGE SECONDS runs one stage of dep-cache.sh under a time limit. It
 # sets dep_rc to its status and dep_line to the first line of its output.
@@ -315,31 +376,6 @@ run_dep_cache() {
   ) || dep_rc=$?
   dep_line=${out%%$'\n'*}
 }
-
-# From here until the gate has let the job pass, this script must not end in any
-# other way than through stop_untrusted: not by an unexpected error, and not by a
-# signal, which would leave the job to the runner's step conditions.
-trap 'stop_untrusted check_failed' EXIT
-trap : HUP INT TERM
-
-# The DinD image cache's trust attestation (slot-trust.sh, ADR-006) runs first and
-# whatever GARM_JOB_HOOKS says: job_hooks governs the damage checks, and a slot
-# whose job wrote no attestation is wiped. Its status is ignored, and only its
-# first line is printed, and only with its fixed prefix, so it cannot start a
-# workflow command.
-if [ -f "$hooks_dir/slot-trust.sh" ]; then
-  trust_out=$(
-    if [ "$have_timeout" -eq 1 ]; then
-      timeout --kill-after="$KILL_AFTER_SECONDS" "$TRUST_TIMEOUT_SECONDS" bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
-    else
-      bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
-    fi | head -c "$MAX_MESSAGE_BYTES"
-  ) || true
-  trust_out=${trust_out%%$'\n'*}
-  case "$trust_out" in
-    "DinD image cache: "*) printf '%s\n' "$trust_out" ;;
-  esac
-fi
 
 read_dep_cache_conf || stop_untrusted config
 if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
@@ -359,7 +395,27 @@ if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allo
     stop_untrusted "$dep_reason"
   fi
 fi
+continue_runner
 trap - EXIT HUP INT TERM
+
+# The DinD image cache's trust attestation (slot-trust.sh, ADR-006) runs
+# whatever GARM_JOB_HOOKS says: job_hooks governs the damage checks, and a slot
+# whose job wrote no attestation is wiped. Its status is ignored, and only its
+# first line is printed, and only with its fixed prefix, so it cannot start a
+# workflow command.
+if [ -f "$hooks_dir/slot-trust.sh" ]; then
+  trust_out=$(
+    if [ "$have_timeout" -eq 1 ]; then
+      timeout --kill-after="$KILL_AFTER_SECONDS" "$TRUST_TIMEOUT_SECONDS" bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
+    else
+      bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
+    fi | head -c "$MAX_MESSAGE_BYTES"
+  ) || true
+  trust_out=${trust_out%%$'\n'*}
+  case "$trust_out" in
+    "DinD image cache: "*) printf '%s\n' "$trust_out" ;;
+  esac
+fi
 
 if [ -f "$hooks_dir/dep-cache.sh" ]; then
   run_dep_cache precheck "$DEP_CACHE_TIMEOUT_SECONDS"
