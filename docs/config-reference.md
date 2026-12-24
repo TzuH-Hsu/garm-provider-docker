@@ -94,9 +94,10 @@ they are rejected rather than silently ignored.
 - **`extra_env` names must match `^[A-Za-z_][A-Za-z0-9_]*$`.** A key containing `=`, whitespace, non-ASCII characters or a leading digit is rejected. Otherwise the key `JIT_CONFIG_ENABLED=false` would reach Docker as `JIT_CONFIG_ENABLED=false=<value>` and set a reserved variable.
 - **Hard-reserved `extra_env` names are always rejected, even if allowlisted (case-insensitive):**
   - prefixes `RUNNER_*`, `DOCKER_*`, `ACTIONS_RUNNER_INPUT_*`, `GARM_*`, `LD_*`
-  - exact `JIT_CONFIG_ENABLED`, `GITHUB_URL`, `RUN_AS_ROOT`, `WAIT_FOR_DOCKER_SECONDS`, `BASH_ENV`, `ENV`, `IFS`, `PATH`, `NODE_OPTIONS`
+  - exact `JIT_CONFIG_ENABLED`, `GITHUB_URL`, `RUN_AS_ROOT`, `WAIT_FOR_DOCKER_SECONDS`, `BASH_ENV`, `ENV`, `IFS`, `PATH`, `NODE_OPTIONS`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `DOTNET_STARTUP_HOOKS`
+  - exact `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONPLATLIBDIR`, `PYTHONPYCACHEPREFIX`, which say where Python loads code from; other `PYTHON*` names, such as `PYTHONUNBUFFERED`, are not reserved
 
-  The provider, the runner-image entrypoint or the interpreter relies on these names. `RUNNER_EPHEMERAL=false` or `DOCKER_HOST=...` would break the single-job teardown model or the DinD socket guarantees. `RUN_AS_ROOT=true` would run the runner and its job as **root**. The entrypoint reads `GARM_CRED_WAIT_SECONDS` and `WAIT_FOR_DOCKER_SECONDS` into Bash arithmetic, where a crafted value is command substitution as root. `BASH_ENV`, `LD_*` and `PATH` are shell and loader hijack vectors. A non-reserved, allowlisted name that collides with another provider-injected variable is dropped in favour of the provider's value: **provider-injected environment always wins**.
+  The provider, the runner-image entrypoint or the interpreter relies on these names. `RUNNER_EPHEMERAL=false` or `DOCKER_HOST=...` would break the single-job teardown model or the DinD socket guarantees. `RUN_AS_ROOT=true` would run the runner and its job as **root**. The entrypoint reads `GARM_CRED_WAIT_SECONDS` and `WAIT_FOR_DOCKER_SECONDS` into Bash arithmetic, where a crafted value is command substitution as root. `SHELLOPTS`, `BASHOPTS` and `PS4` change how Bash runs the entrypoint, tracing included. `BASH_ENV`, `LD_*`, `PATH`, `DOTNET_STARTUP_HOOKS` and the Python names make an interpreter or loader run other code. A non-reserved, allowlisted name that collides with another provider-injected variable is dropped in favour of the provider's value: **provider-injected environment always wins**.
 - **`GARM_JOB_HOOKS` is reserved like every other `GARM_` name.** The runner image's job-started hook reads it, but the provider sets it from the typed `job_hooks` setting (next section), so `extra_env` cannot, even if you allowlist the name.
 - **`ACTIONS_RUNNER_HOOK_JOB_STARTED` is not reserved, but it rules out the dependency cache.** An allowlisted value replaces the runner image's job-started hook, and with it the pnpm store check and the [dependency cache](#dep_cache-dependency-cache-experimental)'s trust gate. `ValidatePoolInfo` therefore rejects a pool that sets it to anything but `/opt/garm/hooks/job-started.sh` together with `dep_cache`, and a runner that would start with another hook, or none, gets no dependency-cache volume.
 
@@ -241,8 +242,9 @@ and, within the [`allowed_env`](#extra_specs-the-extra_env-allowlist) allowlist,
 
 [`examples/config.full.toml`](../examples/config.full.toml) lists every key, with its default or, for the few keys its header names, an illustrative value, and
 [`examples/config.minimal.toml`](../examples/config.minimal.toml) is the smallest valid file (only
-`runner_image`). A test loads both. The loader ignores unknown keys, so a misspelled key is silently ignored
-in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
+`runner_image`). A test loads both. The loader ignores unknown keys, so a misspelled key does not take
+effect in a real config. Every `CreateInstance` logs one warning that names the unknown keys, and so does
+`GetVersion`, the [check to run](install.md#check-the-installed-version) after you edit the file. `GetConfigJSONSchema` emits the machine-readable schema.
 
 | Key | Default | Notes |
 |---|---|---|
@@ -263,7 +265,7 @@ in a real config. `GetConfigJSONSchema` emits the machine-readable schema.
 | `[cache]` `toolcache_path`, `pnpm_store_path` | `/opt/hostedtoolcache`, `/opt/pnpm-store` | Absolute, canonical, different from each other, and not under a reserved runner mount. |
 | `[cache]` `allow_org_shared` | `false` | Allows organization and enterprise pools persistent caches. It treats the whole organization as one trust domain. |
 | `[cache]` `stale_cache_eviction_days` | `30` | Age after which a cache volume is logged as stale. Nothing is deleted. `0` turns the age check off. |
-| `[cache]` `diagnostic_log_retention_days` | `7` | Runner diagnostic logs older than this are deleted by the provider. `0` deletes every file as soon as a prune round runs. |
+| `[cache]` `diagnostic_log_retention_days` | `7` | Entries of the diagnostic-log volume older than this are deleted by the provider: files, any other entry that is not a directory, and empty directories. The age counts from the last modification or the last inode change, whichever is older, so a file dated in the future is deleted too. `0` deletes entries as soon as a prune round runs, whatever their age. The runner's own `pages` and `blocks` directories are kept, and with a retention below 6 days files in them are deleted only after 6 days: they hold the log of a running job until it is uploaded, and a job can run for 5 days. The `Runner_*.log` and `Worker_*.log` files of a running job have no such protection, so with a very short retention the runner diagnostic archive that `ACTIONS_RUNNER_DEBUG` uploads can lack them. A custom runner image needs a `find` that has `-cmin`: GNU findutils has it, Alpine's BusyBox does not. Without it nothing is deleted, and the provider's log has a warning. |
 | `[extra_specs]` `allowed_env` | empty | See above. |
 | `[status_report]` `timeout_seconds` | `90` | `0` to `600`. |
 | `[dind_cache]` | off | The DinD image cache. See below. |
@@ -411,8 +413,29 @@ readable log driver. The provider never changes the container's log driver.
 A readiness signal is confirmed against the container's state before `idle` is
 reported: a stopped container's logs still replay a `Listening for Jobs` line
 it printed before exiting, so a runner that is no longer running is reported
-`installing` with "runner container stopped before it was ready for jobs"
-instead.
+as an exit instead (below).
+
+**Runner exits.** A runner that stops before it was reported `idle` is reported
+`installing` again with a message such as `runner exited with code 1 before it
+was listening for jobs, at <time>; last output: ...`. It has the exit code, "out
+of memory" when Docker's OOM flag is set, how far the runner got, and up to 1000
+bytes of the runner's last output, screened like the
+[exited-runner line](#logging-persistent-log-file). Read it with
+`garm-cli runner show` within a few minutes: the provider removes an exited
+runner 2 minutes or more after its exit, GARM then deletes its own record of the
+runner, and the message goes with it, roughly 2 to 10 minutes after the exit. The
+lasting record is the provider's log, so set
+[`[logging] file`](#logging-persistent-log-file) to keep it. A runner that missed `timeout_seconds` is still watched
+for its exit until 10 minutes after the watcher started, because the image's
+entrypoint gives up on the Docker daemon only after 120 seconds. A runner that was
+deleted, or that finished its job, is not reported. The status stays `installing`:
+`failed` would make a scale set replace the runner within seconds, again and
+again if the image is broken. In a pool, an exit report postpones the removal of
+the dead runner by up to 5 minutes.
+
+An exit after `idle` is not reported to GARM: GARM (v0.2.1 and v0.2.2) refuses the
+instance token once the runner is `idle`. Look for the exited-runner line in the
+provider's log instead.
 
 If the runner is not listening in time, it is left `installing`, so GARM's
 `runner_bootstrap_timeout` still reaps it if it never comes up. `idle` is never
@@ -420,8 +443,8 @@ reported early for that reason. Both reports are best-effort: a callback error
 never affects `CreateInstance`. If the watcher cannot be started, `CreateInstance`
 logs a warning (token redacted) and still succeeds. If the `installing` report
 fails, the watcher does not wait for the runner. A watcher that gives up
-(timeout, or the runner container stopped) reports `installing` once more with
-a message saying why, so the outcome is visible in GARM's instance events
+on `idle` (timeout, or the runner container stopped) reports `installing` once more
+with a message saying why, so the outcome is visible in GARM's instance events
 (`garm-cli runner show`). The watcher's stdout and stderr are `/dev/null`, so it
 never holds GARM's pipes open. Its warnings (a failed status report, for
 example) go to the [`[logging]` file](#logging-persistent-log-file) when one is
@@ -437,8 +460,8 @@ GARM kills the provider binary and marks the create failed. Because only the
 watcher handoff runs inside `CreateInstance`, neither the callback's latency
 nor `timeout_seconds` counts against either limit, and no coordination with
 them is needed. The watcher
-holds the instance token in memory for at most `timeout_seconds` plus about 25
-seconds for its final report, then exits; it receives the token over a private
+holds the instance token in memory until the runner is `idle` or has exited, and for
+at most 10 minutes plus about 30 seconds for its final report, then exits; it receives the token over a private
 stdin pipe, never through its command line or environment. The provider's
 proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, either case) travel the
 same way, so the watcher's requests to GARM and to a `tcp://` Docker host take
@@ -467,7 +490,7 @@ watcher only when PID 1 is a known init (`systemd`, `docker-init`, `tini`,
 `dumb-init`, `catatonit`, `s6-svscan`, and similar). Otherwise it logs a
 warning and runs the watcher inside `CreateInstance` instead, so
 `CreateInstance` then takes up to `timeout_seconds` (plus the two reports)
-longer. GARM v0.2.1 does not bound `CreateInstance`; on GARM versions that do
+longer. That watcher does not wait for an exit past `timeout_seconds`. GARM v0.2.1 does not bound `CreateInstance`; on GARM versions that do
 (`exec_timeout_seconds`, `runner_bootstrap_timeout`), keep `timeout_seconds`
 plus about a minute below that bound, or run GARM with an init.
 
@@ -627,7 +650,8 @@ What you see:
 - At teardown, one `teardown: DinD slot trust` line per slot with
   `slot_trust` and `slot_trust_reason` (for example `hook_not_run`,
   `no_attestation`, `signature_mismatch`, or the hook's own reason such as
-  `event_not_trusted`).
+  `event_not_trusted`). The check gives up after 10 seconds, so a slow Docker
+  daemon does not hold up the delete; the slot is then wiped before its next job.
 - A slot whose job failed to start, or was rolled back, is wiped before the next
   job. A slot that fails twice in a row is skipped until the idle GC round or an
   operator clears it.
@@ -735,7 +759,11 @@ evict_current_caches = "never"  # only "never" in this release
 **Disk probe.** When due, the round runs one short helper from the runner
 image with no network. It mounts a probe volume (`garm-gc-probe-*`) read-only,
 reads `stat -f` for `/` and for that volume, and stores the reading on a
-`garm-gcprobe-*` container. Free space is compared with each threshold plus the
+`garm-gcprobe-*` container. It also makes a few empty directories in its own
+writable layer, to see whether both readings change together: if they do, image
+layers and volumes share a filesystem and it is reported once, as `both`.
+Otherwise it is reported as `volumes` and `layers`. That can also happen with one
+filesystem: on btrfs, on a full disk, or while other writers are very busy. Free space is compared with each threshold plus the
 job reserve; a level ends only when free space is 5% of the filesystem above its
 threshold, so it does not flap. A helper that cannot be created because the
 daemon reports no space left is hard pressure; any other failure keeps the
@@ -1320,7 +1348,8 @@ still counts, and only the phase's name reaches the log.
 
 The tail is the runner's own output, so it is screened before it is logged: any
 line that might carry a credential (a token, JIT config or `.credentials`
-content, an authorization header, a metadata or callback URL, a URL with
+content, an authorization header or `Basic` credentials, a `pwd=` value, the
+password flag of `docker login`, a metadata or callback URL, a URL with
 userinfo or a query string, key material, or 20 or more letters, digits or
 `+/=_-` in a row) is replaced whole by
 `[line withheld: it may carry a credential]`, and `log_tail_withheld` counts

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/xeipuuv/gojsonschema"
@@ -381,5 +382,41 @@ func validBaseConfig(runnerImage string, allowUnpinnedRunnerImage bool) Config {
 		DindMode:                 DindModeNone,
 		AllowedDindModes:         []string{DindModeNone, DindModePrivilegedSidecar, DindModeSysboxRunc},
 		StorageDriver:            defaultStorageDriver,
+	}
+}
+
+func TestLoadReportsUnknownKeys(t *testing.T) {
+	const image = "runner_image = \"ghcr.io/example/runner@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{name: "none", body: "[network]\ninternal = true\n"},
+		{name: "a reserved key is known", body: "[network]\nenable_job_network = true\n"},
+		{name: "another case of a known key is known", body: "[Network]\nInternal = true\n"},
+		{name: "misspelled in a table and in a flavor",
+			body: "[network]\ninternl = true\n[flavors.big]\nrunner_memry = \"8GiB\"\n",
+			want: []string{"network.internl", "flavors.big.runner_memry"}},
+		{name: "an unknown table is named once, without its keys",
+			body: "[later]\na = 1\n[network]\ninternal = true\n[later.sub]\nb = 2\n",
+			want: []string{"later"}},
+		{name: "a repeated unknown table is named once", body: "[[later]]\na = 1\n[[later]]\na = 2\n", want: []string{"later"}},
+		{name: "the Go field is not a key", body: "UnknownKeys = [\"x\"]\n", want: []string{"UnknownKeys"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(path, []byte(image+tt.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load returned unexpected error: %v", err)
+			}
+			if !slices.Equal(cfg.UnknownKeys, tt.want) {
+				t.Errorf("UnknownKeys = %q, want %q", cfg.UnknownKeys, tt.want)
+			}
+		})
 	}
 }

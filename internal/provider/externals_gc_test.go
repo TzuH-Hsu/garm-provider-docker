@@ -298,6 +298,7 @@ func TestRunCacheGCPrunesDiagVolume(t *testing.T) {
 
 	// Run the GC pass explicitly and look for the diag-prune helper it created.
 	before := len(fake.Created)
+	p.cfg.Cache.DiagnosticLogRetentionDays = 7
 	p.runCacheGC(ctx)
 
 	var pruneScript string
@@ -324,7 +325,7 @@ func TestRunCacheGCPrunesDiagVolume(t *testing.T) {
 	if !pruneNetIsNone {
 		t.Error("diag-prune helper NetworkMode is not none")
 	}
-	for _, want := range []string{"find", "-mmin +", "-delete"} {
+	for _, want := range []string{"find", "-mmin +10080", "-delete"} {
 		if !strings.Contains(pruneScript, want) {
 			t.Errorf("diag-prune script missing %q: %s", want, pruneScript)
 		}
