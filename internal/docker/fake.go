@@ -268,6 +268,10 @@ type fakeContainer struct {
 	// mounts is HostConfig.Mounts, reported by ContainerInspect under .Mounts.
 	mounts []mount.Mount
 
+	// mountedImages are the content IDs of the images in mounts, resolved at create. The
+	// daemon keeps using that ID when the name moves to another image or goes away.
+	mountedImages []string
+
 	// cmd is Config.Cmd and entrypoint Config.Entrypoint; privileged and runtime are the
 	// HostConfig fields of the same name.
 	cmd        []string
@@ -386,7 +390,7 @@ func (f *FakeClient) ImagePull(_ context.Context, refStr string, _ image.PullOpt
 	return io.NopCloser(strings.NewReader("")), nil
 }
 
-// ImageInspectWithRaw reports refStr as present if it is in PresentImages, else
+// ImageInspectWithRaw reports a ref in PresentImages, or the ID of one, as present, else
 // NotFound. The ID is a "sha256:<hex>" derived from the ref, stable per ref and
 // different across refs, like the real content-addressed ID. Config.Labels comes
 // from ImageLabels.
@@ -394,11 +398,16 @@ func (f *FakeClient) ImageInspectWithRaw(_ context.Context, imageID string) (ima
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if !f.PresentImages[imageID] {
+	if f.ImageInspectErr != nil {
+		return image.InspectResponse{}, nil, f.ImageInspectErr
+	}
+	key, ok := f.findImage(imageID)
+	if !ok {
 		return image.InspectResponse{}, nil, notFoundf("image %s not found", imageID)
 	}
-	insp := image.InspectResponse{ID: f.imageID(imageID)}
-	if labels, ok := f.ImageLabels[imageID]; ok {
+	insp := image.InspectResponse{ID: f.imageID(key)}
+	insp.RepoDigests, insp.RepoTags = f.repoFields(insp.ID)
+	if labels, ok := f.ImageLabels[key]; ok {
 		insp.Config = &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{Labels: maps.Clone(labels)}}
 	}
 	return insp, nil, nil
@@ -692,6 +701,16 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 	if hostConfig != nil {
 		c.networkMode = string(hostConfig.NetworkMode)
 		c.mounts = append([]mount.Mount(nil), hostConfig.Mounts...)
+		for _, m := range c.mounts {
+			if m.Type != mount.TypeImage {
+				continue
+			}
+			key, ok := f.findImage(m.Source)
+			if !ok {
+				return container.CreateResponse{}, notFoundf("No such image: %s", m.Source)
+			}
+			c.mountedImages = append(c.mountedImages, f.imageID(key))
+		}
 		c.privileged = hostConfig.Privileged
 		c.runtime = hostConfig.Runtime
 		c.rawRuntime = hostConfig.Runtime
@@ -883,6 +902,11 @@ func (f *FakeClient) ContainerRemove(_ context.Context, containerID string, opti
 
 // ContainerList returns the containers matching the "label" filter in options.Filters.
 func (f *FakeClient) ContainerList(_ context.Context, options container.ListOptions) ([]container.Summary, error) {
+	if f.ContainerListHook != nil {
+		if err := f.ContainerListHook(options); err != nil {
+			return nil, err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.ContainerListErr != nil {
@@ -1259,7 +1283,7 @@ func (c *fakeContainer) mountPoints() []container.MountPoint {
 	for _, m := range c.mounts {
 		out = append(out, container.MountPoint{
 			Type:        m.Type,
-			Name:        m.Source, // for a named volume, Source is the volume name
+			Name:        m.Source, // the volume name, or an image mount's image as the request named it
 			Destination: m.Target,
 			// RW is false for a ReadOnly mount, as in the daemon's inspect output.
 			RW: !m.ReadOnly,

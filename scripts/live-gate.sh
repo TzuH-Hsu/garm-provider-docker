@@ -13,9 +13,9 @@
 #
 # v0.2.0 is the recorded failing baseline against GARM v0.2.x. An end-to-end
 # pass is claimed for a published release only once its release asset passes
-# this gate in release mode. The default release is the newest, v0.2.13: its
-# code passed as a local build at c409929, but its release asset has no
-# recorded run yet (docs/live-gate-runs.md). The last release asset recorded
+# this gate in release mode. The default release is v0.2.13, a pin that is not
+# necessarily the newest: its code passed as a local build at c409929, but its
+# release asset has no recorded run yet (docs/live-gate-runs.md). The last release asset recorded
 # is v0.2.5, on the Ubuntu 26.04 runner image with both variants. Older
 # releases passed older revisions of the gate: v0.2.4 the revision before the
 # registry mirror check, v0.2.3 the revision before the
@@ -1821,6 +1821,39 @@ sample_workflow_name() {
   fi
 }
 
+# npm_steps_yaml prints the steps that prove the npm of the runner's bundled
+# Node works. The first one calls it directly. pnpm/action-setup then installs
+# itself with that npm if the job has set up no Node.js, so actions/setup-node
+# runs only where the image's own Node is too old for the action (18 on Noble).
+# The pnpm the runner image ships is in /usr/local/bin, so the last step also
+# checks that the action's pnpm is the one found.
+npm_steps_yaml() {
+  cat <<'EOF'
+      - name: the runner's own Node has a working npm
+        id: node
+        run: |
+          for npm in /actions-runner/externals/node*/bin/npm; do
+            test -x "${npm}"
+            version="$(PATH="${npm%/npm}:${PATH}" npm --version)"
+            echo "${npm}: ${version}"
+          done
+          echo "major=$(node -p 'process.versions.node.split(".")[0]')" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: fromJSON(steps.node.outputs.major) < 22
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9.15.9
+      - name: the pnpm set up by the action runs
+        run: |
+          command -v pnpm
+          test "$(command -v pnpm)" != /usr/local/bin/pnpm
+          test "$(pnpm --version)" = 9.15.9
+EOF
+}
+
 sample_workflow_yaml() {
   local runs_on wf_name
   wf_name="$(sample_workflow_name)"
@@ -1906,6 +1939,9 @@ EOF
     cat <<EOF
       - name: hold the runner briefly for scripts/live-gate.sh verify
         run: sleep ${hold_seconds}
+EOF
+    npm_steps_yaml
+    cat <<EOF
   # A container job: the runner has the sidecar daemon bind /actions-runner/_work
   # as /__w and /actions-runner/externals as /__e into the job container, and the
   # daemon resolves both in its own filesystem. actions/checkout is a JS action,
@@ -1931,6 +1967,7 @@ EOF
           # this runner is single-job ephemeral by design (ADR-002).
           sleep 30
 EOF
+    npm_steps_yaml
     if is_non_jit; then
       cat <<'EOF'
       # The non-JIT entrypoint deletes the registration token as soon as it has

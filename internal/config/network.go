@@ -7,8 +7,9 @@ type Network struct {
 	// duplicate-create detection (ADR-004). false only logs a warning.
 	EnableJobNetwork bool `toml:"enable_job_network"`
 
-	// Internal sets Docker's internal flag, which leaves a job with no route out
-	// at all, GitHub and registry pulls included. It defaults to false because
+	// Internal sets Docker's internal flag, which leaves a job with no route to
+	// other networks, GitHub and registries included. The host's own services stay
+	// reachable through the network's gateway address. It defaults to false because
 	// job-to-job isolation comes from each allocation's own network, not from
 	// this flag (ADR-001, "Job network"). Config-only, never an extra_specs key.
 	Internal bool `toml:"internal"`

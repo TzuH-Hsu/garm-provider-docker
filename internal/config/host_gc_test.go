@@ -58,7 +58,7 @@ func TestLoadHostGCValidation(t *testing.T) {
 	}{
 		{name: "log", body: `mode = "log"`},
 		{name: "off", body: `mode = "off"`},
-		{name: "act is not available yet", body: `mode = "act"`, wantErr: "not available in this release"},
+		{name: "act", body: `mode = "act"`},
 		{name: "unknown mode", body: `mode = "dry"`, wantErr: "mode"},
 		{name: "grace below the in-flight floor", body: "volume_grace_minutes = 24", wantErr: "volume_grace_minutes"},
 		{name: "grace at the floor", body: "volume_grace_minutes = 25"},
@@ -81,9 +81,13 @@ func TestLoadHostGCValidation(t *testing.T) {
 		{name: "layer filesystem use", body: `layer_filesystem = "use"`},
 		{name: "layer filesystem ignore", body: `layer_filesystem = "ignore"`},
 		{name: "layer filesystem unknown", body: `layer_filesystem = "count"`, wantErr: "layer_filesystem"},
-		{name: "refuse is not available yet", body: `hard_pressure_action = "refuse"`, wantErr: "not available in this release"},
+		{name: "refuse with act", body: "mode = \"act\"\nhard_pressure_action = \"refuse\""},
+		{name: "refuse needs act", body: `hard_pressure_action = "refuse"`, wantErr: `needs mode = "act"`},
+		{name: "refuse needs the probe", body: "mode = \"act\"\nhard_pressure_action = \"refuse\"\nprobe_interval_minutes = 0", wantErr: "probe_interval_minutes"},
+		{name: "unknown hard pressure action", body: `hard_pressure_action = "block"`, wantErr: "hard_pressure_action"},
 		{name: "evict pressure is not available yet", body: `evict_current_caches = "pressure"`, wantErr: "not available in this release"},
 		{name: "off skips the rest", body: "mode = \"off\"\nvolume_grace_minutes = 1"},
+		{name: "off skips refuse", body: "mode = \"off\"\nhard_pressure_action = \"refuse\""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -123,17 +127,22 @@ func TestHostGCSchemaMatchesTheLoader(t *testing.T) {
 		t.Fatalf("compile schema: %v", err)
 	}
 	cases := map[string]bool{
-		`{"runner_image":"x","host_gc":{}}`:                                  true,
-		`{"runner_image":"x","host_gc":{"mode":"off"}}`:                      true,
-		`{"runner_image":"x","host_gc":{"probe_interval_minutes":0}}`:        true,
-		`{"runner_image":"x","host_gc":{"probe_interval_minutes":5}}`:        true,
-		`{"runner_image":"x","host_gc":{"layer_filesystem":"use"}}`:          true,
-		`{"runner_image":"x","host_gc":{"mode":"act"}}`:                      false,
-		`{"runner_image":"x","host_gc":{"probe_interval_minutes":3}}`:        false,
-		`{"runner_image":"x","host_gc":{"volume_grace_minutes":10}}`:         false,
-		`{"runner_image":"x","host_gc":{"hard_pressure_action":"refuse"}}`:   false,
-		`{"runner_image":"x","host_gc":{"evict_current_caches":"pressure"}}`: false,
-		`{"runner_image":"x","host_gc":{"grace":30}}`:                        false,
+		`{"runner_image":"x","host_gc":{}}`:                                                                        true,
+		`{"runner_image":"x","host_gc":{"mode":"off"}}`:                                                            true,
+		`{"runner_image":"x","host_gc":{"probe_interval_minutes":0}}`:                                              true,
+		`{"runner_image":"x","host_gc":{"probe_interval_minutes":5}}`:                                              true,
+		`{"runner_image":"x","host_gc":{"layer_filesystem":"use"}}`:                                                true,
+		`{"runner_image":"x","host_gc":{"mode":"act"}}`:                                                            true,
+		`{"runner_image":"x","host_gc":{"mode":"act","hard_pressure_action":"refuse"}}`:                            true,
+		`{"runner_image":"x","host_gc":{"mode":"off","hard_pressure_action":"refuse"}}`:                            true,
+		`{"runner_image":"x","host_gc":{"mode":"log","hard_pressure_action":"refuse"}}`:                            false,
+		`{"runner_image":"x","host_gc":{"mode":"act","hard_pressure_action":"refuse","probe_interval_minutes":0}}`: false,
+		`{"runner_image":"x","host_gc":{"hard_pressure_action":"block"}}`:                                          false,
+		`{"runner_image":"x","host_gc":{"probe_interval_minutes":3}}`:                                              false,
+		`{"runner_image":"x","host_gc":{"volume_grace_minutes":10}}`:                                               false,
+		`{"runner_image":"x","host_gc":{"hard_pressure_action":"refuse"}}`:                                         false,
+		`{"runner_image":"x","host_gc":{"evict_current_caches":"pressure"}}`:                                       false,
+		`{"runner_image":"x","host_gc":{"grace":30}}`:                                                              false,
 	}
 	for doc, wantValid := range cases {
 		res, err := schema.Validate(gojsonschema.NewStringLoader(doc))

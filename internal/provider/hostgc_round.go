@@ -163,6 +163,11 @@ func (p *Provider) claimAndRunRound(req hostGCRoundRequest, claim bool, out io.W
 			return hostGCExitDaemon
 		}
 		won, err := p.claimHostGCRound(ctx, o)
+		if errors.Is(err, errNoSpace) {
+			slog.WarnContext(ctx, hostGCNoSpace+". "+hostGCNoSpaceAdvice, "error", err)
+			fmt.Fprintf(out, "host-gc: %s\nhost-gc: %s, then run this again\nhost-gc: %v\n", hostGCNoSpace, hostGCNoSpaceAdvice, err)
+			return hostGCExitDaemon
+		}
 		if err != nil {
 			fmt.Fprintf(out, "host-gc: cannot claim the round: %v\n", err)
 			return hostGCExitDaemon

@@ -113,3 +113,19 @@ func TestNewAtUsesTheGivenLevelNotTheEnvironment(t *testing.T) {
 		t.Error("NewAt(debug) is not debug-enabled; it must ignore " + LevelEnvVar)
 	}
 }
+
+func TestQuoteURL(t *testing.T) {
+	const hidden = "(value not shown: it may contain a password)"
+	tests := []struct{ raw, want string }{
+		{"https://garm.example.com/api", `"https://garm.example.com/api"`},
+		{"https://user:pw@garm.example.com/api", hidden},
+		{"user:pw@garm.example.com", hidden},
+		{"https://user:pw%40garm.example.com", hidden},
+		{"", `""`},
+	}
+	for _, tt := range tests {
+		if got := QuoteURL(tt.raw); got != tt.want {
+			t.Errorf("QuoteURL(%q) = %s, want %s", tt.raw, got, tt.want)
+		}
+	}
+}

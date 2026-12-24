@@ -57,7 +57,7 @@ runs and because fetching first removes the race between a slow fetch and the en
    excludes a running container's user tmpfs mounts. A process started by `docker exec` runs in the
    container's own mount namespace, where the tmpfs is visible. Because `tar` creates entries in archive
    order, the marker appears only after every credential file is written, so the entrypoint never sees a
-   partial set. The files are never written to host disk.
+   partial set. The delivery writes nothing to the container's writable layer.
 5. **Verify** that the runner (and, in DinD modes, the sidecar) is still running before reporting success.
 
 The entrypoint then installs the files and starts the runner. With JIT it symlinks `.runner`,
@@ -69,8 +69,10 @@ the credential wait, and the runner starts after both.
 JIT configuration is valid for about an hour, which is ample, since delivery follows the fetch within
 seconds.
 
-**Resulting properties.** The credential files exist only in the container's memory-backed tmpfs: never in
-the image, the writable layer, a `docker inspect`-visible variable or host disk. The tmpfs is anonymous and
+**Resulting properties.** With JIT, the credential files exist only in the container's memory-backed tmpfs:
+never in the image, the writable layer or a `docker inspect`-visible variable. Without JIT they are on the
+writable layer for a short time (see "Non-JIT path"). tmpfs pages can be swapped out, so a host with swap
+should encrypt or disable it to keep the files off its disk. The tmpfs is anonymous and
 per container, so no other container can mount or see it. The runner user can read the files, so job code
 can read its own runner's credentials. They identify one single-job runner and nothing else.
 
@@ -98,8 +100,9 @@ When a pool sets `disable_jit_config`, the provider fetches a registration token
 normally and, only after success, moves them onto the tmpfs and replaces them with symlinks. Pre-linking
 before `config.sh` would leave dangling symlinks, and `Runner.Listener configure` reads `.credentials` at
 start-up and crashes (`FileNotFoundException`, exit 134), as observed on a live daemon. A trap removes
-credential files from the writable layer if `config.sh` fails. This path is implemented but has not been
-verified against a real GARM pool.
+credential files from the writable layer if `config.sh` fails. No trap runs if the container is killed with
+SIGKILL, so files written by then stay on the writable layer until the container is removed. This path is
+implemented but has not been verified against a real GARM pool.
 
 *Amendment, 2026-12-06:* the live gate has since verified this path against a real GARM pool with
 `disable_jit_config`, on GARM v0.2.1 at 950607f (2026-11-09) and on GARM v0.2.2 at c409929 (2026-12-03), both

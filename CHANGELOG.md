@@ -10,26 +10,6 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
-### Security
-
-- **Breaking for some configs:** `[dind_cache].trusted_events` now accepts only
-  `push`, `schedule`, `workflow_dispatch`, `merge_group`, `release` and
-  `repository_dispatch`. Before, any well-formed event name was accepted, so a
-  config could list an event that people without write access can trigger on the
-  default branch, such as `pull_request_target`, `issue_comment` or
-  `workflow_run`, and such a job's images were kept for later jobs.
-  `pull_request`, `pull_request_review` and `pull_request_review_comment` are
-  refused too, because the runner image's hook cannot tell a fork's merged pull
-  request apart. The JSON schema has the same list.
-- **Upgrading:** with `[dind_cache] enabled = true` and any other event in
-  `trusted_events`, the config fails to load after the upgrade, and every
-  provider command fails with it, creates and deletes included; the error names
-  the event. The default list is not affected. Remove the event from
-  `trusted_events` before you upgrade. If it was listed, a slot may still hold
-  what such a job left: once the jobs started under the old config have ended,
-  remove the never-started `garm-dind-trusted-*` containers with `docker rm`,
-  and each slot is wiped before its next job.
-
 ### Added
 
 - A runner that exits before it is listening for jobs is reported to GARM with
@@ -52,6 +32,151 @@ Earlier versions are described on the
 - The runner image's entrypoint words two of its timeout errors, for the
   credentials and for the externals cache, so that this screen no longer
   withholds them. This needs the new runner image.
+
+## [0.2.19] - 2026-12-24
+
+This release repairs the runner images of v0.2.18. The provider itself has not
+changed. If you use the runner images, move `runner_image` and every flavor to
+the images of this release.
+
+### Changed
+
+- The runner 2.339.1 in the v0.2.18 images no longer bundles Node 20. Actions
+  that declare `node20` run on Node 24, and the old opt-out
+  `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` is gone. The v0.2.18 notes did not
+  say so.
+
+### Fixed
+
+- The runner images have `npm` and `npx` in the runner's bundled Node again. The
+  base image deletes them, and the v0.2.18 images were the first with that base,
+  so a job that runs `pnpm/action-setup` without setting up Node.js first failed
+  there with `spawn npm ENOENT`. On the Noble image v6 of that action still needs
+  `actions/setup-node` before it, as with earlier releases, because the image's
+  Node 18 is too old for it. `corepack` in the bundled Node is not restored: use
+  `actions/setup-node`. The image build now fails when a documented tool is
+  missing, and the live gate runs `pnpm/action-setup`.
+
+## [0.2.18] - 2026-12-24
+
+Before you upgrade, check two things: `[dind_cache].trusted_events` accepts fewer
+events (see Security), and the runner images of earlier releases carry a runner
+version that GitHub retires by 2027-01-04 (see Changed).
+
+Known problem: in the runner images of this release, `pnpm/action-setup` fails
+with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
+`actions/setup-node` first, or use the images of v0.2.19.
+
+### Added
+
+- Host space management, second phase: `[host_gc] mode = "act"` (opt-in; the
+  default stays `log`). An act round empties eligible superseded cache volumes
+  with a short no-network wipe helper, claimed first by a `garm-reclaim-*`
+  tombstone that creates of that volume check after pinning it (a hit fails the
+  create closed and GARM retries), and removes eligible retired provider images
+  by digest reference, never forced and never one with a tag. Rounds cap their
+  work (4 wipes, 8 under hard pressure, and 2 image removals) and keep it within
+  their 12 minute deadline. A tombstone no round released stops blocking creates
+  after its 30.5 minute hold. A runner create whose post-pin check runs more than
+  20 minutes after its claim network now fails closed, so keep each pool's
+  `runner_bootstrap_timeout` at most 20 minutes; the orphan sweep's warning names
+  it when it tears down a runner that never started.
+  `hard_pressure_action = "refuse"` (needs `act` and the probe) fails creates
+  while the disk stays under hard pressure after a round tried to reclaim; a
+  reading that no round has renewed for 34 minutes no longer refuses. New
+  summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
+  `tombstones_released`.
+- **Before any provider entry uses `act`:** upgrade every entry of that
+  controller on the Docker host to this release and set each to `log` or `act`.
+  Providers up to v0.2.17 do not check for a wipe in progress, and an entry with
+  `mode = "off"` does not tell the others which caches it uses.
+
+### Changed
+
+- The runner images carry GitHub Actions runner 2.339.1 (before: 2.336.0 in the
+  Noble image, 2.338.0 in the Resolute image). GitHub retires old runner
+  versions and may stop sending them jobs. Its API gives 2026-11-05 as the end
+  date of 2.336.0 and 2027-01-04 as that of 2.338.0, so move `runner_image` and
+  every flavor to the images of this release before then.
+
+### Fixed
+
+- Host GC rounds decide about images again on hosts that use Docker's containerd
+  image store, the default of a fresh Engine 29 install. That store lists an
+  image pulled by digest under `RepoTags` too, so v0.2.15 to v0.2.17 took every
+  runner and DinD image for one an operator had tagged: `mode = "log"` always
+  reported `images_recorded=0`, `images_retired=0`, `images_eligible=0` and
+  `images_untouched=0` there. Nothing was removed that should have stayed.
+- A provider entry whose top-level `runner_image` is not present on the host, for
+  example because its pools use only flavors, now publishes its host GC
+  protection record from another of its images that is. Before, the rounds of
+  another entry of the same controller counted its current caches as superseded.
+  The create that pulls an image publishes the record again.
+- Host GC rounds no longer count a cache volume as superseded that a runner image
+  not pulled yet may use. The OS release of such an image is unknown, so the
+  toolcache and pnpm volumes of every OS release in its entry's `generation` and
+  `pnpm_major` stay until the image is pulled once or leaves the config.
+- The command that a host GC round logs to drop its records, and the one in the
+  docs, now name the controller. Before, they dropped the records of every
+  controller on the host, which restarted the graces of the others too.
+- When the disk is so full that Docker cannot create the container that claims a
+  host GC round, the provider now warns that host GC cannot run and frees
+  nothing until some space is freed by hand. Before, no round ran and only a
+  `debug` line said so, while the docs promised a report of hard pressure.
+  `host-gc run` names the cause and what to do, and
+  [troubleshooting](docs/troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run)
+  has the steps.
+
+### Security
+
+- **Breaking for some configs:** `[dind_cache].trusted_events` now accepts only
+  `push`, `schedule`, `workflow_dispatch`, `merge_group`, `release` and
+  `repository_dispatch`. Before, any well-formed event name was accepted, so a
+  config could list an event that people without write access can trigger on the
+  default branch, such as `pull_request_target`, `issue_comment` or
+  `workflow_run`, and such a job's images were kept for later jobs.
+  `pull_request`, `pull_request_review` and `pull_request_review_comment` are
+  refused too, because the runner image's hook cannot tell a fork's merged pull
+  request apart. The JSON schema has the same list.
+- **Upgrading:** with `[dind_cache] enabled = true` and any other event in
+  `trusted_events`, the config fails to load after the upgrade, and every
+  provider command fails with it, creates and deletes included; the error names
+  the event. The default list is not affected. Remove the event from
+  `trusted_events` before you upgrade. If it was listed, a slot may still hold
+  what such a job left: once the jobs started under the old config have ended,
+  remove the never-started `garm-dind-trusted-*` containers with `docker rm`,
+  and each slot is wiped before its next job.
+- **`[network].internal = true` does not keep jobs away from the host.** The docs
+  said that it gives a job no egress at all. It removes the route to other
+  networks, but a job still reaches services on the Docker host that listen on
+  all interfaces, through its network's gateway address. The setting works as
+  before; only the docs were wrong. This matters if you set it to protect the
+  host. In that case add a host firewall rule for traffic from the job networks,
+  or bind those services to loopback, and make sure that the Docker daemon does
+  not listen on TCP: see
+  [traffic from jobs to the host](docs/hosts.md#traffic-from-jobs-to-the-host).
+- A password in GARM's metadata or callback URL (`https://user:password@...`) was
+  written to the provider's log and to its error output, which GARM records. The
+  provider refuses such a URL, and the refusal repeated it. A password in a `docker_host`
+  with a network address was logged the same way when the daemon could not be
+  reached. The value is no longer shown. If you ever had such a URL, change that
+  password and delete the old logs. Low severity: it takes such a URL and access
+  to the logs.
+- The docs said that runner credentials never touch the host's disk. That holds
+  for the delivery of just-in-time credentials, with two exceptions that are now
+  documented. Pools with `disable_jit_config` write the credentials to the
+  container's writable layer for a short time during registration, and a host with
+  swap can swap the in-memory files out. Low severity: reading them takes access
+  to the host's disk. On a host with swap, encrypt it or turn it off.
+- The runner image builds check the pnpm tarball against a pinned hash and fail
+  if it differs. If you build them yourself with another `PNPM_VERSION`, pass
+  the matching `PNPM_INTEGRITY` as well.
+- The documented `gh attestation verify` command now also requires the release
+  workflow and the version's tag, and comes before the install step. It works
+  for every release that has an attestation (v0.2.13 and later).
+- The release and image workflows refuse a tag whose commit is not on `main`,
+  use no Actions cache for what they publish, and pin the QEMU setup image and
+  the Dockerfile frontend by digest.
 
 ## [0.2.17] - 2026-12-20
 
@@ -349,7 +474,9 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.19...HEAD
+[0.2.19]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...v0.2.19
+[0.2.18]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...v0.2.15

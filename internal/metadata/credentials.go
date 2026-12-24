@@ -65,8 +65,8 @@ func (c *Client) FetchRegistrationToken(ctx context.Context) (CredentialFileCont
 
 // TarArchive packs files into a tar stream for `tar -x` in the credential tmpfs,
 // run through `docker exec` because `docker cp` cannot write a running container's
-// user tmpfs. It builds the archive in memory to keep credentials off host disk
-// (ADR-002), and fixes ModTime so the output is deterministic.
+// user tmpfs. It builds the archive in memory, so the provider writes no credential to a
+// file (ADR-002), and fixes ModTime so the output is deterministic.
 func TarArchive(files []CredentialFileContent) (*bytes.Buffer, error) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)

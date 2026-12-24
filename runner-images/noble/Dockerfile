@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Runner image, Ubuntu 24.04 Noble base.
 #
@@ -10,7 +10,7 @@
 # manifest, so the multi-platform build in images.yml resolves the right image
 # per architecture:
 #   docker buildx imagetools inspect myoung34/github-runner:ubuntu-noble
-FROM myoung34/github-runner:ubuntu-noble@sha256:2299e3ced2c54ff07d3ca48db09f1e8e5b28d02bafe8007b10ba0b8e060204bf
+FROM myoung34/github-runner:ubuntu-noble@sha256:4d2303edec973c741d5608139dd4ac2a73f4da0d37d52b1429928e26a1c05fcc
 
 # garm.docker/os-release is read by the provider at create time and keys the
 # persistent toolcache and pnpm store volumes: contents built on one Ubuntu
@@ -82,7 +82,12 @@ RUN set -eux; \
 # match the provider's [cache].pnpm_major (default "9"), because the pnpm
 # store layout is tied to the major. Installed lean: the registry tarball is
 # extracted to /opt/pnpm and run by the base image's own Node.
+#
+# PNPM_INTEGRITY is the registry's hash of that tarball, in the registry's own
+# format. Change the two together, in both runner Dockerfiles
+# (runner-images/README.md says how); a mismatch fails the build.
 ARG PNPM_VERSION=9.15.9
+ARG PNPM_INTEGRITY=sha512-aARhQYk8ZvrQHAeSMRKOmvuJ74fiaR1p5NQO7iKJiClf1GghgbrlW1hBjDolO95lpQXsfF+UA+zlzDzTfc8lMQ==
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "${arch}" in \
@@ -90,11 +95,27 @@ RUN set -eux; \
       *) echo "unsupported architecture ${arch} for the pnpm install" >&2; exit 1 ;; \
     esac; \
     mkdir -p /opt/pnpm; \
-    curl -fsSL "https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz" \
-      | tar -xz -C /opt/pnpm --strip-components=1; \
+    curl -fsSL -o /tmp/pnpm.tgz "https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz"; \
+    integrity="sha512-$(openssl dgst -sha512 -binary /tmp/pnpm.tgz | base64 -w0)"; \
+    if [ "${integrity}" != "${PNPM_INTEGRITY}" ]; then \
+      echo "pnpm ${PNPM_VERSION}: expected ${PNPM_INTEGRITY}, got ${integrity}" >&2; exit 1; \
+    fi; \
+    tar -xzf /tmp/pnpm.tgz -C /opt/pnpm --strip-components=1; \
+    rm /tmp/pnpm.tgz; \
     printf '#!/bin/sh\nexec /usr/bin/node /opt/pnpm/dist/pnpm.cjs "$@"\n' > /usr/local/bin/pnpm; \
     chmod 0755 /usr/local/bin/pnpm; \
     pnpm --version
+
+# The actions/runner release bundles npm with its own Node, and actions such as
+# pnpm/action-setup call it. The base deletes npm, npx and corepack there, so
+# put npm and npx back: the version that Node release ships. NPM_INTEGRITY is
+# the registry's hash, as for pnpm above; change the two together, in both
+# runner Dockerfiles. The script is mounted, not copied into the image.
+ARG NPM_VERSION=11.21.3
+ARG NPM_INTEGRITY=sha512-5Cf+jE+XctbhH/zjOOqXC+ity7eec/Tkk4Ql38tf6w+1htp2wYPHmE4c1R1Es3DY227Ac14+SLrlYJwkBicbTg==
+RUN --mount=type=bind,source=common/build,target=/mnt/build \
+    NPM_VERSION="${NPM_VERSION}" NPM_INTEGRITY="${NPM_INTEGRITY}" \
+    /mnt/build/install-runner-npm.sh /actions-runner/externals
 
 # Create the pnpm store mount point owned by the runner user (uid/gid 1001).
 # Docker copies an image directory's ownership onto an empty volume only when
@@ -134,6 +155,11 @@ COPY --chmod=0755 common/hooks/job-started.d/ /opt/garm/hooks/job-started.d/
 # runner whose sidecar uses a cached slot. It writes /var/tmp/garm-slot-trust.
 COPY --chmod=0755 common/hooks/slot-trust.sh /opt/garm/hooks/slot-trust.sh
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh
+
+# Fail the build if a documented tool is missing, as the runner user, because a
+# base image update can drop one without any other sign.
+RUN --mount=type=bind,source=common/build,target=/mnt/build \
+    gosu runner /mnt/build/check-tools.sh /actions-runner/externals
 
 ENTRYPOINT ["/entrypoint.sh"]
 # CMD is documentation only: the entrypoint always execs ./run.sh.

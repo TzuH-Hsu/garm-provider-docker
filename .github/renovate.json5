@@ -1,11 +1,17 @@
-// Mend Renovate (hosted GitHub App), scoped to the Go toolchain version only.
-// Everything else, including module requirements, GitHub Actions and the
-// other container images, stays with Dependabot (.github/dependabot.yml).
+// Mend Renovate (hosted GitHub App), scoped to the Go toolchain version and to
+// two image pins that Dependabot cannot read. Everything else, including
+// module requirements, GitHub Actions and the images on `FROM` lines, stays
+// with Dependabot (.github/dependabot.yml).
 //
-// Why this exists: the `toolchain` line in go.mod and the `golang` tag in the
+// Why this exists for Go: the `toolchain` line in go.mod and the `golang` tag in the
 // root Dockerfile must name the same Go release, and CI fails when they
 // differ (scripts/check-go-version.sh). Dependabot cannot move the first and
 // is told to ignore the second, so Renovate bumps both in one pull request.
+//
+// Why it covers the two images: Dependabot's docker updater reads only `FROM`
+// lines, and its github-actions updater only `uses:` lines. It would never
+// move the `# syntax=` line of a Dockerfile, or the binfmt image that
+// images.yml passes to setup-qemu-action.
 //
 // This file is JSON5, not JSON, so each rule can carry its reason.
 {
@@ -14,10 +20,31 @@
   // No `extends`. Presets such as config:recommended switch on the
   // dependency dashboard, other managers and other rules, and would widen
   // what Renovate may touch.
-  enabledManagers: ["gomod", "dockerfile"],
+  enabledManagers: ["gomod", "dockerfile", "custom.regex"],
 
-  // `runner-images/*/Dockerfile` also matches the dockerfile manager.
-  includePaths: ["go.mod", "Dockerfile"],
+  // The runner Dockerfiles are here for their `# syntax=` line only.
+  includePaths: [
+    "go.mod",
+    "Dockerfile",
+    "runner-images/*/Dockerfile",
+    ".github/workflows/images.yml",
+  ],
+
+  customManagers: [
+    {
+      // The tag is the QEMU version plus a build number, for example
+      // `qemu-v10.2.3-68`. The versioning pattern accepts only that form, so
+      // the `buildkit-` and `desktop-` variants are never offered.
+      description: "binfmt image in images.yml",
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/images\\.yml$/"],
+      matchStrings: [
+        "BINFMT_IMAGE: docker\\.io/(?<depName>tonistiigi/binfmt):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+      datasourceTemplate: "docker",
+      versioningTemplate: "regex:^qemu-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-(?<build>\\d+)$",
+    },
+  ],
 
   dependencyDashboard: false,
   automerge: false,
@@ -38,17 +65,14 @@
   // appear on Docker Hub after the Go release, so a pull request may fail the
   // check until the Dockerfile change joins it.
 
-  prBodyNotes: [
-    "The `go` line in go.mod is held on purpose and must not change in this pull request. `toolchain` and the Dockerfile `golang` tag must stay in step.",
-  ],
-
   packageRules: [
-    // Allowlist: switch every dependency off, then re-enable two below. This
-    // keeps `require` lines, the `go` directive (depType "golang") and the
-    // distroless final stage out of reach even if a manager is enabled later.
+    // Allowlist: switch every dependency off, then re-enable four below. This
+    // keeps `require` lines, the `go` directive (depType "golang"), the
+    // distroless final stage and the runner base images out of reach even if a
+    // manager is enabled later.
     {
       description: "Disable all updates by default",
-      matchManagers: ["gomod", "dockerfile"],
+      matchManagers: ["gomod", "dockerfile", "custom.regex"],
       enabled: false,
     },
     {
@@ -73,6 +97,28 @@
       matchDepNames: ["golang"],
       matchUpdateTypes: ["digest"],
       enabled: false,
+    },
+    {
+      // One pull request for all three Dockerfiles, since it is one dependency.
+      description: "Dockerfile frontend on the `# syntax=` lines",
+      matchManagers: ["dockerfile"],
+      matchDepTypes: ["syntax"],
+      matchDepNames: ["docker/dockerfile"],
+      enabled: true,
+    },
+    {
+      description: "binfmt image for the multi-platform builds",
+      matchManagers: ["custom.regex"],
+      matchDepNames: ["tonistiigi/binfmt"],
+      enabled: true,
+      semanticCommitType: "ci",
+    },
+    {
+      description: "Remind reviewers what a Go update must not change",
+      matchDepNames: ["go", "golang"],
+      prBodyNotes: [
+        "The `go` line in go.mod is held on purpose and must not change in this pull request. `toolchain` and the Dockerfile `golang` tag must stay in step.",
+      ],
     },
 
     // A new minor (1.27 to 1.28) is raised separately from patch releases of

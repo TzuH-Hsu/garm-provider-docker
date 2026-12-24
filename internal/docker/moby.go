@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/docker/docker/api/types/versions"
 	"github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/stdcopy"
+
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/logging"
 )
 
 // credentialExecUser is the runner user's uid:gid (spec.RunnerUID/RunnerGID). Running
@@ -30,13 +33,28 @@ type mobyClient struct {
 // version with that daemon.
 func NewMobyClient(dockerHost string) (Client, error) {
 	cli, err := client.NewClientWithOpts(
-		client.WithHost(dockerHost),
+		client.WithHost(withoutUserinfo(dockerHost)),
 		client.WithAPIVersionNegotiation(),
 	)
 	if err != nil {
+		if logging.HasPossibleUserinfo(dockerHost) {
+			return nil, fmt.Errorf("failed to create docker client for host %s: not a valid address", logging.QuoteURL(dockerHost))
+		}
 		return nil, fmt.Errorf("failed to create docker client for host %q: %w", dockerHost, err)
 	}
 	return &mobyClient{Client: cli}, nil
+}
+
+// withoutUserinfo drops user:password@ from a network docker_host. The Docker client
+// never sends it, but repeats the host in connection errors, which are logged. A
+// socket path may contain '@' and is returned as it is.
+func withoutUserinfo(dockerHost string) string {
+	u, err := url.Parse(dockerHost)
+	if err != nil || u.User == nil || u.Scheme == "unix" || u.Scheme == "npipe" {
+		return dockerHost
+	}
+	u.User = nil
+	return u.String()
 }
 
 var _ Client = (*mobyClient)(nil)

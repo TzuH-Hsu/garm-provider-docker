@@ -144,6 +144,12 @@ type Client interface {
 	// prove it pulled.
 	ImageList(ctx context.Context, options image.ListOptions) ([]image.Summary, error)
 
+	// ImageRemove removes one image reference. Without Force the daemon refuses a
+	// reference whose image a container in any state uses, with a cerrdefs.IsConflict
+	// error. Host GC removes retired images it can prove it pulled this way, one digest
+	// reference at a time, never with Force (ADR-007, Image removal).
+	ImageRemove(ctx context.Context, imageID string, options image.RemoveOptions) ([]image.DeleteResponse, error)
+
 	// BuildCacheUsage returns the bytes the daemon's build cache holds, from
 	// /system/df?type=build-cache, which skips sizing volumes. known is false when the
 	// negotiated API is older than 1.42, where the daemon would ignore the type filter

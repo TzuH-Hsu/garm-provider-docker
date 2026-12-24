@@ -9,6 +9,7 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
+| [Host GC, act mode (ADR-007)](#host-gc-act-mode-adr-007-2026-12-22), local provider build of #111 at 4a05368; the host GC cases were run by hand | 2026-12-22 | Ubuntu 26.04, `v0.2.17` image, digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 4a05368 |
 | [Host GC, log mode (ADR-007)](#host-gc-log-mode-adr-007-2026-12-08-to-2026-12-09), local provider build of #110 at 2930558 with Go 1.27.4; the host GC cases were run by hand | 2026-12-08 to 2026-12-09 | Ubuntu 26.04, `v0.2.14` image, digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 2930558 |
 | [DinD image cache (ADR-006)](#dind-image-cache-adr-006-2026-12-06-to-2026-12-07), local provider builds of `feat/dind-slot-trust` from 7c99dfd to 2d0a498 and runner image built from 7c99dfd; the cache cases were dispatched by hand | 2026-12-06 to 2026-12-07 | Ubuntu 26.04, not digest-pinned | not run | 59 PASS, with mirror, without the cache | not run | all PASS | 7c99dfd |
 | [`main` at c409929](#main-at-c409929-2026-12-03), local provider build with Go 1.27.4 and runner image built from the checkout, GARM v0.2.2 | 2026-12-03 | Ubuntu 26.04, not digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | c409929 |
@@ -59,10 +60,134 @@ compare only between runs of the same revision:
   same build. 2930558 is the last head of #110, merged as cb0bebb with the
   same tree. No published release asset was run; the runner image was the
   published `v0.2.14` image.
+- The ADR-007 act mode run is a gate of host GC rounds that wipe volumes and
+  remove images, case by case like the log mode run. Its three `verify` runs are
+  a regression check with the same build. 4a05368 is the last head of #111,
+  merged as 45e74aa. No published release asset was run; the runner image was
+  the published `v0.2.17` image.
 - The Ubuntu 24.04 image has not been gated since `v0.2.3`.
 
 After the records come the [known upstream issue](#known-upstream-issue) they
 refer to and [what is still unverified](#still-unverified).
+
+## Host GC, act mode (ADR-007), 2026-12-22
+
+Host GC rounds in act mode from #111
+([ADR-007](adr/ADR-007-host-cleanup.md), phase 2) have been run against real
+Docker daemons with a local build of #111's last head, 4a05368, on 2026-12-22.
+This run covers volume wipes, image removals, what must never be removed, killed
+helpers and rounds, stale and incomplete protection records, disk pressure and
+`hard_pressure_action = "refuse"`, a completely full disk, a downgrade to
+`v0.2.17`, and the three script variants as a regression check. No act round ran
+for a controller that GARM knows: every one ran for a controller ID made up for
+the gate.
+
+The run had three parts:
+
+- **The host's own daemon**, which uses the containerd image store. Act rounds of
+  a made-up controller ran on planted volumes and `busybox` images.
+- **A second daemon** on the same host, with the classic image store and its
+  data on a 6 GiB XFS loop filesystem. The disk pressure, full disk, kill and
+  stale record cases ran there, with several made-up controllers and entries.
+- **The script**, release mode with `LOCAL_PROVIDER_BIN`: `none` and `--dind` on
+  a scale set, `--pool --non-jit` on a temporary pool. Host GC was `off` in the
+  gate entry's config.
+
+The binary was invoked by hand (`ListInstances`, `ValidatePoolInfo`,
+`CreateInstance`, `host-gc run`). Evidence came from the result containers'
+`garm.docker/gc.*` labels, the `host GC round` lines, and object lists and
+volume contents before and after.
+
+**Provider build**
+
+| Commit | sha256 | Cases run on it |
+|---|---|---|
+| 4a05368 | `e36c9c93b82fa4e5c3112f3c740774a8ae44991c993bcd9573356b3969cb5dea` | every case except the downgrade, which ran the `v0.2.17` binary |
+
+The script ran from a checkout of the same commit.
+
+**Environment**
+
+- GARM v0.2.2, one controller.
+- Docker Engine 29.10.2, amd64.
+- Runner image: `ghcr.io/tzuh-hsu/garm-runner-resolute:v0.2.17`,
+  `sha256:7b2fdf2701d8ba29ec3c04c35775396e0a54b5e66ef548b3b41b600d4b1172aa`.
+
+**Results: the host's daemon (containerd image store)**
+
+| Case | Result |
+|---|---|
+| Volume wipes | five eligible volumes, one referenced by a container and one with its seed lock held. The first two rounds wiped 2 and 1, and reported the others as `referenced:1`, `lock_busy:1` and, at the cap of 4 attempts, `cap:1`. A third round wiped the locked volume after its lock was released. The referenced volume and two that were not eligible kept their contents. A wiped externals volume keeps its two marker files by design |
+| Image removal | an eligible image was removed. One with a tag stayed, and so did the images in use. An image mounted by a container that was never started stayed (`remove_refused=1`) and was removed in the round after that container was gone |
+| Unpinned images | an entry with `allow_unpinned_runner_image`: `images_blocked=allow_unpinned`, 3 retired, 0 removed |
+| Rollback | after the config went back to an older image, that image was protected again and the newer one was not |
+| DinD slot volume | never listed in a decision, never claimed, contents unchanged over every act round |
+| Other objects on the daemon | cache volumes and images that the gate did not create were the same before and after |
+
+**Results: the second daemon (classic image store)**
+
+| Case | Result |
+|---|---|
+| Call time | 20 `ListInstances` calls on a busy host: 15 ms median, 33 ms p95, 221 ms at most |
+| Wipe helper killed | killed 5 s into a volume with 60,000 entries, with 12,571 moved to the trash directory. That round wiped nothing, and the next one emptied the volume in 34 s. Ten `ListInstances` calls meanwhile took 23 ms median and 148 ms at most |
+| Caller killed | the round finished on its own |
+| Round killed at its probe | the next round reported `guard=busy`. The first one after the guard's deadline reported `guard=recovered` with a fresh probe |
+| Records lost | after the controller's grace records were deleted, an eligible volume went back to `in_grace` and was not wiped |
+| Stale record | with one entry's record stale: `volumes=log_only`, and an eligible volume kept its contents. After the entry reported again, the next round wiped it |
+| Stale and incomplete records | `protection=incomplete`, `images_blocked=protection_incomplete`, 2 eligible and 0 removed. Once the incomplete record was corrected, the next round removed an image |
+| Tagged image | an eligible image that got a tag in its own repository stayed, with its tag |
+| Image not on the host | an entry whose runner image is not pulled: a volume of another OS in its generation stayed protected, and the round logged the entry's config key. A volume of a generation that no entry uses was `in_grace` |
+| `refuse`, near full | at 314 MB free of 6.4 GB: `pressure=hard`, and creates were refused after 60 ms and 261 ms and left nothing |
+| `refuse`, old reading | still refused with a reading about 30 minutes old. At 38 minutes a warning said that the reading was too old, and the create went on |
+| Disk completely full | `host-gc run` exited 3 with `cannot claim the round`. A create failed and left nothing, and `ListInstances` exited 0. After space was freed, the next round read `pressure=none` and creates went past the disk check. **Deviation:** this case failed as written and passed only by a corrected criterion, see below |
+| Anonymous volumes | the count was the same at the end of every phase, on both daemons |
+
+**Results: the script, as a regression check**
+
+| Variant | Result |
+|---|---|
+| `none`, scale set | `verify` 28 PASS, 0 FAIL; job succeeded; `postjob` 2 PASS, 0 FAIL. **Deviation:** a first attempt with the Ubuntu 24.04 image is void, see below |
+| `--dind` + registry mirror, scale set | `verify` 59 PASS, 0 FAIL; both jobs succeeded; `postjob` 2 PASS, 0 FAIL. **Deviation:** third attempt. The first had 58 PASS and 1 FAIL, because the registry mirror was unreachable, a fault of the test setup and not of the provider. In the second, `verify` had 59 PASS, but GitHub held the second job in its queue for over 14 minutes without offering it to GARM, and it was cancelled |
+| `--pool --non-jit` | `verify` 30 PASS, 0 FAIL; job succeeded; `postjob` 2 PASS, 0 FAIL |
+
+The provider log had no `level=ERROR` line and GARM's journal no provider error
+in the passing runs.
+
+**Results: downgrade**
+
+`v0.2.17` refuses a config with `mode = "act"` at load, so set `log` or `off`
+before a downgrade. With such a config, `ValidatePoolInfo` with `{}` and
+`ListInstances` exited 0 with an act mode tombstone present, and left it and its
+volume unchanged. A DinD spec was not checked.
+
+**Deviations and findings**
+
+- **No round runs on a completely full disk.** A round's claim is a container,
+  and Docker cannot create one without space. This is the same in every version
+  since `v0.2.15`. The case was therefore changed before the run from "reports
+  hard pressure" to "fails safely and recovers".
+- **Throttle stamps on a full disk.** That case also required identical object
+  lists before and after, and failed on that: three expired
+  `garm-sweep-stamp-*` containers were gone, because the provider replaces an
+  expired stamp by removing it first. `v0.2.15` and `v0.2.17` have the same code.
+  The maintainer then corrected the criterion to allow this if the stamps return,
+  which they did once there was space. Volumes, images and all other containers
+  were identical.
+- **Images removed earlier than planned.** The wipe rounds on the host's daemon
+  started later than planned. By then the grace of three test images had passed,
+  so those rounds removed them. They were pulled again for the image removal
+  cases.
+- **The Ubuntu 24.04 image of `v0.2.17` got no job.** It carries actions/runner
+  2.336.0, whose end date in GitHub's API is 2026-11-05. The runner came online
+  and the job stayed queued. That the version is the cause is likely, but no
+  message said so. The script variants ran on the Ubuntu 26.04 image instead.
+
+**Teardown**
+
+The gate binary and config were restored. The made-up controllers' objects, the
+second daemon and its filesystem, and the temporary pool were removed; the
+second daemon's leftover containerd leases and content were removed by hand. No
+burst guard, tombstone or round process was left.
 
 ## Host GC, log mode (ADR-007), 2026-12-08 to 2026-12-09
 
@@ -1074,10 +1199,15 @@ race and the stall entirely; it is in GARM v0.2.2.
   through GARM. The runner image of the ADR-006 run predates them.
 - The DinD image cache on a production pool, and a job that fails because its
   slot's daemon was killed mid-job.
-- Host GC act mode (#111), which wipes volumes and removes images. The ADR-007
-  run covered log mode only.
+- Host GC act mode for a controller that GARM knows, and `refuse` through GARM.
+  The act mode run used made-up controllers and invoked the binary by hand.
+- Disk pressure and a full disk with the containerd image store. The act mode
+  run filled a daemon with the classic image store.
+- The warning about a full disk that stops host GC (#141) on a real full disk.
+- Runner images with actions/runner 2.339.1 (#142), including the job-started
+  hook.
 - Host GC detecting image layers and volumes on one filesystem (`both`); see
   the ADR-007 run's bugs.
-- Host GC rounds under disk pressure, on a slow disk, across a runner image
+- Host GC rounds on a slow disk, across a runner image
   upgrade or a flavor change, and `host-gc run` from a timer as the user GARM
   runs as.

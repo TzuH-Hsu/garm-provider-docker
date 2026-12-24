@@ -43,6 +43,40 @@ Each allocation, in every mode, takes one network from the daemon's
 expect. Exhausting them is a host-level limit, independent of runner and DinD
 resource limits.
 
+## Traffic from jobs to the host
+
+A job can connect to every service on the Docker host that listens on all
+interfaces, such as SSH, GARM's API, a metrics exporter or a registry mirror. It
+uses the gateway address of its job network, which is an address of the host.
+
+`[network].internal = true` does not change this. It leaves the job network
+without a route to other networks, and nothing more. Whatever it is set to,
+never let the Docker daemon listen on TCP: a job that reaches such a daemon has
+root on the host.
+
+To keep jobs away from a host service, bind the service to loopback, or add a
+host firewall rule for traffic from the job networks. That traffic passes the
+host's `INPUT` chain. Docker's `DOCKER-USER` chain sees only forwarded traffic,
+so a rule there does not stop it. With iptables, this rule refuses new
+connections to the host from every user-defined bridge network, Compose
+networks included, unless you gave a bridge its own name:
+
+```sh
+iptables -I INPUT -i 'br-+' -m conntrack --ctstate NEW -j DROP
+```
+
+Accept the ports that jobs need, such as a registry mirror on this host, in a
+rule before it, and save both rules so that they survive a reboot. A firewall
+rule does not contain a `privileged-sidecar` job, which can get root on the host
+anyway ([ADR-001](adr/ADR-001-dind-strategy.md)).
+
+**A runner needs GitHub.** With `internal = true` it can therefore only work
+through something it can reach on the host, such as a proxy. This follows from
+the design and has not been tested with a real runner. In a test with a plain
+container on an internal network, an HTTPS request to GitHub's API did pass
+through a proxy at the gateway address. That address can differ for every job,
+and the provider does not pass it to the runner.
+
 ## Storage filesystem
 
 - **DinD storage driver:** autodetection inside a container can be unreliable when
@@ -145,10 +179,11 @@ keys.
 
 With `[host_gc].mode` at its default, `log`, the provider measures the host's
 space and reports what it could reclaim in a detached **round**, at most once per
-controller every 5 minutes. In this release a round deletes no cache volume and
-no image. Apart from its own bookkeeping containers, it removes only what the
+controller every 5 minutes. Under `log` a round deletes no cache volume and no
+image. Apart from its own bookkeeping containers, it removes only what the
 housekeeping that `ListInstances` and `CreateInstance` used to run themselves
-removed. See
+removed. With `mode = "act"` (opt-in) it also empties superseded cache volumes
+and removes retired provider images once their graces pass. See
 [`[host_gc]`](config-reference.md#host_gc-host-space-management) for the keys and
 the fields of a round's result.
 
@@ -163,6 +198,33 @@ the fields of a round's result.
   /etc/garm/garm-provider-docker.toml` prints the newest result of each
   controller on the daemon: the round's summary fields and its notices of the
   last 7 days. It only reads.
+
+Before turning on `act`:
+
+- **Watch a few `log` rounds first**, over at least one runner image upgrade:
+  `eligible` and `images_eligible` are what `act` would delete.
+- **Upgrade every provider entry of the controller first**, and set each to
+  `log` or `act`. Providers up to v0.2.17 do not check for a wipe in progress,
+  and the caches of an entry with `mode = "off"` look superseded to the others.
+  If the config changed while `mode` was `off`, drop the old records too. See
+  [Requirements of `act`](config-reference.md#what-act-deletes).
+- **Keep each pool's `runner_bootstrap_timeout` at most 20 minutes.** The wipe
+  protocol assumes a create pins its caches within 20 minutes of its start; a
+  slower create fails closed and GARM retries it. GARM does not pass the value
+  to providers, so the provider cannot check it.
+- **Runner image tools.** The wipe helper runs from the runner image and needs
+  `sh`, `timeout`, `mv`, `rm`, `mkdir` and, for externals volumes, `flock`. The
+  provider's runner images have them; a custom image without them gets no wipes
+  (`wipe_skipped` counts `lock_busy`).
+- **Leaving `act`.** Switch to `log` or `off`. A `log` round releases the
+  tombstones a wipe left; with `off`, or with no rounds at all, a tombstone
+  stops blocking creates of its volume 30.5 minutes after its creation, and the
+  next create removes it.
+- **`hard_pressure_action = "refuse"`** stops new runners while the disk stays
+  under hard pressure after a round tried to reclaim; it needs `act` and the
+  probe. The refused create's reason is in GARM's log. If rounds stop running,
+  creates go through again after 34 minutes. See
+  [`[host_gc]`](config-reference.md#host_gc-host-space-management).
 
 ### Running rounds from a timer (optional)
 
@@ -188,8 +250,10 @@ cleanup such as `docker system prune` is commonly run from a timer.
 Run it as the user GARM runs the provider as, with access to the Docker socket
 in `docker_host` and to the `[logging]` file. It exits 0 when the round ran, was
 skipped because another process owns the window, or `mode` is `off`; 2 on a
-usage or config error; 3 when the daemon cannot be reached or the round fails;
-4 when the round ran past its 12 minute deadline.
+usage or config error; 3 when the daemon cannot be reached, has no space left
+for the round's claim
+([what to do](troubleshooting.md#the-disk-is-full-and-host-gc-cannot-run)), or
+the round fails; 4 when the round ran past its 12 minute deadline.
 
 A systemd service and timer, every 15 minutes (the default probe interval):
 

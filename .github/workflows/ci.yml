@@ -33,6 +33,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # go.mod is the single source of truth for the Go version. setup-go
       # parses it directly, so repo content never passes through a shell. It
@@ -89,7 +91,7 @@ jobs:
         run: command -v shellcheck || (sudo apt-get update && sudo apt-get install -y shellcheck)
 
       - name: shellcheck
-        run: shellcheck runner-images/common/entrypoint.sh runner-images/common/hooks/*.sh runner-images/common/hooks/job-started.d/*.sh scripts/*.sh
+        run: shellcheck runner-images/common/entrypoint.sh runner-images/common/build/*.sh runner-images/common/hooks/*.sh runner-images/common/hooks/job-started.d/*.sh scripts/*.sh
 
   # Not part of the required `build` check: a new advisory can turn this red
   # on a pull request that did not cause it. Fails only on an advisory whose
@@ -102,6 +104,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -135,6 +139,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # No module cache: this job holds a token that can write security events.
       - name: Set up Go
@@ -171,6 +177,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
