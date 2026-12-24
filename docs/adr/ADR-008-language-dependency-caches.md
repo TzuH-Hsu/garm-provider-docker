@@ -585,23 +585,25 @@ derived image never runs a job on a cache it cannot use safely.
 GitHub's ref scoping and read-only tokens (fact 3) cannot be reproduced on a shared read-write volume, and the
 provider does not know the job when it mounts one. What the runner image can do is end an untrusted job before the
 job runs any step, from the job-started hook, which runs before everything the job brings with it. A hook that only
-exits non-zero is not enough, because steps with `if: always()` and `pre:` scripts run after it (fact 11), so the
-gate ends the process that would run them. It fails closed. The volume is already mounted when the gate runs,
-because the provider mounts it before GitHub assigns the job, but nothing of the job runs while it is.
+exits non-zero is not enough, because steps with `if: always()` and `pre:` scripts run after it (fact 11). So the
+hook stops the process that would run them before it decides, and ends that process when it refuses. The volume is
+already mounted by then, because the provider mounts it before GitHub assigns the job. Everything below holds from the
+moment the hook runs; what can happen before that is listed under Gaps.
 
-- **Where it runs.** In `dep-cache.sh`, first, before the pre-check touches the volume, whatever `job_hooks` says.
+- **Where it runs.** The dispatcher runs `dep-cache.sh gate` before anything else, whatever `job_hooks` says.
   It is active when the pool's tier is `trusted` and `[dep_cache].untrusted` is `"fail"`, the default. The provider
-  passes the tier, the mode and the two lists below as provider-injected variables (`GARM_DEP_CACHE_TIER`,
-  `GARM_DEP_CACHE_UNTRUSTED`, `GARM_DEP_CACHE_TRUSTED_EVENTS`, `GARM_DEP_CACHE_UNTRUSTED_ACTORS`), which `extra_env`
-  cannot override (ADR-005) and no step can change before the hook runs. They hold no secret. The payload is read
-  with the image's `jq` or `python3` under a fixed `PATH`, as `slot-trust.sh` does.
+  passes the mount point, the tier, the mode and the two lists below to the container, and the entrypoint, as root and
+  before the runner starts, writes them to `/etc/garm/dep-cache.conf`, root-owned and read-only. The gate reads only
+  that file, never the environment (Amendments). The payload is read with the image's `jq` or `python3` under a fixed
+  `PATH`, as `slot-trust.sh` does.
 - **The rule.** ADR-006's `trusted_events` and `untrusted_actors` semantics, without its default-branch condition.
   A job is trusted when all of these hold:
   - `GITHUB_EVENT_NAME` is in `[dep_cache].trusted_events` (default `push`, `schedule`, `workflow_dispatch`,
-    `merge_group` and `pull_request`);
+    `merge_group` and `pull_request`) and in the runner image's own list of events that may be trusted;
   - neither `GITHUB_ACTOR` nor `GITHUB_TRIGGERING_ACTOR` is in `[dep_cache].untrusted_actors` (default
     `dependabot[bot]` and `renovate[bot]`), compared without regard to case, as GitHub logins are;
-  - the event payload at `GITHUB_EVENT_PATH` is readable, and when it carries a pull request,
+  - the event payload at `GITHUB_EVENT_PATH` is readable, it carries a pull request if the event is
+    `pull_request`, `pull_request_review` or `pull_request_review_comment`, and when it carries one,
     `pull_request.head.repo.full_name` equals the payload's `repository.full_name`. A fork's pull request fails
     this, and so does one whose head repository no longer exists (`head.repo` is null): a missing field is
     untrusted.
@@ -610,46 +612,58 @@ because the provider mounts it before GitHub assigns the job, but nothing of the
   who can push a branch can already write the toolcache. ADR-006 also requires the default branch because it keeps
   a privileged daemon's state between jobs; this cache's boundary is the repository and its tier.
 - **Untrusted by default:** `pull_request_target`, `issue_comment`, `workflow_run`, `pull_request_review`,
-  `pull_request_review_comment` and every other event not listed. The loader refuses `pull_request_target` and
-  `issue_comment` in `trusted_events`: the first runs with the base repository's rights for a pull request that
-  may come from a fork, and the second lets anyone who can comment start a job. `workflow_run` may be listed; the
-  fork test then compares `workflow_run.head_repository.full_name` with the payload's repository.
+  `pull_request_review_comment` and every other event not listed. Only events whose trigger needs write access to the
+  repository, and the three pull request events the fork test covers, can be listed; the loader, the JSON schema and
+  the runner image refuse the rest (Amendments). `pull_request_target`, for example, runs with the base repository's
+  rights for a pull request that may come from a fork, and `issue_comment` lets anyone who can comment start a job.
 - **Fail closed.** While the gate is active, the dispatcher lets the job run only when `dep-cache.sh` exits `0`.
   Exit `20` means untrusted, with the first line `Dependency cache: untrusted <reason>`, where `<reason>` is one of
-  `event`, `actor`, `fork` or `payload`. A timeout (`124`, `137`), a crash, any other status, and a missing
-  `dep-cache.sh` while `GARM_DEP_CACHE_DIR` is set refuse the job as well, and so does an error or a signal that
-  would end the dispatcher itself before the gate has decided. The dispatcher then prints one annotation from a
-  fixed template, with the reason rebuilt from the fixed set or `check_failed` for anything else, and ends the job
-  without running a drop-in: `::error title=Dependency cache trust gate::This pool shares a persistent dependency
-  cache with the repository's trusted jobs, and this job is not trusted (<reason>), so the runner ends it before
-  its first step, whatever the steps' conditions are. Run untrusted triggers on a pool with cache_tier =
-  "untrusted" or without dep_cache.`
-- **How a refusal ends the job.** The runner is two processes: `Runner.Listener` takes one job from GitHub and starts
-  `Runner.Worker` for it, and the Worker runs the hook and then the job's steps. The hook runs as the same user, and
-  nothing of the job has run yet that could interfere. It walks up from its parent to the Listener, sends `SIGKILL`
-  to the Worker and to anything between the Worker and itself, and returns only when they are dead.
-  - **The guarantee:** when the hook returns, no process is left that could start a step of the job, so no step, no
-    `pre:` or `post:` script and no container of the job runs, whatever its condition is. This does not depend on how
-    the runner treats a failed hook or a condition.
-  - **When the names are not the expected ones:** without a `Runner.Listener` above it, the hook kills the topmost
-    `Runner.Worker` above it and everything below that, and whatever started the Worker stays. Without either, it
-    kills every ancestor but PID 1, which in the runner images is `run.sh`, so the container ends; GitHub then only
-    sees the runner disappear. The hook never waits while a process that could start a step is alive, except for one
-    it has already sent `SIGKILL`.
-  - **While the gate decides,** the Worker is alive and waits for the hook, for well under a second as a rule. A user
-    who cancels the job in that time does not open a gap: the runner stops a running step only when the step's own
-    condition no longer holds, and the hook's is `always()`
-    ([`StepsRunner.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/StepsRunner.cs#L146-L186)),
-    so the hook goes on, and if it took longer than the cancellation timeout, the Listener would kill the Worker. When
-    the runner itself is shut down, it does stop the hook, with `SIGINT`, `SIGTERM` and then `SIGKILL`, but it then
-    runs no further step. The hook ignores the first two. What remains is a hook that something else kills with
-    `SIGKILL` before it has decided, for example the kernel when memory runs out; the job has no part in that.
+  `config`, `event`, `actor`, `fork` or `payload`. A timeout (`124`, `137`), a crash, any other status, a missing
+  `dep-cache.sh`, a process that cannot be started, and an error or a signal that would end the dispatcher itself
+  before the gate has decided refuse the job as well. A missing or malformed settings file refuses every job, with
+  or without a dependency cache (reason `config`). The dispatcher then ends the job without running a drop-in, with
+  one message from a fixed template, the reason rebuilt from the fixed set or `check_failed` for anything else:
+  `Dependency cache trust gate: This pool shares a persistent dependency cache with the repository's trusted jobs,
+  and this job is not trusted (<reason>), so the runner ends it before its first step, whatever the steps' conditions
+  are. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.`
+- **How the hook controls the job.** The runner is two processes: `Runner.Listener` takes one job from GitHub and
+  starts `Runner.Worker` for it, and the Worker runs the hook and then the job's steps. The hook runs as the same
+  user, and nothing of the job has run yet that could interfere.
+  1. Before it does anything else, it walks up from its parent to the Listener and stops the Worker, and anything
+     between the Worker and itself, with `SIGSTOP`. It leaves this out only when the settings file says that there is
+     no gate: no mount point, the untrusted tier, or `untrusted = "allow"`.
+  2. The gate decides. When the job passes, the hook lets the Worker go on with `SIGCONT`.
+  3. When it does not, the hook writes the reason to the Worker's stderr, sends `SIGKILL`, which ends a stopped
+     process too, and returns only when these processes are dead.
+
+  Steps 1 and 3 use only what bash does itself. When memory or PIDs have run out, no process can be started, and bash
+  ends a script at the first fork that fails; that must not keep the hook from refusing.
+  - **The guarantee:** from the moment the hook has stopped the Worker, no step, no `pre:` or `post:` script and no
+    container of the job runs unless the gate has let the job pass, whatever their conditions are and however the hook
+    ends. This does not depend on how the runner treats a failed hook or a condition. It says nothing about a runner
+    that never gets as far as running the hook (Gaps).
+  - **When the names are not the expected ones:** without a `Runner.Listener` above it, the hook stops and kills the
+    topmost `Runner.Worker` above it and everything below that, and whatever started the Worker stays. Without either,
+    it does so with every ancestor but PID 1, which in the runner images is `run.sh`, so the container ends; GitHub
+    then only sees the runner disappear.
+  - **When the hook dies before it has decided,** the Worker stays stopped. The likely cause is the kernel's OOM
+    killer: the runner gives the processes it starts an `oom_score_adj` of 500, but not the Worker
+    ([`ProcessInvoker.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Sdk/ProcessInvoker.cs#L569-L590)),
+    so the hook goes first, and no trap runs on `SIGKILL`. The job then looks busy until someone cancels it or GitHub
+    cancels it at its `timeout-minutes`. The Listener passes the cancellation on, gets no reaction, and after the
+    cancellation timeout, at least 45 seconds, kills the Worker with `SIGKILL`
+    ([`JobDispatcher.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Listener/JobDispatcher.cs#L621-L697)).
+    A stopped process never runs again that way, so no step does. A job that hangs is the price: the other outcome is
+    an untrusted job on the trusted cache.
+  - **While the gate decides,** for well under a second as a rule, the Worker handles nothing, a cancellation included.
+    It handles one after the gate has let the job pass, or the Listener kills it as above. It also does not read the
+    hook's output, so the hook prints nothing in that time: a full pipe would block it.
   - **What GitHub shows:** the Listener stays alive, sees the Worker exit with a status that is no job result, and
     completes the job as failed within seconds, with what the Worker wrote to stderr as an annotation of the job
     ([`JobDispatcher.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Listener/JobDispatcher.cs#L545-L592)).
     The hook writes the reason there before the kill, so the annotation reads `Dependency cache trust gate: This pool
     shares ...`. The Worker's own record of the job, its "Set up runner" log and the hook's `::error` line included,
-    is lost, except in a log someone watches live; the hook waits 2 seconds before the kill for that.
+    is lost.
   - **What GARM sees:** a runner that finished one failed job. The Listener exits after its one job, the container
     stops, and GARM removes the instance.
 - **`untrusted = "allow"`** turns the gate off for a provider entry. Untrusted jobs then run on the trusted tier and
@@ -683,6 +697,15 @@ because the provider mounts it before GitHub assigns the job, but nothing of the
   not do this keeps working for trusted triggers and fails for untrusted ones, visibly,
   instead of sharing the trusted cache with them.
 - **Gaps.** The gate covers job code that starts after it. It does not cover:
+  - a runner that fails before the hook has stopped the Worker. The runner prepares the hook like any step: it checks
+    that the script exists, writes the event payload and starts bash
+    ([`JobHookProvider.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/JobHookProvider.cs#L41-L92)).
+    When that fails, for example on a full disk, or when something kills bash in its first milliseconds, the hook's
+    step fails and the runner goes on to the `if: always()` steps and `pre:` scripts, with the volume mounted. No code
+    in the hook can help there. The job cannot bring this about itself, because none of it has run yet, but another
+    job on the same host can fill the disk or use up the memory. So do not put a pool without the gate on the same
+    host as a trusted-tier `dep_cache` pool if it takes untrusted jobs. That means an untrusted-tier pool, a pool with
+    `untrusted = "allow"`, and a pool without `dep_cache`;
   - code an image runs before the hook. A runner container hook (`ACTIONS_RUNNER_CONTAINER_HOOKS`) is not such
     code: the runner calls it when it starts the job's containers, a step that comes after the job-started hook
     ([`JobExtension.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/JobExtension.cs#L315-L332));
@@ -693,8 +716,8 @@ because the provider mounts it before GitHub assigns the job, but nothing of the
     cache whose `.env` sets the hook. A derived image that keeps the label and the path but removes or replaces the
     files behind them, or the entrypoint, is beyond what either can check; the documentation says the label promises
     all of them. A missing `dep-cache.sh` under the stock dispatcher refuses the job;
-  - untrusted code inside a trusted job: a dependency a collaborator merges, a third-party action, or a
-    `workflow_run` chain the operator listed. That is the same-repository boundary;
+  - untrusted code inside a trusted job: a dependency a collaborator merges, or a third-party action. That is the
+    same-repository boundary;
   - `untrusted = "allow"`, and a pool an operator labels with the wrong tier.
 - **Retiring a touched cache is not part of this decision.** The gate stops untrusted jobs; it does not empty a
   cache that one may have written through a gap or under `allow`. That is follow-up work (taint-and-retire, under
@@ -994,6 +1017,10 @@ unchecked` in the job log; a gate timeout refuses the job with the reason `check
      `dep-cache.sh` was removed while the label stays each end the job with reason `payload` or `check_failed`. A
      first line that names a reason outside the fixed set produces `check_failed`. With `untrusted = "allow"` a
      fork pull request runs on the trusted tier, and the create line shows `allow`.
+   - **Trust gate, the hook dies.** `SIGKILL` to the hook while the gate decides leaves the Worker stopped and the job
+     in progress. Cancelling the job ends it as cancelled within the cancellation timeout, no `if: always()` step and
+     no `pre:` script runs, and the volume's contents are unchanged. A job the gate lets pass afterwards shows that a
+     Worker that was stopped and continued runs its steps and uploads its logs as usual.
    - **Tiers.** An untrusted-tier pool of a repository gets its own `deps` volume, named with `-u` and labelled
      `cache-tier=untrusted`, and its own toolcache and pnpm volumes; a trusted-tier pool of the same repository
      keeps the existing toolcache and pnpm volumes unchanged and never mounts an untrusted one, including when an
@@ -1277,8 +1304,8 @@ RunsOn, Ubicloud and Blacksmith get the runner to use their URL, which they do n
 can be verified by a third party, which the cache server's documentation says it does; the cost estimate for
 option (b), which is arithmetic, not a measurement; whether setup-uv v5 behaves like v6, which was checked only
 at v6.0.0; BuildJet's shutdown, which is cited from a competitor's post; how GitLab resolved issue #547332, whose
-state its public page does not show; what GitHub shows of a job whose Worker the gate killed, which is read from the
-runner's source and is a gate case; and whether
+state its public page does not show; what GitHub shows of a job whose Worker the gate killed, or whose Worker stays
+stopped because the hook died, which is read from the runner's source and is a gate case; and whether
 GitHub ever sends a `pull_request` payload without `head.repo` other than for a deleted fork, which the gate treats
 as untrusted either way.
 
@@ -1338,10 +1365,12 @@ as untrusted either way.
   other variable a pool can set gets around the gate: `BASH_ENV`, `ENV`, `IFS`, `PATH`, `LD_*`, `NODE_OPTIONS`,
   `RUNNER_*` and `GARM_*` are hard-reserved (ADR-005), the runner sets the `GITHUB_*` names over the container's, and
   the settings come from a file.
-- **A refusal ends the runner's Worker (phase 1).** The gate exited 1 and relied on the runner to run no step after
-  a failed hook. The runner does not do that (fact 11), so a fork's pull request could run an `if: always()` step on
-  the mounted trusted volume and leave whatever it liked for the next trusted build. Trust gate now describes what a
-  refusal does. The alternatives, and why they were not taken:
+- **The hook stops the runner's Worker, and a refusal ends it (phase 1).** The gate exited 1 and relied on the
+  runner to run no step after a failed hook. The runner does not do that (fact 11), so a fork's pull request could run
+  an `if: always()` step on the mounted trusted volume and leave whatever it liked for the next trusted build. Killing
+  the Worker only on a refusal was not enough either: a hook that was itself killed first, or that could not start a
+  process any more, left the Worker to go on. Trust gate now describes what the hook does. The alternatives, and why
+  they were not taken:
   - *Make the cache unreachable from the hook.* The container has no right to unmount, and jobs have passwordless
     sudo in it, so whatever the hook changed in the container a later step could change back.
   - *Mount the cache only once trust is known.* Docker cannot add a mount to a running container, GitHub assigns the
@@ -1354,3 +1383,6 @@ as untrusted either way.
   - *End the whole runner, the Listener included.* The guarantee is the same, but nothing is left to report the job:
     GitHub shows it as running until it gives up on the runner, with no reason. This is only the last resort, for a
     runner whose processes have other names.
+  - *Watch the hook from a second process that kills the Worker when the hook dies.* The job would then fail at once
+    instead of looking busy. But the kernel can kill the second process as well, so the Worker has to be stopped
+    anyway, and the second process is one more thing to get right for a rare case.

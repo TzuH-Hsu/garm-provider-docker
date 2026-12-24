@@ -120,11 +120,13 @@ Only Go is implemented in this release.
   events, so `pull_request_target`, `issue_comment`, `workflow_run` and the
   like always), a fork's pull request, a pull request event whose payload
   carries no pull request, a job whose actor or triggering actor is a
-  dependency bot, or a payload it cannot read. The hook kills the runner
-  process that would run the steps, so not even a step with `if: always()` or
-  an action's `pre:` script runs. The job fails within seconds with an
-  annotation that starts with `Dependency cache trust gate`. Any branch of the
-  repository passes.
+  dependency bot, or a payload it cannot read. The hook stops the runner
+  process that would run the steps before it decides, and kills it when it
+  refuses the job, so not even a step with `if: always()` or an action's `pre:`
+  script runs. The job fails within seconds with an annotation that starts with
+  `Dependency cache trust gate`. Any branch of the repository passes. The
+  [config reference](config-reference.md#dep_cache-dependency-cache-experimental)
+  lists what the gate cannot do.
 - **Runner side.** The image's entrypoint hands the mounted directory to the
   runner user and, as root before the runner starts, writes the gate's
   settings to the root-owned, read-only `/etc/garm/dep-cache.conf`; the gate

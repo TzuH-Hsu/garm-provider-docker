@@ -264,8 +264,9 @@ or `python3` to read the event payload. It prints one plain line and never fails
 never attests, so the slot is wiped before every job. This is defense in depth, not a boundary.
 
 **The dependency cache trust gate and pre-check (experimental).** `dep-cache.sh` also sits next to the
-dispatcher, and the dispatcher runs it after `slot-trust.sh`, before any check and whatever `GARM_JOB_HOOKS` says:
-first `dep-cache.sh gate` under a 30 second timeout, then `dep-cache.sh precheck` under one of 10 seconds. Both read their settings only from `/etc/garm/dep-cache.conf`, which the entrypoint wrote
+dispatcher, and the dispatcher runs it before any check and whatever `GARM_JOB_HOOKS` says: `dep-cache.sh gate`
+first of all, under a 30 second timeout, and `dep-cache.sh precheck` after `slot-trust.sh`, under one of 10 seconds.
+Both read their settings only from `/etc/garm/dep-cache.conf`, which the entrypoint wrote
 as root before the runner started, never from the environment. The file must be a regular file owned by root that
 no one else can write, in a directory no one else can write, at most 8 KiB, with the header `garm-dep-cache v1` and
 exactly the six `key=value` lines in order, each value in its charset; otherwise the dispatcher ends the job at
@@ -288,12 +289,18 @@ ends the job before any check.
 
 Ending the job takes more than a non-zero exit. The runner treats the hook as an ordinary step, and after it fails
 still runs every step whose condition holds: `if: always()` steps and the `pre:` scripts of actions. So the dispatcher
-looks up its ancestors in `/proc`, kills everything between itself and `Runner.Listener` (that is `Runner.Worker`,
-which would run the steps), and exits only when they are dead. `Runner.Listener` then reports the job as failed, with
-the annotation's text, which the dispatcher also wrote to the Worker's stderr, and exits as after any job. An image
-that starts the runner another way must keep these two process names and run the hook as the runner's own user:
-without a `Runner.Listener` above it the dispatcher kills the topmost `Runner.Worker` above it, and without either
-every ancestor but PID 1, so that the container ends and GitHub shows a runner that lost contact instead of the reason.
+looks up its ancestors in `/proc` and, before it does anything else, stops everything between itself and
+`Runner.Listener` with `SIGSTOP`; that is `Runner.Worker`, which would run the steps. When the gate lets the job pass, it
+continues them. When it does not, it kills them and exits only when they are dead. `Runner.Listener` then reports the
+job as failed, with the annotation's text, which the dispatcher also wrote to the Worker's stderr, and exits as after
+any job. If the dispatcher itself is killed before it has decided, the Worker stays stopped, and the job looks busy
+until it is cancelled or times out; no step runs. On a runner whose settings file says that there is no gate, the
+dispatcher does not stop the Worker.
+
+An image that starts the runner another way must keep these two process names and run the hook as the runner's own user:
+without a `Runner.Listener` above it the dispatcher stops and kills the topmost `Runner.Worker` above it, and without
+either every ancestor but PID 1, so that the container ends and GitHub shows a runner that lost contact instead of the
+reason.
 
 Do not set `ACTIONS_RUNNER_HOOK_JOB_STARTED` in `/actions-runner/.env` in an image for a pool with `dep_cache`, not even
 in a comment. The runner applies that file over the container's variables, which would replace this hook, so on a runner

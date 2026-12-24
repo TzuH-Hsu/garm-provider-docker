@@ -1007,12 +1007,15 @@ its triggering actor is in `untrusted_actors`, and its event payload is
 readable; a `pull_request`, `pull_request_review` or
 `pull_request_review_comment` payload must carry the pull request, and
 whenever a payload carries one, its head repository must be the repository
-itself. Any other job is refused: the hook kills the runner's `Runner.Worker`,
-the process that would run the job's steps, and returns only once it is dead.
-So no step runs, whatever its condition: not `actions/checkout`, not a step
-with `if: always()`, not the `pre:` script of an action. GitHub shows the job as
-failed within seconds, with this annotation and without step logs, and GARM
-removes the runner as after any job:
+itself. Any other job is refused.
+
+Before it decides, the hook stops (`SIGSTOP`) the runner's `Runner.Worker`, the
+process that would run the job's steps. It continues the Worker only for a job
+that passes, and kills it for one that is refused. So once the hook runs, no
+step of a refused job runs, whatever its condition: not `actions/checkout`, not
+a step with `if: always()`, not the `pre:` script of an action. GitHub shows the
+job as failed within seconds, with this annotation and without step logs, and
+GARM removes the runner as after any job:
 
 ```text
 Dependency cache trust gate: This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted (<reason>), so the runner ends it before its first step, whatever the steps' conditions are. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.
@@ -1025,6 +1028,21 @@ If the hook does not find the runner's processes by name, which a changed
 runner in a custom image could cause, it kills every process above it but
 PID 1. That ends the container, and GitHub shows a runner that lost contact
 instead of the reason.
+
+What the gate cannot do:
+
+- **Report a hook that was killed.** If something kills the hook itself before
+  it has decided, usually the kernel because memory ran out, the Worker stays
+  stopped. No step runs, but the job looks busy in GitHub until you cancel it or
+  it reaches its `timeout-minutes`; the runner then kills the Worker, and the job
+  ends as cancelled. Cancel such a job, and look for an out-of-memory kill in the
+  host's kernel log.
+- **Act before it runs.** When the runner cannot start the hook at all, for
+  example because the disk is full, it fails the job but still runs its
+  `if: always()` steps and `pre:` scripts, with the cache mounted. Another job
+  on the same host can cause that. Do not put a pool that takes untrusted jobs
+  without the gate (an untrusted-tier pool, `untrusted = "allow"`, or no
+  `dep_cache`) on the same host as a trusted-tier `dep_cache` pool.
 
 The gate takes its settings (the mount point, the tier, `untrusted` and the two
 lists) from `/etc/garm/dep-cache.conf`, which the runner image's entrypoint
@@ -1042,7 +1060,7 @@ with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache
   with both `allow_org_shared` switches.
 - **Runner images that declare the capability.** The image must carry the
   label `garm.docker/dep-cache=1`, which also promises the stock
-  `dep-cache.sh` and dispatcher; the images in
+  entrypoint, `dep-cache.sh` and dispatcher; the images in
   [`runner-images/`](../runner-images/README.md) do. The volume's OS key
   follows the toolcache's rule: the `garm.docker/os-release` label, else the
   image's content ID.

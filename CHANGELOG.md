@@ -38,9 +38,11 @@ Earlier versions are described on the
   request, a pull request event's payload carries no pull request, or its
   event payload cannot be read; the gate failing itself ends the job too. The
   runner runs `if: always()` steps and the `pre:` scripts of actions after a
-  failed hook, so the hook kills `Runner.Worker` instead of only failing; the
-  job fails within seconds with the reason as its annotation. The gate
-  runs whatever `job_hooks` says. `trusted_events` may list only `push`,
+  failed hook, so the hook stops `Runner.Worker` before it decides and kills it
+  to refuse a job, instead of only failing; the job fails within seconds with
+  the reason as its annotation. A hook that is itself killed first, for example
+  when memory runs out, leaves a job that looks busy until it is cancelled or
+  times out, and runs no step. The gate runs whatever `job_hooks` says. `trusted_events` may list only `push`,
   `schedule`, `workflow_dispatch`, `merge_group`, `release`,
   `repository_dispatch`, `pull_request`, `pull_request_review` and
   `pull_request_review_comment`; the loader, the schema and the runner image
