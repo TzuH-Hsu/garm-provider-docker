@@ -102,7 +102,7 @@ func SafeLogLines(lines []string, maxLineBytes int) (safe []string, withheld int
 			safe, withheld = append(safe, WithheldLine), withheld+1
 			continue
 		}
-		safe = append(safe, printable(line, maxLineBytes))
+		safe = append(safe, Printable(line, maxLineBytes))
 	}
 	return safe, withheld
 }
@@ -126,10 +126,10 @@ func lineIsRisky(line, lower string) bool {
 	return bareBlob.MatchString(trimmed) && strings.ContainsAny(trimmed, "0123456789+/=")
 }
 
-// printable replaces control characters, invisible format characters such as bidi
+// Printable replaces control characters, invisible format characters such as bidi
 // overrides, Unicode line breaks and invalid UTF-8, and cuts s to at most maxBytes bytes
-// on a rune boundary, marking a cut with an ellipsis.
-func printable(s string, maxBytes int) string {
+// on a rune boundary, marking a cut with an ellipsis. It does not screen for credentials.
+func Printable(s string, maxBytes int) string {
 	s = strings.ToValidUTF8(s, "�")
 	s = strings.Map(func(r rune) rune {
 		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
