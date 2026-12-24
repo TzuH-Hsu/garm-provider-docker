@@ -64,6 +64,21 @@ The binary runs in GARM's process context, so GARM's container needs the host
 Docker socket mounted. Treat that as root access to the host. Never mount the
 socket into a runner or DinD sidecar.
 
+GARM's image does not contain this provider, so mount the binary as well. For
+example, with the binary installed on the host as in the
+[quick start](../README.md#quick-start) and GARM's API on port 80:
+
+```sh
+docker run -d --init --name garm -p 80:80 \
+  -v /etc/garm:/etc/garm \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /opt/garm/providers.d/garm-provider-docker:/opt/garm/providers.d/garm-provider-docker:ro \
+  ghcr.io/cloudbase/garm:v0.2.2
+```
+
+Mount the file, not the whole `providers.d` directory, which would hide the
+providers that GARM's image ships.
+
 Start GARM with an init process (`docker run --init`, or `init: true` in Docker
 Compose). The provider reports runner status from a short-lived background
 process that PID 1 must reap, and GARM's own image runs `/bin/garm` as PID 1,
@@ -189,6 +204,9 @@ you change its own `config.toml`.
    Calls already running finish with the old binary. A runner status watcher
    started by the old binary also finishes on its own, within
    `[status_report].timeout_seconds` plus about 25 seconds.
+
+   If GARM's container mounts the binary as a single file, it keeps the old
+   file after the rename. Restart the container to pick up the new one.
 5. **Re-pin the runner images.** Each release publishes runner images under
    its tag, and the live gate runs a release's binary with the runner images
    of the same tag. Look up the new digests
