@@ -24,6 +24,9 @@ document its own contract.
 Provider config is **TOML**, like the other GARM providers. `examples/config.full.toml` lists every key with
 its default, and [`docs/config-reference.md`](../config-reference.md) is the reference. The loader tolerates
 unknown keys, so a file can carry keys from another version; a test keeps the shipped examples free of them.
+A misspelled key therefore has no effect, so `CreateInstance` and `GetVersion` log one warning that names the
+unknown keys. The other commands do not: GARM calls them too often for a line that repeats until the file is
+edited.
 
 `extra_specs` is validated against a published draft-07 JSON Schema with `gojsonschema`, **failing closed**
 before any Docker operation. A rejected create is an error with nothing to roll back. The provider implements
@@ -67,7 +70,9 @@ managed label set is never settable either.
   operator opts names in. A name outside the list is rejected. Independently, a hard-reserved set is always
   rejected even if allowlisted, case-insensitively: the prefixes `RUNNER_`, `DOCKER_`, `ACTIONS_RUNNER_INPUT_`,
   `GARM_` and `LD_`, and the names `JIT_CONFIG_ENABLED`, `GITHUB_URL`, `RUN_AS_ROOT`, `WAIT_FOR_DOCKER_SECONDS`,
-  `BASH_ENV`, `ENV`, `IFS`, `PATH` and `NODE_OPTIONS`. There are no exceptions. The runner image's job-started hook reads
+  `BASH_ENV`, `ENV`, `IFS`, `PATH`, `NODE_OPTIONS`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `DOTNET_STARTUP_HOOKS`, and the
+  Python variables that say where it loads code from: `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`,
+  `PYTHONPLATLIBDIR` and `PYTHONPYCACHEPREFIX`. There are no exceptions. The runner image's job-started hook reads
   `GARM_JOB_HOOKS`, but the mode is the typed field `job_hooks` (`fail`, `warn` or `off`; provider config default,
   `extra_specs` override, no `allowed_*` ceiling), and the provider sets that variable itself
   ([ADR-002](ADR-002-runner-image-and-jit-delivery.md)). The reasons: `RUNNER_EPHEMERAL=false` would break the

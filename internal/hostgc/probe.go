@@ -12,10 +12,17 @@ import (
 // ProbeMountDir is where the probe helper mounts the probe volume.
 const ProbeMountDir = "/garm-gc-probe"
 
-// ProbeScript prints one `stat -f` line for the helper's root and one for the probe
+// ProbeScript prints a `stat -f` line for the helper's root and one for the probe
 // volume: path, filesystem ID, fundamental block size, total and available blocks,
-// total and free inodes.
-const ProbeScript = `for p in / ` + ProbeMountDir + `; do printf '%s ' "$p"; stat -f -c '%i %S %b %a %c %d' "$p"; done`
+// total and free inodes. It then makes eight empty directories in the helper's own
+// writable layer and prints both lines again after each, so ParseProbe can see whether
+// the two readings move together. One stat process reads both, which leaves other
+// writers little time between them. Only a failed first reading fails the helper: on a
+// full disk the directories cannot be made.
+const ProbeScript = `s() { stat -f -c '%n %i %S %b %a %c %d' / ` + ProbeMountDir + `; }
+s || exit 1
+d=$(mktemp -d) || exit 0
+for i in 1 2 3 4 5 6 7 8; do mkdir "$d/$i" && s || exit 0; done`
 
 // FSReading is one filesystem's `stat -f` reading.
 type FSReading struct {
@@ -34,23 +41,75 @@ func (r FSReading) TotalBytes() int64 { return r.Blocks * r.BlockSize }
 // FreeBytes is the space available to an unprivileged writer.
 func (r FSReading) FreeBytes() int64 { return r.Avail * r.BlockSize }
 
-// ParseProbe reads the probe helper's output into the root and volume readings.
-func ParseProbe(out string) (root, vol FSReading, err error) {
-	var haveRoot, haveVol bool
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		r, perr := parseStatLine(line)
-		if perr != nil {
-			return FSReading{}, FSReading{}, perr
+// sameCounters reports whether two readings describe the same space.
+func (r FSReading) sameCounters(o FSReading) bool {
+	return r.BlockSize == o.BlockSize && r.Blocks == o.Blocks && r.Avail == o.Avail &&
+		r.Files == o.Files && r.FreeFiles == o.FreeFiles
+}
+
+// Probe is what the probe helper read.
+type Probe struct {
+	// Root and Volume are the first readings of / and of the probe volume.
+	Root, Volume FSReading
+	// OneFilesystem is true when the output shows that both are on one filesystem.
+	// False means it was not shown, not that there are two.
+	OneFilesystem bool
+}
+
+// ParseProbe reads the probe helper's output. The first reading of each path must be
+// valid; a bad line after them only ends the evidence for OneFilesystem.
+func ParseProbe(out string) (Probe, error) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) < 2 {
+		return Probe{}, errors.New("probe output lacks a reading for / or the probe volume")
+	}
+	root, vol, err := parsePair(lines[0], lines[1])
+	if err != nil {
+		return Probe{}, err
+	}
+	pairs := [][2]FSReading{{root, vol}}
+	for i := 2; i+1 < len(lines); i += 2 {
+		r, v, err := parsePair(lines[i], lines[i+1])
+		if err != nil {
+			break
 		}
-		switch r.Path {
-		case "/":
-			root, haveRoot = r, true
-		case ProbeMountDir:
-			vol, haveVol = r, true
+		pairs = append(pairs, [2]FSReading{r, v})
+	}
+	// Some filesystems report 0, which identifies nothing.
+	sameID := root.FSID == vol.FSID && strings.Trim(root.FSID, "0") != ""
+	return Probe{Root: root, Volume: vol, OneFilesystem: sameID || moveTogether(pairs)}, nil
+}
+
+// moveTogether reports whether / and the volume showed equal counters at two moments
+// between which the counters changed. Overlay can report a filesystem ID of its own,
+// so differing IDs prove nothing, but its counters are those of the filesystem under
+// it. Equal counters once could be two disks with the same content; the helper's
+// writes to / would then move only one of them.
+func moveTogether(pairs [][2]FSReading) bool {
+	var first *FSReading
+	for _, p := range pairs {
+		root, vol := p[0], p[1]
+		if !root.sameCounters(vol) {
+			continue
+		}
+		if first == nil {
+			first = &root
+		} else if !first.sameCounters(root) {
+			return true
 		}
 	}
-	if !haveRoot || !haveVol {
-		return FSReading{}, FSReading{}, errors.New("probe output lacks a reading for / or the probe volume")
+	return false
+}
+
+func parsePair(rootLine, volLine string) (root, vol FSReading, err error) {
+	if root, err = parseStatLine(rootLine); err != nil {
+		return root, vol, err
+	}
+	if vol, err = parseStatLine(volLine); err != nil {
+		return root, vol, err
+	}
+	if root.Path != "/" || vol.Path != ProbeMountDir {
+		return root, vol, errors.New("probe output lacks a reading for / or the probe volume")
 	}
 	return root, vol, nil
 }
@@ -161,10 +220,10 @@ type Pressure struct {
 }
 
 // EvaluatePressure combines the volume and root readings per layer_filesystem. The
-// volume reading always counts. A root reading on the same filesystem (equal f_fsid)
-// is the same one, counted once; a different one counts only with "use", is assessed
-// but not counted with "advisory", and is not read with "ignore".
-func EvaluatePressure(h config.HostGC, root, vol FSReading, reserve int64, prev Level) Pressure {
+// volume reading always counts. A root reading shown to be on the same filesystem is
+// the same one, counted once; any other counts only with "use", is assessed but not
+// counted with "advisory", and is not read with "ignore".
+func EvaluatePressure(h config.HostGC, probe Probe, reserve int64, prev Level) Pressure {
 	p := Pressure{Level: LevelNone}
 	add := func(r FSReading, usedBy string, counts bool) {
 		lvl := FilesystemLevel(r, h, reserve, prev)
@@ -173,16 +232,16 @@ func EvaluatePressure(h config.HostGC, root, vol FSReading, reserve int64, prev 
 			p.Level = lvl
 		}
 	}
-	if h.LayerFilesystem != config.LayerFilesystemIgnore && root.FSID == vol.FSID {
-		add(vol, UsedByBoth, true)
+	if h.LayerFilesystem != config.LayerFilesystemIgnore && probe.OneFilesystem {
+		add(probe.Volume, UsedByBoth, true)
 		return p
 	}
-	add(vol, UsedByVolumes, true)
+	add(probe.Volume, UsedByVolumes, true)
 	switch h.LayerFilesystem {
 	case config.LayerFilesystemUse:
-		add(root, UsedByLayers, true)
+		add(probe.Root, UsedByLayers, true)
 	case config.LayerFilesystemAdvisory:
-		add(root, UsedByLayers, false)
+		add(probe.Root, UsedByLayers, false)
 	}
 	return p
 }

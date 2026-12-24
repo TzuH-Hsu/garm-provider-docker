@@ -92,6 +92,11 @@ var (
 	reservedEnvExact    = []string{
 		"JIT_CONFIG_ENABLED", "GITHUB_URL", "RUN_AS_ROOT",
 		"WAIT_FOR_DOCKER_SECONDS", "BASH_ENV", "ENV", "IFS", "PATH", "NODE_OPTIONS",
+		"SHELLOPTS", "BASHOPTS", "PS4", "DOTNET_STARTUP_HOOKS",
+		// The variables that say where Python loads code from. The rest of PYTHON*
+		// stays available.
+		"PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE",
+		"PYTHONPLATLIBDIR", "PYTHONPYCACHEPREFIX",
 	}
 )
 

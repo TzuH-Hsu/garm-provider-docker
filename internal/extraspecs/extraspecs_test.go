@@ -416,13 +416,24 @@ func TestResolveAcceptsAllowlistedEnv(t *testing.T) {
 func TestParseRejectsHardReservedEvenIfAllowlisted(t *testing.T) {
 	// Parse runs the reserved check without config, so allowlisting a reserved
 	// name cannot make it settable: Parse rejects it before Resolve runs.
-	for _, name := range []string{"RUN_AS_ROOT", "GARM_CRED_WAIT_SECONDS", "WAIT_FOR_DOCKER_SECONDS", "PATH", "LD_PRELOAD", "BASH_ENV", "IFS", "NODE_OPTIONS", "RUNNER_EPHEMERAL", "DOCKER_HOST"} {
+	for _, name := range []string{"RUN_AS_ROOT", "GARM_CRED_WAIT_SECONDS", "WAIT_FOR_DOCKER_SECONDS", "PATH", "LD_PRELOAD", "BASH_ENV", "IFS", "NODE_OPTIONS", "RUNNER_EPHEMERAL", "DOCKER_HOST",
+		"SHELLOPTS", "BASHOPTS", "PS4", "DOTNET_STARTUP_HOOKS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE",
+		"PYTHONPLATLIBDIR", "PYTHONPYCACHEPREFIX", "pythonpath"} {
 		t.Run(name, func(t *testing.T) {
 			raw := json.RawMessage(`{"extra_env": {"` + name + `": "x"}}`)
 			if _, err := Parse(raw); err == nil {
 				t.Fatalf("Parse hard-reserved %q = nil error, want reject regardless of allowlist", name)
 			}
 		})
+	}
+}
+
+// Only the PYTHON* variables that say where Python loads code from are reserved.
+func TestParseAcceptsHarmlessInterpreterVariables(t *testing.T) {
+	for _, name := range []string{"PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE", "PYTHONHASHSEED", "PYTHONWARNINGS", "DOTNET_CLI_TELEMETRY_OPTOUT"} {
+		if _, err := Parse(json.RawMessage(`{"extra_env": {"` + name + `": "1"}}`)); err != nil {
+			t.Errorf("Parse extra_env %s: %v", name, err)
+		}
 	}
 }
 

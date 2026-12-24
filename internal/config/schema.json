@@ -169,7 +169,7 @@
         "pnpm_store_path": { "type": "string", "description": "Defaults to /opt/pnpm-store. Where the pnpm store volume is mounted in the runner; pnpm finds it through environment variables. Same rules as toolcache_path." },
         "allow_org_shared": { "type": "boolean", "description": "Defaults to false. Gives organization and enterprise pools persistent caches. Such a pool shares one cache across every member repository, so enabling this treats the whole organization as one trust domain. When false, those pools get an ephemeral toolcache inside the runner container." },
         "stale_cache_eviction_days": { "type": "integer", "description": "Defaults to 30; must be >= 0. Age in days, counted from a cache volume's creation, after which it is logged as stale together with the command that reclaims it. Nothing is deleted. 0 turns the age check off; volumes superseded by a new generation, pnpm_major or runner image are still logged." },
-        "diagnostic_log_retention_days": { "type": "integer", "description": "Defaults to 7; must be >= 0. Runner diagnostic log files older than this many days are deleted from the diagnostics volume; the volume itself is kept. 0 deletes every file at the next prune round." }
+        "diagnostic_log_retention_days": { "type": "integer", "description": "Defaults to 7; must be >= 0. Runner diagnostic log files older than this many days are deleted from the diagnostics volume; the volume itself is kept. 0 deletes every file at the next prune round. Files in the runner's pages and blocks directories are kept for at least 6 days." }
       }
     },
     "dind_cache": {
@@ -197,7 +197,7 @@
         "allowed_env": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Allowlist of environment-variable NAMES a pool's extra_specs.extra_env may set on the runner container. Defaults to EMPTY (fail-closed: no extra env passes unless the operator opts a name in). Hard-reserved names (RUNNER_*, DOCKER_*, GARM_*, ACTIONS_RUNNER_INPUT_*, JIT_CONFIG_ENABLED, GITHUB_URL, RUN_AS_ROOT, WAIT_FOR_DOCKER_SECONDS, BASH_ENV, ENV, IFS, PATH, LD_*, NODE_OPTIONS) are rejected even if listed here."
+          "description": "Allowlist of environment-variable NAMES a pool's extra_specs.extra_env may set on the runner container. Defaults to EMPTY (fail-closed: no extra env passes unless the operator opts a name in). Hard-reserved names (RUNNER_*, DOCKER_*, GARM_*, ACTIONS_RUNNER_INPUT_*, JIT_CONFIG_ENABLED, GITHUB_URL, RUN_AS_ROOT, WAIT_FOR_DOCKER_SECONDS, BASH_ENV, ENV, IFS, PATH, LD_*, NODE_OPTIONS, SHELLOPTS, BASHOPTS, PS4, DOTNET_STARTUP_HOOKS, PYTHONPATH, PYTHONHOME, PYTHONSTARTUP, PYTHONUSERBASE, PYTHONPLATLIBDIR, PYTHONPYCACHEPREFIX) are rejected even if listed here."
         }
       }
     },

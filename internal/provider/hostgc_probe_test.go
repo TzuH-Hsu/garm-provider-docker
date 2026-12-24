@@ -3,6 +3,10 @@ package provider
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,6 +49,37 @@ func TestHostGCProbeLevels(t *testing.T) {
 			probe := newestSummary(ownedContainers(t, fake, hostgc.RoleProbeResult))
 			if probe == nil || probe.Labels[probeLabelLevel] != string(tc.want) {
 				t.Fatalf("probe result = %+v", probe)
+			}
+		})
+	}
+}
+
+// TestHostGCProbeReportsASharedFilesystemOnce feeds the round captured helper outputs in
+// which overlay reports its own filesystem ID for /.
+func TestHostGCProbeReportsASharedFilesystemOnce(t *testing.T) {
+	for file, want := range map[string][]string{
+		"overlay2-ext4-one-disk":    {"both"},
+		"containerd-ext4-two-disks": {"layers", "volumes"},
+	} {
+		t.Run(file, func(t *testing.T) {
+			out, err := os.ReadFile(filepath.Join("..", "hostgc", "testdata", "probe", file+".txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, fake, clk, _ := newHostGCProvider(t)
+			answerProbe(fake, func() string { return string(out) })
+			if err := p.runHostGCRound(context.Background(), newRoundRequest(p, clk)); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for k := range latestResult(t, fake) {
+				if usedBy, ok := strings.CutSuffix(k, ".fsid"); ok {
+					got = append(got, usedBy)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("filesystems = %v, want %v", got, want)
 			}
 		})
 	}

@@ -46,7 +46,7 @@ func DiagLogsMount(name string) mount.Mount {
 }
 
 // DiagPruneContainerSpec holds the inputs of BuildDiagPruneContainer. Image needs only
-// `find`; the provider passes the runner image. Labels are helper labels.
+// GNU find; the provider passes the runner image. Labels are helper labels.
 type DiagPruneContainerSpec struct {
 	Image         string
 	VolumeName    string
@@ -54,15 +54,53 @@ type DiagPruneContainerSpec struct {
 	Labels        map[string]string
 }
 
-// diagMinutesPerDay converts the retention window to the unit of find's -mmin.
+// diagMinutesPerDay converts the retention window to the unit of find's -mmin and -cmin.
 const diagMinutesPerDay = 24 * 60
 
-// diagPruneScript deletes regular files older than retentionDays on the one mounted
-// volume. It uses -mmin because `-mtime +7` counts whole days and would keep files for
-// 8 days. It runs as the image's default user, root on the runner image, so it can
-// delete runner-owned logs.
+// diagRunnerDirs are the directories the runner creates in its _diag directory once, at
+// start, and writes to only when a step prints something. Removing an empty one would
+// fail a running job.
+var diagRunnerDirs = []string{"pages", "blocks"}
+
+// diagRunnerDirsMinDays is the least age at which a file inside diagRunnerDirs is deleted,
+// whatever the retention. The runner keeps a step's output there until it has uploaded it,
+// so deleting it earlier loses the log of a running job. GitHub ends a job on a self-hosted
+// runner after 5 days; the sixth leaves time for the last upload.
+const diagRunnerDirsMinDays = 6
+
+// diagPruneScript deletes what is older than retentionDays on the one mounted volume:
+// every entry that is not a directory, and directories left empty. With 0 it tests no
+// time, except inside diagRunnerDirs (see diagRunnerDirsMinDays). It runs as the image's
+// default user, root on the runner image, so it can delete runner-owned logs.
+//
+// A job owns these entries and can give them any modification time, a future one too,
+// but it cannot choose the change time, so either one past the window is enough. The
+// tests are in minutes because `-mtime +7` counts whole days and would keep files for 8
+// days. find reads a directory's times before it empties it, so a whole old tree goes
+// in one pass, and it does not follow symlinks.
 func diagPruneScript(retentionDays int) string {
-	return "find " + diagPruneMountDir + " -type f -mmin +" + strconv.Itoa(retentionDays*diagMinutesPerDay) + " -delete"
+	age := ""
+	if retentionDays > 0 {
+		age = " " + diagOlderThan(retentionDays)
+	}
+	emptyDir := "-empty"
+	outside := ""
+	for _, d := range diagRunnerDirs {
+		emptyDir += " ! -path " + diagPruneMountDir + "/" + d
+		outside += " ! -path '" + diagPruneMountDir + "/" + d + "/*'"
+	}
+	inUse := ""
+	if retentionDays < diagRunnerDirsMinDays {
+		inUse = ` \(` + outside + " -o " + diagOlderThan(diagRunnerDirsMinDays) + ` \)`
+	}
+	return "find " + diagPruneMountDir + " -mindepth 1" + age + inUse + ` \( ! -type d -o ` + emptyDir + ` \) -delete`
+}
+
+// diagOlderThan returns the find test for an entry whose modification or change time is
+// more than days ago.
+func diagOlderThan(days int) string {
+	window := " +" + strconv.Itoa(days*diagMinutesPerDay)
+	return `\( -mmin` + window + " -o -cmin" + window + ` \)`
 }
 
 // BuildDiagPruneContainer returns the config of the helper that prunes one diag volume.

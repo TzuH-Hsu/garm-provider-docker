@@ -163,7 +163,9 @@ insecure_registries = ["registry.lan.example:5001"]
   stale_cache_eviction_days = 30
 
   # Days to keep runner diagnostic logs. The provider deletes older files.
-  # 0 deletes every file at each prune round. Default: 7.
+  # 0 deletes every file at each prune round, except those in the runner's
+  # pages and blocks directories, which hold the log of a running job; they go
+  # after 6 days. Default: 7.
   diagnostic_log_retention_days = 7
 
 [extra_specs]
@@ -194,6 +196,8 @@ insecure_registries = ["registry.lan.example:5001"]
   # to log "Listening for Jobs", then reports it "idle". CreateInstance never
   # waits, so this does not count against GARM's provider timeouts. On timeout
   # the runner stays "installing" and GARM's runner_bootstrap_timeout applies.
+  # A runner that exits before "idle" is reported with its exit code and last
+  # output, up to 10 minutes after it started.
   # GARM v0.2.1 scale sets need this. The runner container never sees the
   # instance token or the callback URL.
   # Exception: when GARM runs in a container whose PID 1 is not an init, the

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 
@@ -49,6 +50,11 @@ const (
 	// The slot is not used, so a record that may remain still describes its state.
 	slotReasonTrustRecord = "trust_record_not_cleared"
 )
+
+// slotTrustTimeout bounds the whole trust check of a delete, so a slow daemon cannot
+// hold up the teardown behind it. Running out costs a wipe, so it leaves room for a
+// busy disk. It is a variable for tests.
+var slotTrustTimeout = 10 * time.Second
 
 // Provider-side lease actions of the trust check, logged with the scrub's own.
 const (
@@ -138,12 +144,17 @@ func (p *Provider) findSlotStamp(ctx context.Context, name, role, volume string)
 // anonymous volume Docker gave it for the dind image's VOLUME /var/lib/docker; one is
 // created for every cached job, so a kept volume would pile up on the host.
 func (p *Provider) removeSlotMarker(ctx context.Context, m slotMarker) error {
+	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	return p.removeSlotMarkerWithin(rmCtx, m)
+}
+
+// removeSlotMarkerWithin is removeSlotMarker on the caller's own deadline.
+func (p *Provider) removeSlotMarkerWithin(ctx context.Context, m slotMarker) error {
 	if !m.owned() {
 		return nil
 	}
-	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	defer cancel()
-	if err := p.cli.ContainerRemove(rmCtx, m.id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := p.cli.ContainerRemove(ctx, m.id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("failed to remove %s: %w", m.id, err)
 	}
 	return nil
@@ -291,8 +302,11 @@ func (p *Provider) deliverSlotTrustRequest(ctx context.Context, runnerID string,
 // settleSlotTrust reads, before DeleteInstance tears instanceName down, the trust
 // attestation of each of its slot sidecars' runners, and for a valid one replaces the
 // slot's marker with a trusted record. It is best-effort and never fails the delete:
-// any failure leaves no record, and the slot is wiped at its next lease.
+// any failure, running past slotTrustTimeout included, leaves no record, and the slot is
+// wiped at its next lease.
 func (p *Provider) settleSlotTrust(ctx context.Context, instanceName string) {
+	ctx, cancel := context.WithTimeout(ctx, slotTrustTimeout)
+	defer cancel()
 	f := filters.NewArgs(
 		filters.Arg("label", spec.LabelManaged+"=true"),
 		filters.Arg("label", spec.LabelControllerID+"="+p.controllerID),
@@ -352,7 +366,7 @@ func (p *Provider) settleOneSlot(ctx context.Context, r attestedRunner, volume s
 		slog.InfoContext(ctx, "teardown: DinD slot trust: not attested as trusted; the slot is wiped before its next job", attrs...)
 		return
 	}
-	if err := p.removeSlotMarker(ctx, m); err != nil {
+	if err := p.removeSlotMarkerWithin(ctx, m); err != nil {
 		slog.WarnContext(ctx, "teardown: DinD slot trust: attested as trusted, but the marker could not be removed; the slot is wiped before its next job",
 			append(attrs, "error", err)...)
 		return
