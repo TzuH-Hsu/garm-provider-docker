@@ -104,30 +104,48 @@ func TestDiagPruneScriptAlsoDecidesByChangeTime(t *testing.T) {
 // it there loses the log of a running job, so no retention may take a file from these two
 // directories while a job that wrote it can still run.
 func TestDiagPruneScriptKeepsTheLogsOfRunningJobs(t *testing.T) {
-	for _, days := range []int{0, 1, 4} {
-		dir := seedDiagDir(t)
-		// A step that has printed nothing for three days. Only the modification time can
-		// be set here; the change time is now.
-		quiet := time.Now().AddDate(0, 0, -3)
-		for _, name := range []string{"pages/step_1.log", "blocks/step_1.1"} {
+	limit := diagRunnerDirsMinDays * 24 * time.Hour
+	if limit <= 5*24*time.Hour {
+		t.Fatalf("files are kept for %v, but a job can run for 5 days", limit)
+	}
+	// Only the modification time can be set here; the change time is now.
+	files := map[string]struct {
+		age  time.Duration
+		kept bool
+	}{
+		"pages/quiet_1.log":     {limit - time.Hour, true},
+		"blocks/quiet_1.1":      {limit - time.Hour, true},
+		"blocks/nested/quiet.1": {limit - time.Hour, true},
+		"pages/ended_1.log":     {limit + time.Hour, false},
+		"blocks/ended_1.1":      {limit + time.Hour, false},
+		// Only the runner's own two directories are special.
+		"pages2/quiet_1.log":    {limit - time.Hour, false},
+		"other/pages/quiet.log": {limit - time.Hour, false},
+	}
+	for days := range diagRunnerDirsMinDays {
+		dir := t.TempDir()
+		for name, f := range files {
 			p := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chtimes(p, quiet, quiet); err != nil {
+			mtime := time.Now().Add(-f.age)
+			if err := os.Chtimes(p, mtime, mtime); err != nil {
 				t.Fatal(err)
 			}
 		}
 		runDiagPrune(t, dir, days)
 		got := diagEntries(t, dir)
-		for _, want := range []string{"pages/step_1.log", "blocks/step_1.1"} {
-			if !slices.Contains(got, want) {
-				t.Errorf("retention %d deleted %s of a job that can still run; left: %q", days, want, got)
+		for name, f := range files {
+			if kept := slices.Contains(got, name); kept != f.kept {
+				t.Errorf("retention %d: %s, %v old, kept = %v, want %v", days, name, f.age, kept, f.kept)
 			}
 		}
-		// What no running job can own goes there too.
-		if slices.Contains(got, "pages/old_1.log") {
-			t.Errorf("retention %d kept pages/old_1.log, 30 days old", days)
+		if s := diagPruneScript(days); !strings.Contains(s, "-cmin +8640") {
+			t.Errorf("retention %d: the script does not test the change time there: %s", days, s)
 		}
 	}
 }

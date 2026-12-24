@@ -65,13 +65,13 @@ var diagRunnerDirs = []string{"pages", "blocks"}
 // diagRunnerDirsMinDays is the least age at which a file inside diagRunnerDirs is deleted,
 // whatever the retention. The runner keeps a step's output there until it has uploaded it,
 // so deleting it earlier loses the log of a running job. GitHub ends a job on a self-hosted
-// runner after 5 days, so an older file belongs to no running job.
-const diagRunnerDirsMinDays = 5
+// runner after 5 days; the sixth leaves time for the last upload.
+const diagRunnerDirsMinDays = 6
 
 // diagPruneScript deletes what is older than retentionDays on the one mounted volume:
 // every entry that is not a directory, and directories left empty. With 0 it tests no
-// time, except inside diagRunnerDirs (see diagRunnerDirsMinDays). It runs as the image's default user, root on the runner image, so it can
-// delete runner-owned logs.
+// time, except inside diagRunnerDirs (see diagRunnerDirsMinDays). It runs as the image's
+// default user, root on the runner image, so it can delete runner-owned logs.
 //
 // A job owns these entries and can give them any modification time, a future one too,
 // but it cannot choose the change time, so either one past the window is enough. The

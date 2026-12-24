@@ -84,10 +84,12 @@ docker volume prune -a \
 cache slots (`garm.docker/cache-kind=dind-state`): a slot leased by a running
 job is in use and skipped, and removing an idle one costs its pool one cold
 start. The provider itself never removes a slot volume, but it empties slots
-idle for `max_idle_days` and wipes slots when free space is low. The provider does prune files inside
-the diagnostic-log volume to `diagnostic_log_retention_days`, at most once every
-6 hours per controller. That interval is recorded in a never-started
-`garm-diagprune-stamp-*` container, and `ListInstances` throttles its orphan sweep
+idle for `max_idle_days` and wipes slots when free space is low. The provider
+does prune files inside the diagnostic-log volume to
+`diagnostic_log_retention_days`, at most once every 6 hours per controller;
+files that can still be part of a running job's log stay for at least 6 days.
+That interval is recorded in a never-started `garm-diagprune-stamp-*` container,
+and `ListInstances` throttles its orphan sweep
 (3 minutes) with a `garm-sweep-stamp-*` container. These are safe to remove. The
 DinD image cache's trust check keeps two more never-started containers per slot,
 `garm-dind-untrusted-*` and `garm-dind-trusted-*`; removing them, for example

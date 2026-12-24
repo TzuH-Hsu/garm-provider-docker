@@ -164,7 +164,7 @@ There is no daemon, so housekeeping runs on `CreateInstance` and `ListInstances`
   are used because `-mtime +7` would keep files for 8 days. `0` tests no time outside `pages` and `blocks`. Everything
   that is not a directory is deleted, and directories left empty, except the runner's own `pages` and `blocks`: the
   runner creates those once at start and writes to them later, so removing one would fail a running job. A file in
-  those two is deleted only after 5 days, also with a shorter retention or `0`: it holds a step's output until the
+  those two is deleted only after 6 days, also with a shorter retention or `0`: it holds a step's output until the
   runner has uploaded it, and GitHub ends a job on a self-hosted runner after 5 days. A job that keeps rewriting its
   files still keeps them, as it could by writing new ones. The prune is gated twice by a strict per-kind identity
   check: at enumeration and again after the helper pins the volume.
