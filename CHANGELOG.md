@@ -10,6 +10,9 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+Before you upgrade: `extra_specs.extra_env` can no longer set some variables
+that steer the runner's shell and interpreters (see Security).
+
 ### Added
 
 - `CreateInstance` and `GetVersion` log one warning that names the provider
@@ -22,7 +25,8 @@ Earlier versions are described on the
   FIFOs, sockets and empty directories once they are past
   `diagnostic_log_retention_days`, and with `0` everything whatever its date.
   The runner's own `pages` and `blocks` directories stay. A custom runner image
-  needs GNU `find` for it.
+  needs a `find` that has `-cmin`: GNU findutils has it, Alpine's BusyBox does
+  not. Without it nothing is pruned.
 - Text read from the DinD sidecar is cut to a fixed length in the
   `teardown: DinD sidecar IO` line.
 - The DinD slot trust check of a delete gives up after 10 seconds, so a slow
