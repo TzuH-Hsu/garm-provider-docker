@@ -1,12 +1,13 @@
 # ADR-008: Per-repository language dependency caches and preinstalled CI tools
 
-Status: Proposed
+Status: Proposed; phase 1 is implemented in pull request
+[#117](https://github.com/TzuH-Hsu/garm-provider-docker/pull/117)
 
-This is a design for a feature that is not implemented. Nothing here changes behaviour. If it is built, it amends
-ADR-002 (a runner image capability label, an entrypoint step, and a fixed job-started pre-check that is the only
-hook code allowed to write `$GITHUB_ENV` and that fails untrusted jobs on trusted-tier pools), ADR-003 (a new
-cache kind keyed like the toolcache, with a rotation epoch, and a trust tier in the key of the toolcache and the
-pnpm store as well; see [Trust tiers](#trust-tiers-and-the-amendment-to-adr-003)), ADR-005 (a new config table
+Phase 1 is the Go cache with the trust tiers and the trust gate, experimental and off by default. The caches for
+pip, uv and npm are not implemented, and the loader rejects them. This ADR amends ADR-002 (a runner image
+capability label, an entrypoint step, and a fixed job-started pre-check that is the only hook code allowed to write
+`$GITHUB_ENV` and that ends untrusted jobs on trusted-tier pools), ADR-003 (a new cache kind keyed like the
+toolcache, with a rotation epoch, and a trust tier in the key of the toolcache and the pnpm store as well; see [Trust tiers](#trust-tiers-and-the-amendment-to-adr-003)), ADR-005 (a new config table
 and the `extra_specs` keys `dep_cache` and `cache_tier`) and [ADR-007](ADR-007-host-cleanup.md) (the new kind
 joins the superseded-volume wipe, and protection records carry the new salt, tier and rotation). It reuses
 ADR-006's `trusted_events` and `untrusted_actors` semantics without changing ADR-006. ADR-004's teardown
@@ -72,8 +73,8 @@ Constraints carried over from the earlier decisions:
 Checked against primary sources: the runner at tag `v2.338.2`, `@actions/cache` 6.3.0 (toolkit commit
 `0c3a9c3`), `actions/setup-go` v7.1.0, `actions/setup-node` v7.2.0, `actions/setup-python` v7.1.0,
 `astral-sh/setup-uv` v10.4.2, pip 26.3, uv 0.13.13, npm 11.21.3, Moby `docker-v29.9.2`, the Go, uv, pip and npm
-documentation, ADR-007's phase 1 on `main` (released in `v0.2.15`), and its phase 2 as proposed in pull request
-#111, which is open.
+documentation, ADR-007's phase 1 (released in `v0.2.15`), and its phase 2 (pull request #111, released in
+`v0.2.18`).
 
 1. **The runner overwrites the cache service URL on every step.** The Node and container action handlers set
    `ACTIONS_RUNTIME_TOKEN`, `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL` and, when the service sends them,
@@ -214,10 +215,10 @@ documentation, ADR-007's phase 1 on `main` (released in `v0.2.15`), and its phas
 12. **A self-hosted runner must stay current.** With automatic updates off, the runner must be updated within
     63 days of a newer release, or GitHub stops assigning it jobs
     ([self-hosted runners reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)).
-13. **This ADR depends on ADR-007's phase 2.** Phase 1, log only, is on `main` and was released in `v0.2.15`; its
-    loader rejects `[host_gc].mode = "act"`. Phase 2, which adds `act`, the volume wipe and the wipe helper, is
-    proposed in pull request [#111](https://github.com/TzuH-Hsu/garm-provider-docker/pull/111), which is open.
-    Rotation needs `[host_gc].mode = "act"` and therefore ships only with or after #111. What this ADR relies on:
+13. **This ADR depends on ADR-007's phase 2.** Phase 1, log only, was released in `v0.2.15`; its loader rejects
+    `[host_gc].mode = "act"`. Phase 2, which adds `act`, the volume wipe and the wipe helper, was merged in pull
+    request [#111](https://github.com/TzuH-Hsu/garm-provider-docker/pull/111) and first released in `v0.2.18`.
+    Rotation needs `[host_gc].mode = "act"`. What this ADR relies on:
     - The protection set is a flat union over live records: generations, pnpm majors and OS keys are separate sets,
       so a toolcache volume is protected when its generation is in any record and its OS key is in any record.
     - A round considers only the cache kinds it knows (toolcache, pnpm, externals), and the wipe helper refuses any
@@ -225,9 +226,8 @@ documentation, ADR-007's phase 1 on `main` (released in `v0.2.15`), and its phas
     - `[host_gc].mode` defaults to `log`, which writes records and wipes nothing.
     - A volume is wiped only while the protection set's status is OK, which needs a fresh, complete record from
       every active controller; otherwise every volume stays log-only.
-    - The wipe helper, as proposed in #111, runs as `User "0:0"` explicitly, so an image with a non-root `USER`
-      can still remove read-only directories such as Go's module cache. If #111 changes this before it merges,
-      this ADR's wipe needs the same guarantee from it.
+    - The wipe helper runs as `User "0:0"` explicitly, so with an image whose `USER` is not root it can still
+      remove read-only directories such as Go's module cache.
     - Each superseded volume leaves an empty shell and create-once record volumes (`volume-superseded`, then
       `volume-reclaimed`, and `volume-protected` if it is selected again); neither shells nor records are removed
       automatically.
@@ -468,8 +468,7 @@ too. It applies to every pool with persistent caches, with or without `dep_cache
   only on `dep_cache` pools; a trusted-tier pool without `dep_cache` keeps ADR-003's accepted risk, and extending
   the gate to it is open question 7.
 
-ADR-003 is not edited by this pull request. If this ADR is accepted and built, ADR-003 gains a dated amendment
-that points here, in the release that ships the tier.
+ADR-003 has an amendment that points here.
 
 ### Mount and environment
 
@@ -963,7 +962,7 @@ unchecked` in the job log; a gate timeout refuses the job with the reason `check
 - The runner images gain a directory, a label, an entrypoint step and a fixed job-started pre-check. A
   derived image built `FROM` them inherits all of them.
 - Same-repository state crosses jobs of one tier in more places, behind two explicit opt-ins, a fail-closed gate
-  on the trusted tier, and a loader rule that ties rotation to ADR-007's act mode, which ships with ADR-007's
+  on the trusted tier, and a loader rule that ties rotation to ADR-007's act mode, which came with ADR-007's
   phase 2 (#111).
 - The images' policy stands: toolchains come from `setup-*` through the persistent toolcache.
 
@@ -1193,7 +1192,7 @@ Follow-ups, outside this ADR:
   provider-injected environment), ADR-006 (pool keying, trusted-ref attestation, `trusted_events` and
   `untrusted_actors`, opt-in fallbacks), ADR-007 (superseded-volume wipe, protection records, tombstones, records,
   rounds): phase 1 on `main` (`internal/hostgc/protection.go`, `internal/hostgc/volumes.go`,
-  `internal/hostgc/records.go`, `internal/config/host_gc.go`) and phase 2 in pull request
+  `internal/hostgc/records.go`, `internal/config/host_gc.go`) and phase 2 from pull request
   [#111](https://github.com/TzuH-Hsu/garm-provider-docker/pull/111) (`internal/spec/reclaim.go`,
   `internal/provider/hostgc_wipe.go`). The job-started dispatcher and ADR-006's hook:
   [`job-started.sh`](../../runner-images/common/hooks/job-started.sh),
@@ -1295,7 +1294,7 @@ as untrusted either way.
   variables, over the runner process's own environment), so no job could override the variables today; the file
   makes the gate independent of that runner behaviour. A missing or unreadable file, one not owned by root or
   writable by anyone else, one in a directory anyone else can write, one over 8 KiB, and one with a wrong header,
-  a missing, extra or reordered line or a value outside its charset all fail the job before its first step, with
+  a missing, extra or reordered line or a value outside its charset all end the job before its first step, with
   or without a dependency cache, with an annotation naming the file (reason `config`). Environment and file cannot
   disagree in effect, because the environment is never read: the file wins. Failing closed on a disagreement was
   rejected because it would let anything that can set a variable in the hook's environment fail jobs, while
