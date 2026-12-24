@@ -248,13 +248,13 @@ mode = "off"
 	if _, err := dockerTry("volume", "inspect", diagVol); err != nil {
 		t.Fatalf("(4) no diag volume %q was created by the repo-scoped allocation: %v", diagVol, err)
 	}
-	// Write an OLD file (mtime 10 days ago, past the 7-day retention) and a RECENT
-	// one into the diag volume. Busybox `touch -t` takes an absolute [[CC]YY]
+	// Write an OLD file, FIFO and empty directory (mtime 10 days ago, past the 7-day
+	// retention) and a RECENT file into the diag volume. Busybox `touch -t` takes an absolute [[CC]YY]
 	// MMDDhhmm stamp (it does not parse relative "10 days ago"), so compute the
 	// stamp here rather than in the container.
 	oldStamp := time.Now().AddDate(0, 0, -10).Format("200601021504")
 	if out, err := dockerTry("run", "--rm", "-v", diagVol+":/logs", "alpine:3.20", "sh", "-c",
-		"touch -t "+oldStamp+" /logs/old.log && touch /logs/recent.log && ls -la /logs"); err != nil {
+		"mkfifo /logs/old.fifo && mkdir /logs/old.dir && touch -t "+oldStamp+" /logs/old.log /logs/old.fifo /logs/old.dir && touch /logs/recent.log && ls -la /logs"); err != nil {
 		t.Fatalf("(4) seed diag files: %v\n%s", err, out)
 	}
 	// Trigger the GC and prune pass again. The pass in step (3) already ran this
@@ -266,8 +266,8 @@ mode = "off"
 	}
 	diagLs := dockerOut(t, "run", "--rm", "-v", diagVol+":/logs", "alpine:3.20", "ls", "-A", "/logs")
 	t.Logf("[4] diag volume after prune: %s", strings.ReplaceAll(diagLs, "\n", " "))
-	if strings.Contains(diagLs, "old.log") {
-		t.Errorf("(4) the diag prune did NOT delete the aged file old.log: %s", diagLs)
+	if strings.Contains(diagLs, "old.") {
+		t.Errorf("(4) the diag prune did NOT delete the aged old.log, old.fifo and old.dir: %s", diagLs)
 	}
 	if !strings.Contains(diagLs, "recent.log") {
 		t.Errorf("(4) the diag prune wrongly deleted the recent file recent.log: %s", diagLs)
