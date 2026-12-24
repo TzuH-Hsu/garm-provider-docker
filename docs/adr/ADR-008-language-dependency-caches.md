@@ -597,7 +597,7 @@ because the provider mounts it before GitHub assigns the job, but nothing of the
   - `GITHUB_EVENT_NAME` is in `[dep_cache].trusted_events` (default `push`, `schedule`, `workflow_dispatch`,
     `merge_group` and `pull_request`);
   - neither `GITHUB_ACTOR` nor `GITHUB_TRIGGERING_ACTOR` is in `[dep_cache].untrusted_actors` (default
-    `dependabot[bot]` and `renovate[bot]`);
+    `dependabot[bot]` and `renovate[bot]`), compared without regard to case, as GitHub logins are;
   - the event payload at `GITHUB_EVENT_PATH` is readable, and when it carries a pull request,
     `pull_request.head.repo.full_name` equals the payload's `repository.full_name`. A fork's pull request fails
     this, and so does one whose head repository no longer exists (`head.repo` is null): a missing field is

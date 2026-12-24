@@ -276,7 +276,7 @@ dependency cache. With no mount point in the file, `dep-cache.sh` does nothing
 First comes the trust gate. Unless the file's tier is `untrusted` or its mode is `allow`, the job must have an event
 in the file's `trusted_events` and in the image's own list (`push`, `schedule`, `workflow_dispatch`,
 `merge_group`, `release`, `repository_dispatch`, `pull_request`, `pull_request_review`,
-`pull_request_review_comment`), an actor and a triggering actor outside `untrusted_actors`, and a readable event
+`pull_request_review_comment`), an actor and a triggering actor outside `untrusted_actors` (compared without regard to case), and a readable event
 payload. For `pull_request`, `pull_request_review` and `pull_request_review_comment` the payload must carry a
 `pull_request` object, and whenever it carries one, its head repository must be the repository itself. It reads the
 payload with `jq` or `python3` under a fixed `PATH`. The `GITHUB_*` variables it checks are set by the runner from

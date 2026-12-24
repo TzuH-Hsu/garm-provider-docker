@@ -5,6 +5,7 @@ package jobhooks
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,6 +96,12 @@ var gateCases = []gateCase{
 	{name: "empty trusted_events", env: map[string]string{"GARM_DEP_CACHE_TRUSTED_EVENTS": ""}, want: "event"},
 	{name: "dependabot", env: map[string]string{"GITHUB_ACTOR": "dependabot[bot]"}, want: "actor"},
 	{name: "rerun of a renovate job", env: map[string]string{"GITHUB_TRIGGERING_ACTOR": "renovate[bot]"}, want: "actor"},
+	{name: "GitHub logins ignore case: the actor", env: map[string]string{"GITHUB_ACTOR": "Dependabot[bot]"}, want: "actor"},
+	{name: "GitHub logins ignore case: the triggering actor", env: map[string]string{"GITHUB_TRIGGERING_ACTOR": "RENOVATE[BOT]"}, want: "actor"},
+	{name: "GitHub logins ignore case: the list", env: map[string]string{"GITHUB_ACTOR": "some-bot", "GARM_DEP_CACHE_UNTRUSTED_ACTORS": "renovate[bot] Some-Bot"}, want: "actor"},
+	{name: "a login that only contains a listed one", env: map[string]string{"GITHUB_ACTOR": "xdependabot[bot]"}},
+	{name: "brackets are not a pattern", env: map[string]string{"GITHUB_ACTOR": "dependabotb"}},
+	{name: "event names keep their case", env: map[string]string{"GITHUB_EVENT_NAME": "PUSH"}, want: "event"},
 	{name: "a bot removed from the list", env: map[string]string{"GITHUB_ACTOR": "dependabot[bot]", "GARM_DEP_CACHE_UNTRUSTED_ACTORS": "renovate[bot]"}},
 	{name: "missing payload", noFile: true, want: "payload"},
 	{name: "unparseable payload", payload: payloadBroken, want: "payload"},
@@ -159,6 +166,19 @@ func TestDepCacheGate(t *testing.T) {
 			checkGate(t, r, tr, tc.want)
 		})
 	}
+}
+
+// In a Turkish locale the lower case of "I" is not "i", so the comparison must not use
+// the job's locale.
+func TestDepCacheGateActorIgnoresTheLocale(t *testing.T) {
+	const locale = "tr_TR.UTF-8"
+	if out, err := exec.Command("locale", "-a").Output(); err != nil || !strings.Contains(string(out), locale+"\n") {
+		t.Skipf("the machine has no %s locale", locale)
+	}
+	r, tr := runGate(t, depCacheScript(t), gateCase{env: map[string]string{
+		"GITHUB_ACTOR": "IMAGE-BOT", "GARM_DEP_CACHE_UNTRUSTED_ACTORS": "image-bot", "LC_ALL": locale,
+	}})
+	checkGate(t, r, tr, "actor")
 }
 
 // The gate decides the same with either JSON reader, and fails closed with neither.

@@ -25,7 +25,7 @@
 #     events whose trigger needs write access to the repository or whose payload
 #     carries the pull request the fork test checks;
 #   - neither GITHUB_ACTOR nor GITHUB_TRIGGERING_ACTOR is in the file's
-#     untrusted_actors;
+#     untrusted_actors, whatever the case, since GitHub logins ignore it;
 #   - the event payload at GITHUB_EVENT_PATH is a readable JSON object; for a
 #     pull request event (PR_EVENTS) it carries a pull_request object, and whenever
 #     it carries a pull request, pull_request.head.repo.full_name equals
@@ -160,6 +160,16 @@ in_list() {
   return 1
 }
 
+# actor_listed LOGIN reports whether LOGIN is in untrusted_actors. GitHub logins are
+# ASCII and ignore case. It starts no process, so it cannot fail as "not listed".
+actor_listed() {
+  local LC_ALL=C listed=1
+  shopt -s nocasematch
+  in_list "$1" "$conf_actors" && listed=0
+  shopt -u nocasematch
+  return "$listed"
+}
+
 # payload_verdict EVENT prints "ok", "fork" or "payload" for the event payload at
 # GITHUB_EVENT_PATH: payload when it cannot be read, is not an object, or, for a
 # pull request event, carries no pull_request object; fork when it carries a pull
@@ -220,8 +230,7 @@ gate_reason() {
     echo event
     return
   fi
-  if in_list "${GITHUB_ACTOR:-}" "$conf_actors" ||
-    in_list "${GITHUB_TRIGGERING_ACTOR:-}" "$conf_actors"; then
+  if actor_listed "${GITHUB_ACTOR:-}" || actor_listed "${GITHUB_TRIGGERING_ACTOR:-}"; then
     echo actor
     return
   fi
