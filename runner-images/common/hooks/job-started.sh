@@ -73,7 +73,8 @@ set -u
 #      for which the runner makes the hook a likelier victim than the Worker, and
 #      after which no trap runs. Until then a hook that dies fails open, so nothing
 #      that the stop does not need may stand in front of it.
-#   2. When the gate lets the job pass, the hook continues the Worker (SIGCONT).
+#   2. When the gate has let the job pass, and slot-trust.sh has removed its key, the
+#      hook continues the Worker (SIGCONT).
 #   3. When it does not, the hook kills the Worker (SIGKILL), which also works on a
 #      stopped process, and returns only once it is dead.
 # Steps 1 and 3 use only what bash does itself, because no process can be started when
@@ -395,14 +396,16 @@ if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allo
   fi
 fi
 
-continue_runner
-trap - EXIT HUP INT TERM
-
 # The DinD image cache's trust attestation (slot-trust.sh, ADR-006) runs
 # whatever GARM_JOB_HOOKS says: job_hooks governs the damage checks, and a slot
-# whose job wrote no attestation is wiped. Its status is ignored, and only its
-# first line is printed, and only with its fixed prefix, so it cannot start a
-# workflow command.
+# whose job wrote no attestation is wiped. It removes the request that holds the job's
+# key, which no step may read, so the Worker is continued only after it. The gate has let
+# the job pass by now, so nothing that goes wrong here refuses it: the status is ignored,
+# and if this script ends here, the runner decides about the job as it does after any
+# failed hook. Only the first line of the output is printed, once the Worker can read it,
+# and only with its fixed prefix, so it cannot start a workflow command.
+trap continue_runner EXIT
+trust_out=
 if [ -f "$hooks_dir/slot-trust.sh" ]; then
   trust_out=$(
     if [ "$have_timeout" -eq 1 ]; then
@@ -411,11 +414,13 @@ if [ -f "$hooks_dir/slot-trust.sh" ]; then
       bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
     fi | head -c "$MAX_MESSAGE_BYTES"
   ) || true
-  trust_out=${trust_out%%$'\n'*}
-  case "$trust_out" in
-    "DinD image cache: "*) printf '%s\n' "$trust_out" ;;
-  esac
 fi
+continue_runner
+trap - EXIT HUP INT TERM
+trust_out=${trust_out%%$'\n'*}
+case "$trust_out" in
+  "DinD image cache: "*) printf '%s\n' "$trust_out" ;;
+esac
 
 # After the gate, "dep-cache.sh precheck" runs under its own time limit, and nothing
 # it does refuses the job. Its output is parsed, never printed: only "Dependency

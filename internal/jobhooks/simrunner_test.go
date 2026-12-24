@@ -482,6 +482,7 @@ const (
 	beforeTheSettings = "read_dep_cache_conf || stop_untrusted config\n"
 	beforeTheRefusal  = "    stop_untrusted \"$dep_reason\"\n"
 	inTheRefusal      = "  trap '' HUP INT PIPE TERM\n"
+	beforeSlotTrust   = "if [ -f \"$hooks_dir/slot-trust.sh\" ]; then\n"
 )
 
 // inject puts code in front of a line of a staged script.
@@ -548,6 +549,52 @@ func TestAKilledHookWithoutSettingsLeavesNoRunningWorker(t *testing.T) {
 	}
 }
 
+// slot-trust.sh deletes the request that holds the job's key for the DinD image cache
+// (ADR-006). On a runner with the gate, no step may run while that request can still be
+// there, so the Worker stays stopped until the script has ended.
+func TestAKilledHookLeavesNoStepWithTheSlotTrustKey(t *testing.T) {
+	_, env := gateEnv(t)
+	d, _ := stageDepCache(t, "exit 0\n")
+	mustWrite(t, filepath.Join(filepath.Dir(d), "slot-trust.sh"), "touch \"${BASH_SOURCE[0]%/*}/attesting\"\nsleep 0.5\n")
+	r := runJobWith(t, d, stageConf(t, d, env), simOptions{killAt: "attesting"})
+	if len(r.steps) != 0 || !r.frozen {
+		t.Errorf("steps %v, Worker stopped: %v; want no step and a stopped Worker\n%s", r.steps, r.frozen, r.out)
+	}
+}
+
+// By then the gate has let the job pass, so nothing that goes wrong with slot-trust.sh
+// may refuse the job or leave its Worker stopped.
+func TestSlotTrustNeverRefusesAJob(t *testing.T) {
+	for name, body := range map[string]string{
+		"it fails":     "echo 'DinD image cache: wiped'\nexit 3\n",
+		"it is killed": "echo 'DinD image cache: wiped'\nkill -KILL $$\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, env := gateEnv(t)
+			d, _ := stageDepCache(t, "exit 0\n")
+			mustWrite(t, filepath.Join(filepath.Dir(d), "slot-trust.sh"), body)
+			r := runJob(t, d, env)
+			r.mustRun(t)
+			r.mustHave(t, "DinD image cache: wiped\n")
+		})
+	}
+	t.Run("it cannot be started", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("the process limit does not apply to root")
+		}
+		_, env := gateEnv(t)
+		d, _ := stageDepCache(t, "exit 0\n")
+		mustWrite(t, filepath.Join(filepath.Dir(d), "slot-trust.sh"), "exit 0\n")
+		inject(t, d, noFork, beforeSlotTrust)
+		r := runJob(t, d, env)
+		// Bash ends the hook there, and the runner does what it does after any failed hook.
+		if got := strings.Join(r.steps, " "); r.killed || got != stepPre+" "+stepAlways {
+			t.Errorf("Worker killed: %v, steps %q\n%s", r.killed, got, r.out)
+		}
+		r.mustNotHave(t, depGateTitle)
+	})
+}
+
 // A hook that may not stop the runner's processes cannot keep the job from going on
 // while it decides, so it refuses the job.
 func TestTheGateRefusesWhenItCannotStopTheWorker(t *testing.T) {
@@ -587,35 +634,36 @@ func TestTheGateRefusesWithoutBeingAbleToFork(t *testing.T) {
 	})
 }
 
-// workerState is shell code that prints whether the simulated Worker is stopped.
+// workerState is shell code that sets state to whether the simulated Worker is stopped,
+// and printed to how many bytes the hook has printed.
 const workerState = `worker=$(cat "$SIM_DIR/worker-pid")
 if [ -r "/proc/$worker/status" ]; then state=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$worker/status"); else state=$(ps -o state= -p "$worker"); fi
 case "$state" in T*) state=stopped ;; *) state=running ;; esac
+printed=$(wc -c <"$SIM_DIR/hook-out" | tr -d ' ')
 `
 
-// The Worker is stopped while the gate decides, and only then. It reads the hook's
-// output, so the hook must not print anything before the Worker runs again: a full pipe
-// would block the hook for good.
-func TestTheWorkerIsStoppedOnlyWhileTheGateDecides(t *testing.T) {
-	gated := []string{"gate stopped 0", "slot-trust running", "precheck running"}
+// The Worker is stopped while the gate decides and until slot-trust.sh has ended, and
+// only on a runner with a gate. It reads the hook's output, so the hook must not print
+// anything before the Worker runs again: a full pipe would block the hook for good.
+func TestTheWorkerIsStoppedOnlyForTheGate(t *testing.T) {
+	gated := []string{"gate stopped 0", "slot-trust stopped 0", "precheck running"}
+	open := []string{"slot-trust running 0", "precheck running"}
 	for name, tt := range map[string]struct {
 		edit func(env map[string]string)
 		want []string
 	}{
 		"trusted job":       {func(map[string]string) {}, gated},
 		"job_hooks = off":   {func(env map[string]string) { env["GARM_JOB_HOOKS"] = "off" }, gated},
-		"no cache":          {func(env map[string]string) { env["GARM_DEP_CACHE_DIR"] = "" }, gated[1:]},
-		"untrusted tier":    {func(env map[string]string) { env["GARM_DEP_CACHE_TIER"] = "untrusted" }, gated[1:]},
-		"untrusted = allow": {func(env map[string]string) { env["GARM_DEP_CACHE_UNTRUSTED"] = "allow" }, gated[1:]},
+		"no cache":          {func(env map[string]string) { env["GARM_DEP_CACHE_DIR"] = "" }, open},
+		"untrusted tier":    {func(env map[string]string) { env["GARM_DEP_CACHE_TIER"] = "untrusted" }, open},
+		"untrusted = allow": {func(env map[string]string) { env["GARM_DEP_CACHE_UNTRUSTED"] = "allow" }, open},
 	} {
 		t.Run(name, func(t *testing.T) {
 			trace, env := gateEnv(t)
 			tt.edit(env)
-			d, _ := stageDepCache(t, workerState+`printed=
-[ "$1" != gate ] || printed=" $(wc -c <"$SIM_DIR/hook-out" | tr -d ' ')"
-echo "$1 $state$printed" >>"$TRACE"
+			d, _ := stageDepCache(t, workerState+`if [ "$1" = gate ]; then echo "gate $state $printed"; else echo "$1 $state"; fi >>"$TRACE"
 `)
-			mustWrite(t, filepath.Join(filepath.Dir(d), "slot-trust.sh"), workerState+`echo "slot-trust $state" >>"$TRACE"
+			mustWrite(t, filepath.Join(filepath.Dir(d), "slot-trust.sh"), workerState+`echo "slot-trust $state $printed" >>"$TRACE"
 echo 'DinD image cache: kept'
 `)
 			r := runJob(t, d, env)

@@ -297,9 +297,10 @@ requirement, not a style choice.
   mounted `/opt/dep-cache` to the runner user after checking that it is a mount point and not a symlink; any
   failure is a warning, never a failed start. On every runner it then writes the provider's dependency cache
   settings to `/etc/garm/dep-cache.conf`, root-owned, mode `0444`, in a root-owned directory, before the runner
-  starts, and refuses to start when it cannot. The job-started dispatcher runs `dep-cache.sh` in two stages, the
-  gate and the pre-check, each under its own timeout, after `slot-trust.sh` and before the `job-started.d` drop-ins,
-  whatever `GARM_JOB_HOOKS` says. Both read
+  starts, and refuses to start when it cannot. The job-started dispatcher runs `dep-cache.sh` in two stages, each
+  under its own timeout and whatever `GARM_JOB_HOOKS` says: the gate first of all, and the pre-check after
+  `slot-trust.sh` and before the `job-started.d` drop-ins. On a runner with a gate it stops `Runner.Worker` before the
+  gate and continues it after `slot-trust.sh`. Both stages read
   the gate's settings only from that file, never from the environment, and a missing or malformed file refuses the
   job (reason `config`). Its first part is the trust gate: on a trusted-tier pool with
   `[dep_cache].untrusted = "fail"`, a job whose event, actor or pull-request head repository is not trusted, whose

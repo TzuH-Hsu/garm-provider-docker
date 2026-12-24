@@ -632,7 +632,8 @@ moment the hook runs; what can happen before that is listed under Gaps.
   1. Before it does anything else, it walks up from its parent to the Listener and stops the Worker, and anything
      between the Worker and itself, with `SIGSTOP`. It leaves this out only when the settings file says that there is
      no gate: no mount point, the untrusted tier, or `untrusted = "allow"`.
-  2. The gate decides. When the job passes, the hook lets the Worker go on with `SIGCONT`.
+  2. The gate decides. When the job passes, the hook runs ADR-006's `slot-trust.sh`, which deletes a key that no step
+     may read, and then lets the Worker go on with `SIGCONT`. Nothing that goes wrong with that script refuses the job.
   3. When it does not, the hook writes the reason to the Worker's stderr, sends `SIGKILL`, which ends a stopped
      process too, and returns only when these processes are dead.
 
@@ -646,8 +647,8 @@ moment the hook runs; what can happen before that is listed under Gaps.
     topmost `Runner.Worker` above it and everything below that, and whatever started the Worker stays. Without either,
     it does so with every ancestor but PID 1, which in the runner images is `run.sh`, so the container ends; GitHub
     then only sees the runner disappear.
-  - **When the hook dies before it has decided,** the Worker stays stopped. The likely cause is the kernel's OOM
-    killer: the runner gives the processes it starts an `oom_score_adj` of 500, but not the Worker
+  - **When the hook dies before it has let the Worker go on,** the Worker stays stopped. The likely cause is the
+    kernel's OOM killer: the runner gives the processes it starts an `oom_score_adj` of 500, but not the Worker
     ([`ProcessInvoker.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Sdk/ProcessInvoker.cs#L569-L590)),
     so the hook goes first, and no trap runs on `SIGKILL`. The job then looks busy until someone cancels it or GitHub
     cancels it at its `timeout-minutes`. The Listener passes the cancellation on, gets no reaction, and after the
@@ -655,9 +656,9 @@ moment the hook runs; what can happen before that is listed under Gaps.
     ([`JobDispatcher.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Listener/JobDispatcher.cs#L621-L697)).
     A stopped process never runs again that way, so no step does. A job that hangs is the price: the other outcome is
     an untrusted job on the trusted cache.
-  - **While the gate decides,** for well under a second as a rule, the Worker handles nothing, a cancellation included.
-    It handles one after the gate has let the job pass, or the Listener kills it as above. It also does not read the
-    hook's output, so the hook prints nothing in that time: a full pipe would block it.
+  - **While the gate decides and `slot-trust.sh` runs,** for well under a second as a rule, the Worker handles nothing,
+    a cancellation included. It handles one after the hook has let it go on, or the Listener kills it as above. It
+    also does not read the hook's output, so the hook prints nothing in that time: a full pipe would block it.
   - **What GitHub shows:** the Listener stays alive, sees the Worker exit with a status that is no job result, and
     completes the job as failed within seconds, with what the Worker wrote to stderr as an annotation of the job
     ([`JobDispatcher.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Listener/JobDispatcher.cs#L545-L592)).
