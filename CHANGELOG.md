@@ -10,8 +10,78 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+Before you upgrade: `extra_specs.extra_env` can no longer set some variables
+that steer the runner's shell and interpreters (see Security).
+
+### Added
+
+- `CreateInstance` and `GetVersion` log one warning that names the provider
+  config keys this version does not know, such as a misspelled `runner_memry`.
+  They are still ignored.
+- A runner that exits before it is listening for jobs is reported to GARM with
+  its exit code, whether it ran out of memory, and its last output, screened for
+  credentials; `garm-cli runner show` prints the message until GARM removes the
+  runner, roughly 2 to 10 minutes after the exit. The provider's log keeps it
+  if `[logging] file` is set. Before, GARM was told only that the container had
+  stopped, and nothing at all when that happened after
+  `[status_report] timeout_seconds`. The status watcher now waits for such an
+  exit until 10 minutes after it started, instead of ending at the timeout.
+  The runner's status stays `installing`. GARM accepts no report once a runner is
+  `idle`, so later exits are still only in the provider's log.
+
+### Changed
+
+- The diagnostic-log prune also deletes files dated in the future, links,
+  FIFOs, sockets and empty directories once they are past
+  `diagnostic_log_retention_days`, and with `0` everything whatever its date.
+  The runner's own `pages` and `blocks` directories stay. A custom runner image
+  needs a `find` that has `-cmin`: GNU findutils has it, Alpine's BusyBox does
+  not. Without it nothing is pruned.
+- Text read from the DinD sidecar is cut to a fixed length in the
+  `teardown: DinD sidecar IO` line.
+- The DinD slot trust check of a delete gives up after 10 seconds, so a slow
+  Docker daemon does not hold up the teardown. The slot is then wiped before its
+  next job.
+- The screen for runner output in the provider's log, and now in GARM's
+  messages, also withholds a line with `Basic` credentials, a `pwd=` value or
+  the password flag of `docker login`, and replaces invisible Unicode characters
+  such as bidi overrides.
+- The runner image's entrypoint words two of its timeout errors, for the
+  credentials and for the externals cache, so that this screen no longer
+  withholds them. This needs the new runner image.
+
+### Fixed
+
+- A diagnostic-log prune no longer deletes the log of a running job. With
+  `diagnostic_log_retention_days = 0`, and with 1 to 4 days for a step that
+  prints nothing for that long, the job passed but its log could be missing on
+  GitHub. Files in the runner's `pages` and `blocks` directories now stay for
+  at least 6 days; a job can run for 5.
+- The host GC disk probe now reports one filesystem, `both`, when image layers
+  and volumes share one. Overlay gives each mount a filesystem ID of its own on
+  current kernels, so the probe listed such a disk twice, as `volumes` and
+  `layers`, and called the second reading advisory. The probe helper now also
+  makes a few empty directories in its own writable layer and checks that both
+  readings change together. When that is not shown (on btrfs, on a full disk, or
+  under very busy writers), the disk is still listed twice, as before. The
+  pressure level does not change
+  ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)).
+
 ### Security
 
+- **Breaking for some pools:** `extra_specs.extra_env` can no longer set
+  `SHELLOPTS`, `BASHOPTS`, `PS4`, `DOTNET_STARTUP_HOOKS`, `PYTHONPATH`,
+  `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONPLATLIBDIR` or
+  `PYTHONPYCACHEPREFIX`, in upper or lower case, even when `[extra_specs].allowed_env`
+  lists the name. They change how the runner's shell and interpreters start or
+  where they load code from. Other `PYTHON*` names, such as
+  `PYTHONUNBUFFERED`, work as before.
+- **Upgrading:** only a pool or scale set whose `extra_env` sets one of these
+  names is affected, which until now needed the name in `allowed_env`. Its
+  creates fail after the upgrade with an error that names the variable; deletes
+  and other pools are not affected, and the provider config itself still loads.
+  Remove the variable from the pool's `extra_specs` before you upgrade, and set
+  it in the workflow instead.
 - On pools with `disable_jit_config`, the runner image passed the registration
   token to the runner's `config.sh` as a command-line argument, which every local
   user of the Docker host could read for the seconds that registration takes. The

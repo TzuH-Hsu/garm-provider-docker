@@ -13,6 +13,10 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
+// runnerNodeDir is the Node runtime directory in the pinned runner's externals
+// (NODE24_VERSION in actions/runner's src/Misc/externals.sh).
+const runnerNodeDir = "node24"
+
 // TestVerifyExternalsGCDiag proves the ADR-003 externals, GC and diagnostics
 // contract on a real daemon, using the real provider binary:
 //
@@ -83,6 +87,10 @@ toolcache_path = "/opt/hostedtoolcache"
 pnpm_store_path = "/opt/pnpm-store"
 diagnostic_log_retention_days = 7
 stale_cache_eviction_days = 30
+
+# Run the housekeeping inside the call, where this test looks for its effects.
+[host_gc]
+mode = "off"
 `, image))
 		return f
 	}
@@ -148,7 +156,7 @@ stale_cache_eviction_days = 30
 	// marker, copied from the image's own /actions-runner/externals.
 	seededLs := dockerOut(t, "run", "--rm", "-v", extVolA+":/x:ro", "alpine:3.20", "ls", "-A", "/x")
 	t.Logf("[1] externals volume contents: %s", strings.ReplaceAll(seededLs, "\n", " "))
-	if !strings.Contains(seededLs, "node20") || !strings.Contains(seededLs, ".garm-seeded") {
+	if !strings.Contains(seededLs, runnerNodeDir) || !strings.Contains(seededLs, ".garm-seeded") {
 		t.Errorf("(1) externals volume not seeded with Node runtimes + marker: %s", seededLs)
 	}
 
@@ -240,13 +248,13 @@ stale_cache_eviction_days = 30
 	if _, err := dockerTry("volume", "inspect", diagVol); err != nil {
 		t.Fatalf("(4) no diag volume %q was created by the repo-scoped allocation: %v", diagVol, err)
 	}
-	// Write an OLD file (mtime 10 days ago, past the 7-day retention) and a RECENT
-	// one into the diag volume. Busybox `touch -t` takes an absolute [[CC]YY]
+	// Write an OLD file, FIFO and empty directory (mtime 10 days ago, past the 7-day
+	// retention) and a RECENT file into the diag volume. Busybox `touch -t` takes an absolute [[CC]YY]
 	// MMDDhhmm stamp (it does not parse relative "10 days ago"), so compute the
 	// stamp here rather than in the container.
 	oldStamp := time.Now().AddDate(0, 0, -10).Format("200601021504")
 	if out, err := dockerTry("run", "--rm", "-v", diagVol+":/logs", "alpine:3.20", "sh", "-c",
-		"touch -t "+oldStamp+" /logs/old.log && touch /logs/recent.log && ls -la /logs"); err != nil {
+		"mkfifo /logs/old.fifo && mkdir /logs/old.dir && touch -t "+oldStamp+" /logs/old.log /logs/old.fifo /logs/old.dir && touch /logs/recent.log && ls -la /logs"); err != nil {
 		t.Fatalf("(4) seed diag files: %v\n%s", err, out)
 	}
 	// Trigger the GC and prune pass again. The pass in step (3) already ran this
@@ -258,8 +266,8 @@ stale_cache_eviction_days = 30
 	}
 	diagLs := dockerOut(t, "run", "--rm", "-v", diagVol+":/logs", "alpine:3.20", "ls", "-A", "/logs")
 	t.Logf("[4] diag volume after prune: %s", strings.ReplaceAll(diagLs, "\n", " "))
-	if strings.Contains(diagLs, "old.log") {
-		t.Errorf("(4) the diag prune did NOT delete the aged file old.log: %s", diagLs)
+	if strings.Contains(diagLs, "old.") {
+		t.Errorf("(4) the diag prune did NOT delete the aged old.log, old.fifo and old.dir: %s", diagLs)
 	}
 	if !strings.Contains(diagLs, "recent.log") {
 		t.Errorf("(4) the diag prune wrongly deleted the recent file recent.log: %s", diagLs)

@@ -171,6 +171,49 @@ one reaps it and every finished watcher stays a zombie. The provider therefore d
 watcher inside `CreateInstance`, bounded by `timeout_seconds`, and warns that GARM's container should run
 with an init (`docker run --init`, Compose `init: true`).
 
+*Amendment, 2026-12-21: runner exits are reported, up to `idle`.* The watcher now says why a runner stopped, and
+keeps watching a runner that missed `timeout_seconds`. What it may send was decided from GARM's source at v0.2.2,
+compared with v0.2.1 and with `main` on this date. It was read, not exercised against a running GARM.
+
+| Question | GARM v0.2.2 | Source |
+|---|---|---|
+| When is the instance token accepted? | Only while the runner status is `pending` or `installing` and the instance is `creating` or `running`. Anything else is 401, whatever the request says. v0.2.1 and `main` are the same. | `auth/instance_middleware.go` |
+| How long does the token live? | `runner_bootstrap_timeout` plus 5 minutes. | `NewInstanceJWTToken` |
+| Can a message be sent without a status change? | Yes, while the token is accepted: the event is stored, and an empty or repeated status is not a transition. The instance row is still saved, which moves its `updated_at`. | `AddInstanceStatusMessage`, `updateInstance` |
+| What does `failed` do from `installing`? | It is accepted and final. The scale set stops counting the runner and starts another within seconds, and removes the dead one no sooner than for `installing`. A pool still counts it as idle capacity. On v0.2.1 the scale-set reaper ignores `failed`, and a job-started message for such a runner stalls the listener. | `workers/scaleset`, `runner/pool/pool.go` |
+| What does `terminated` do? | Accepted and final. The scale-set reaper ignores it. | `reapTimedOutRunners` |
+| How long does the message last? | As long as GARM's record of the runner: the messages are deleted with it. Every 5 minutes a scale set removes a runner the provider no longer lists. A pool does the same once the record is 5 minutes old and GitHub shows the runner offline. The bootstrap timeout only matters for a runner whose container is still there. | `consolidateProviderState`, `cleanupOrphanedGithubRunners`, `database/sql/models.go` |
+
+The decisions that follow:
+
+- **An exit is a message on a repeated `installing`, never `failed` or `terminated`.** `failed` would turn a broken
+  image into a crash loop that replaces each dead runner within seconds. With `installing` the dead runner keeps
+  its place until GARM removes it, minutes later, and `failed` gets nothing removed sooner.
+- **The message is short-lived, and the lasting record is the provider's log.** The provider's own orphan sweep
+  removes an exited runner 2 minutes or more after its exit, inside `ListInstances` or `CreateInstance`
+  ([ADR-004](ADR-004-teardown-and-orphan-cleanup.md)). GARM then finds the runner missing and deletes its record,
+  messages included. So `garm-cli runner show` has the message for roughly 2 to 10 minutes after the exit. The
+  watcher and the sweep both log the exit, which is kept only if `[logging] file` is set.
+- **Nothing is reported after `idle`, and the watcher still ends there.** GARM refuses the token from that moment,
+  so a process kept for each idle runner, for hours or days and with a token in memory, could tell GARM nothing.
+  Such an exit stays covered by the sweep's and the teardown's log lines, which carry `runner_phase=listening_no_job`,
+  the exit code and the log tail ([ADR-004](ADR-004-teardown-and-orphan-cleanup.md)). Reporting it through GARM
+  needs an upstream change that accepts a message for an idle runner.
+- **A runner that missed `timeout_seconds` is watched for its exit until 10 minutes after the watcher started**,
+  the maximum `timeout_seconds`. The entrypoint waits up to 120 seconds for the credentials and for the DinD daemon,
+  so with the default of 90 its failure used to come after the watcher had left. The wait is one blocking request
+  to the daemon, repeated with a growing pause if the daemon goes away. A failed timeout report does not end the
+  watch unless GARM refused it with a 4xx, because a GARM restart is no reason to lose the exit. A report moves
+  `updated_at`, so in a pool it postpones the removal of the dead runner by up to 5 minutes. Scale sets are not
+  affected. A runner that comes online in this window is not reported `idle`.
+- **A deleted runner is not a failure.** Teardown stops the container and then removes it, so the watcher waits 3
+  seconds after a stop and reports nothing if the container is gone. A slower removal is refused by GARM, which
+  marks the instance before it calls the provider. A completed job with exit code 0 is not reported either.
+- The message holds the exit code, the OOM flag, how far the runner got, the finish time, and up to 1000 bytes of
+  the runner's last output, screened as the sweep's log tail is. A report that fails is logged
+  with the exit, and is not sent again later.
+- Inside `CreateInstance` (no init) neither the 10 minute watch nor the 3 second wait runs.
+
 ### IPv6 is disabled in the runner
 
 The runner is created with `net.ipv6.conf.all.disable_ipv6=1`. From Docker Engine 26, a container on an

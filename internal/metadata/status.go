@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,15 @@ const (
 	RunnerStatusInstalling = "installing"
 	RunnerStatusIdle       = "idle"
 )
+
+// ErrStatusRefused marks a PostStatus error for a report GARM answered with a 4xx:
+// repeating it, or sending a later one, cannot succeed. An outage is not marked.
+var ErrStatusRefused = errors.New("GARM refused the status report")
+
+// refusedError marks an error as ErrStatusRefused and keeps its text.
+type refusedError struct{ error }
+
+func (refusedError) Is(target error) bool { return target == ErrStatusRefused }
 
 // statusPath is GARM's status callback route.
 const statusPath = "/status"
@@ -70,7 +80,7 @@ func statusEndpoint(callbackURL string) string {
 }
 
 // PostStatus reports status with a message, retrying transport errors and 5xx. Every
-// returned error has the instance token scrubbed from it.
+// returned error has the instance token scrubbed from it. A 4xx is ErrStatusRefused.
 func (r *StatusReporter) PostStatus(ctx context.Context, status, message string) error {
 	body, err := json.Marshal(statusUpdate{Status: status, Message: message})
 	if err != nil {
@@ -93,7 +103,12 @@ func (r *StatusReporter) PostStatus(ctx context.Context, status, message string)
 		}
 		lastErr = err
 		if !retryable {
-			return c.redact(fmt.Errorf("reporting runner status %q: %w", status, err))
+			// redact flattens the error, so the mark goes on after it.
+			redacted := c.redact(fmt.Errorf("reporting runner status %q: %w", status, err))
+			if errors.Is(err, ErrStatusRefused) {
+				return refusedError{redacted}
+			}
+			return redacted
 		}
 	}
 	return c.redact(fmt.Errorf("reporting runner status %q: giving up after %d attempts: %w", status, c.maxRetries+1, lastErr))
@@ -124,6 +139,6 @@ func (r *StatusReporter) doPost(ctx context.Context, body []byte) (retryable boo
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return false, fmt.Errorf("callback endpoint returned redirect %d; redirects are refused", resp.StatusCode)
 	default:
-		return false, fmt.Errorf("callback endpoint returned %d", resp.StatusCode)
+		return false, refusedError{fmt.Errorf("callback endpoint returned %d", resp.StatusCode)}
 	}
 }

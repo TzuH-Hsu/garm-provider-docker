@@ -86,6 +86,10 @@ A runner reports status with `POST {callback-url}/status` and the instance token
 runner must be `idle` before GARM can mark it `active`. This provider posts `installing` and `idle` from its own
 process, so the runner never holds the token ([ADR-002](adr/ADR-002-runner-image-and-jit-delivery.md)).
 
+GARM v0.2.1 and v0.2.2 accept the instance token only while the runner status is `pending` or `installing`, and for at
+most `runner_bootstrap_timeout` plus 5 minutes. After `idle`, every callback is answered with 401. An exit before
+`idle` is therefore reported as a message on a repeated `installing`, and an exit after it cannot be reported.
+
 GARM's reaper runs every 5 minutes and removes instances that are not online after `runner_bootstrap_timeout`
 (20 minutes by default), by calling `DeleteInstance`. The provider keeps no runner timeout of its own.
 `DeleteInstance` only has to be idempotent.
