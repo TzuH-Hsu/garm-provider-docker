@@ -459,7 +459,11 @@ too. It applies to every pool with persistent caches, with or without `dep_cache
   candidates it finds and refuses any volume labelled `cache-tier=untrusted`, both when it selects and in post-pin
   revalidation; an untrusted-tier create requires the label. A squatter on either name is routed around as before.
 - **Not tiered.** The externals volume holds no repository data and is mounted read-only. The diagnostic-log
-  volume is not part of this amendment.
+  volume is not part of this amendment: jobs of both tiers mount the repository's one volume read-write, so an
+  untrusted job can read, change or delete the logs of trusted ones. Nothing runs from it.
+- **Not a boundary on `privileged-sidecar` pools.** Their jobs are root-equivalent on the host (ADR-001, "Residual
+  risk") and can reach every volume there, so an untrusted-tier pool in that mode can write the trusted tier's
+  caches. Untrusted jobs do not belong on such a pool on a host with trusted caches.
 - **What a tier is not.** A tier is what the pool says it is. Only the trust gate checks the job against it, and
   only on `dep_cache` pools; a trusted-tier pool without `dep_cache` keeps ADR-003's accepted risk, and extending
   the gate to it is open question 7.
@@ -929,8 +933,8 @@ unchecked` in the job log; a gate timeout refuses the job with the reason `check
 - **No new input from a workflow** reaches mounts or environment names. `extra_specs.dep_cache` selects among
   operator-allowed tools only, and `extra_specs.cache_tier` between two fixed tiers. The gate reads the event
   payload the runner wrote before the job, and its output reaches the log only through a fixed template.
-- **Jobs with the host's Docker socket** can mount any volume as root, so on such pools this feature adds nothing
-  an attacker lacks.
+- **Jobs with the host's Docker socket or a privileged DinD sidecar** can mount any volume as root, so on such pools
+  this feature adds nothing an attacker lacks, and the tiers separate nothing.
 - **Option (e)** adds no writable shared state: jobs only read from the proxy. Its risk is the proxy itself, which
   every repository on the host trusts for unhashed pip installs, and leaking private packages if it is given
   registry credentials; the documentation restricts it to public upstreams.

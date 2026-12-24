@@ -111,7 +111,9 @@ Only Go is implemented in this release.
   an empty volume; the host GC round (`act`) empties the superseded ones.
 - **Trust tiers.** `extra_specs.cache_tier = "untrusted"` gives a pool its own
   toolcache, pnpm store and dependency cache. A trusted-tier pool (the
-  default) never mounts them.
+  default) never mounts them. Tiers separate nothing on a
+  `privileged-sidecar` pool, whose jobs are root-equivalent on the host, and
+  the repository's diagnostic-log volume is shared read-write by both tiers.
 - **Trust gate.** On a trusted-tier pool, the job-started hook ends an
   untrusted job before its first step: an event outside `trusted_events`
   (which may list only triggers that need write access and the pull request

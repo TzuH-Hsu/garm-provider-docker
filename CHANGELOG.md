@@ -58,6 +58,9 @@ Earlier versions are described on the
   untrusted-tier pool gets its own toolcache, pnpm store and dependency cache,
   named with `-u` and labelled `garm.docker/cache-tier=untrusted`, which no
   trusted-tier pool mounts. Trusted-tier volumes keep their names and labels.
+  Tiers separate nothing on `privileged-sidecar` pools, whose jobs are
+  root-equivalent on the host, and jobs of both tiers share the repository's
+  diagnostic-log volume read-write.
 - The runner images carry the `garm.docker/dep-cache` label and a
   `dep-cache.sh` hook that holds the trust gate and moves a damaged tool
   directory to a job-local one.

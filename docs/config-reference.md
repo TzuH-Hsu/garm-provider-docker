@@ -67,7 +67,7 @@ and the `privileged` flag out of this channel: they have no field at all.
 | `extra_env` | object of string→string | Extra runner-container env. Governed by an **operator allowlist** and a **hard-reserved** set (see below). |
 | `dind_cache` | boolean | Opts the pool into the DinD image cache. Needs the `[dind_cache]` ceiling and an effective `dind_mode` of `privileged-sidecar`; otherwise `ValidatePoolInfo` rejects it. See [`[dind_cache]`](#dind_cache-dind-image-cache). |
 | `dep_cache` | array of tool names (`go`, `pip`, `uv`, `npm`) | **Experimental.** Opts the pool into the per-repository dependency cache for these tools. Needs the `[dep_cache]` ceiling and every tool in `allowed_tools`, and on the untrusted tier `[host_gc] mode = "act"` and no `pip` or `uv`, and an `extra_env` that does not replace the job-started hook; otherwise `ValidatePoolInfo` rejects it. Only `go` is available in this release. **On a trusted-tier pool the trust gate fails fork pull requests, `pull_request_target`, `issue_comment`, dependency bots and every event not in `trusted_events` before their first step.** See [`[dep_cache]`](#dep_cache-dependency-cache-experimental). |
-| `cache_tier` | `"trusted"` or `"untrusted"` | The pool's cache trust tier. Default `"trusted"`. `"untrusted"` gives the pool its own toolcache, pnpm store and dependency cache, which no trusted-tier pool mounts. See [Trust tiers](#dep_cache-dependency-cache-experimental). |
+| `cache_tier` | `"trusted"` or `"untrusted"` | The pool's cache trust tier. Default `"trusted"`. `"untrusted"` gives the pool its own toolcache, pnpm store and dependency cache, which no trusted-tier pool mounts. It separates nothing on a `privileged-sidecar` pool. See [Trust tiers](#dep_cache-dependency-cache-experimental). |
 
 ### GARM-reserved keys (accepted and ignored)
 
@@ -983,9 +983,21 @@ dependency cache: an untrusted-tier pool gets volumes of its own, named with a
 trusted-tier pool never mounts one of them, including when the untrusted one
 was created first. Trusted-tier volumes keep the names and labels they had
 before this release, so turning the feature on changes nothing for existing
-pools. The diagnostic-log and externals volumes are not tiered. A tier is what
-the pool says it is: route only untrusted triggers to an untrusted-tier pool.
-`pip` and `uv` cannot be enabled on the untrusted tier.
+pools. A tier is what the pool says it is: route only untrusted triggers to an
+untrusted-tier pool. `pip` and `uv` cannot be enabled on the untrusted tier.
+
+What the tiers do not separate:
+
+- **Pools with `dind_mode = "privileged-sidecar"`.** Their jobs are
+  root-equivalent on the host ([ADR-001](adr/ADR-001-dind-strategy.md),
+  "Residual risk") and can reach every volume on it, whatever the tier and
+  the repository. Do not run untrusted jobs on such a pool on a host that
+  also holds trusted caches.
+- **Diagnostic logs.** A repository's diagnostic-log volume is not tiered: the
+  jobs of all its pools mount the same one read-write at
+  `/actions-runner/_diag`, so an untrusted job can read, change or delete the
+  logs of trusted ones. The externals volume is not tiered either, but jobs
+  mount it read-only.
 
 **The trust gate.** On a trusted-tier `dep_cache` pool, with the default
 `untrusted = "fail"`, the runner image's `dep-cache.sh` decides before the
