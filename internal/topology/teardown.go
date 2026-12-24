@@ -66,11 +66,38 @@ func (m *Manager) TeardownAll(ctx context.Context) error {
 
 // Rollback is CreateInstance's creation guard (ADR-004): it removes only the resources
 // carrying this attempt's nonce, in the same order, so a concurrent peer's are never
-// touched.
+// touched. Then it removes this attempt's volumes that lost their labels
+// (removeRecreatedVolumes).
 func (m *Manager) Rollback(ctx context.Context, instanceName, nonce string) error {
 	scope := &teardownScope{m: m, mode: teardownModeExact, exact: nonce}
 	_, err := m.runTeardown(ctx, m.instanceScopedNonceFilter(instanceName, nonce), scope)
-	return err
+	return errors.Join(err, m.removeRecreatedVolumes(ctx, instanceName, nonce))
+}
+
+// removeRecreatedVolumes removes what a create leaves whose allocation was torn down
+// while it still ran, for example during a slow pull. The daemon recreates a missing
+// named volume, without labels, for a container that mounts it, and nothing that
+// selects by label finds that volume again. Its exact name embeds this attempt's nonce,
+// which proves it is ours. A volume with any label is not such a recreation and stays.
+func (m *Manager) removeRecreatedVolumes(ctx context.Context, instanceName, nonce string) error {
+	var errs []error
+	for _, name := range spec.AllocationVolumeNames(instanceName, nonce) {
+		v, err := m.cli.VolumeInspect(ctx, name)
+		if cerrdefs.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to inspect volume %s: %w", name, err))
+			continue
+		}
+		if len(v.Labels) > 0 {
+			continue
+		}
+		if err := m.cli.VolumeRemove(ctx, name, true); err != nil && !cerrdefs.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("failed to remove unlabelled volume %s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // teardownGeneration tears down what f matches, scoped to the generation each

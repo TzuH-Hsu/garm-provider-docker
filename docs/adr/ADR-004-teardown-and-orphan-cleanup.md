@@ -82,7 +82,10 @@ The marker closes both races:
 
 Any error after the marker exists runs a **creation guard**: a best-effort teardown of this attempt's resources,
 selected by the nonce, under a context detached from the caller's with a 30 second limit. It never touches a
-concurrent peer's resources, and a rollback failure is logged and joined to the original error.
+concurrent peer's resources, and a rollback failure is logged and joined to the original error. If the allocation
+was torn down while the create still ran, the daemon recreates the missing volumes without labels for the runner, so
+the guard also removes an unlabelled volume that has the exact name of one of this attempt's volumes, nonce included.
+It is the only teardown removal that goes by name instead of labels.
 
 Volume names embed the attempt's nonce (`<instance>-<nonce>-workspace`, `-socket`, `-dind-state`). The
 network keeps the stable name `<instance>-net`, since that is what makes the 409 work. Teardown finds volumes

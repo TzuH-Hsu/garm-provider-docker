@@ -10,6 +10,14 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Fixed
+
+- A create whose allocation is removed while it still runs, for example because
+  its image pull takes more than 20 minutes, no longer leaves a volume without
+  labels behind, which no later cleanup would find. Earlier releases may have
+  left some: they are named `<instance>-<32 hex>-workspace`, `-socket` or
+  `-dind-state` and have no labels.
+
 ## [0.2.19] - 2026-12-24
 
 This release repairs the runner images of v0.2.18. The provider itself has not

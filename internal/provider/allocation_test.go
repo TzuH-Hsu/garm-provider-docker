@@ -3,12 +3,15 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"testing"
 	"time"
 
 	gErrors "github.com/cloudbase/garm-provider-common/errors"
 	execcommon "github.com/cloudbase/garm-provider-common/execution/common"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/volume"
 
@@ -244,6 +247,75 @@ func TestCreateInstanceSweepsStaleAllocationBeforeReuse(t *testing.T) {
 	if got.State == nil || !got.State.Running {
 		t.Error("the freshly created runner is not running")
 	}
+}
+
+// --- a create whose allocation is torn down while it runs --------------------
+
+// pullHookClient runs onPull once, when a create starts to pull an image.
+type pullHookClient struct {
+	*docker.FakeClient
+	onPull func()
+}
+
+func (c *pullHookClient) ImagePull(ctx context.Context, ref string, opts image.PullOptions) (io.ReadCloser, error) {
+	if fn := c.onPull; fn != nil {
+		c.onPull = nil
+		fn()
+	}
+	return c.FakeClient.ImagePull(ctx, ref, opts)
+}
+
+// createTornDownDuringPull runs a create whose allocation is torn down while it pulls
+// the runner image, as the orphan sweep does past the in-flight deadline, then runs
+// after, still during the pull. It returns the create's error.
+func createTornDownDuringPull(t *testing.T, p *Provider, fake *docker.FakeClient, after func()) error {
+	t.Helper()
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	b := jitBootstrap(srv.URL)
+	p.cli = &pullHookClient{FakeClient: fake, onPull: func() {
+		if _, err := p.topo.TeardownAllocation(context.Background(), b.Name); err != nil {
+			t.Errorf("teardown during the pull: %v", err)
+		}
+		if after != nil {
+			after()
+		}
+	}}
+	_, err := p.CreateInstance(context.Background(), b)
+	return err
+}
+
+// forCacheOnAndOff runs test with [cache] on and off.
+func forCacheOnAndOff(t *testing.T, test func(t *testing.T, p *Provider, fake *docker.FakeClient)) {
+	t.Helper()
+	for _, cache := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cache=%v", cache), func(t *testing.T) {
+			p, fake := newTestProvider(t)
+			if cache {
+				p, fake = newCacheProvider(t, false)
+			}
+			test(t, p, fake)
+		})
+	}
+}
+
+// TestCreateTornDownMidwayLeavesNoVolume: the daemon recreates the workspace volume
+// without labels for the runner's create, and no label-scoped cleanup finds it later.
+func TestCreateTornDownMidwayLeavesNoVolume(t *testing.T) {
+	forCacheOnAndOff(t, func(t *testing.T, p *Provider, fake *docker.FakeClient) {
+		if err := createTornDownDuringPull(t, p, fake, nil); err == nil {
+			t.Fatal("CreateInstance succeeded although its allocation was torn down")
+		}
+		list, err := fake.VolumeList(context.Background(), volume.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range list.Volumes {
+			if v.Labels[spec.LabelCache] != "true" {
+				t.Errorf("left behind: volume %s with labels %v", v.Name, v.Labels)
+			}
+		}
+	})
 }
 
 // --- ListInstances runs the orphan sweep -------------------------------------

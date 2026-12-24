@@ -1061,6 +1061,56 @@ func TestRollbackIsNonceKeyed(t *testing.T) {
 	}
 }
 
+// TestRollbackRemovesOnlyItsOwnRecreatedVolumes: a volume the daemon recreated has no
+// labels, so its exact name, with this attempt's nonce, is what identifies it.
+func TestRollbackRemovesOnlyItsOwnRecreatedVolumes(t *testing.T) {
+	m, fake := newManager(t)
+	foreign := map[string]string{"com.example.app": "db"}
+	keep := map[string]map[string]string{
+		spec.WorkspaceVolumeName("job-1", "peer"): nil,     // another attempt
+		spec.WorkspaceVolumeName("job-2", "mine"): nil,     // another instance
+		spec.DindStateVolumeName("job-1", "mine"): foreign, // not a recreation
+	}
+	for name, labels := range keep {
+		seedRawCacheVolume(t, fake, name, labels)
+	}
+	seedRawCacheVolume(t, fake, spec.WorkspaceVolumeName("job-1", "mine"), nil)
+	seedRawCacheVolume(t, fake, spec.SocketVolumeName("job-1", "mine"), nil)
+
+	if err := m.Rollback(context.Background(), "job-1", "mine"); err != nil {
+		t.Fatalf("Rollback returned unexpected error: %v", err)
+	}
+	for name := range keep {
+		if !rawVolumePresent(t, fake, name) {
+			t.Errorf("Rollback removed %s, which is not its own recreated volume", name)
+		}
+	}
+	if n := countVolumes(t, fake); n != len(keep) {
+		t.Errorf("%d volumes left, want %d: a recreated volume was not removed", n, len(keep))
+	}
+}
+
+func TestRollbackReportsARecreatedVolumeItCannotRemove(t *testing.T) {
+	name := spec.WorkspaceVolumeName("job-1", "mine")
+	for _, tt := range []struct {
+		step string
+		fail func(*docker.FakeClient, error)
+	}{
+		{"inspect", func(f *docker.FakeClient, err error) { f.VolumeInspectErrHook = func(string) error { return err } }},
+		{"remove", func(f *docker.FakeClient, err error) { f.VolumeRemoveErr = err }},
+	} {
+		t.Run(tt.step, func(t *testing.T) {
+			m, fake := newManager(t)
+			seedRawCacheVolume(t, fake, name, nil)
+			boom := errors.New("daemon busy")
+			tt.fail(fake, boom)
+			if err := m.Rollback(context.Background(), "job-1", "mine"); !errors.Is(err, boom) || !strings.Contains(err.Error(), name) {
+				t.Errorf("Rollback = %v, want the %s failure naming %s", err, tt.step, name)
+			}
+		})
+	}
+}
+
 // --- Orphan sweep ------------------------------------------------------------
 
 func TestSweepSkipsRunningRunnerRegardlessOfAge(t *testing.T) {
