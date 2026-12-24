@@ -13,6 +13,10 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
+// runnerNodeDir is the Node runtime directory in the pinned runner's externals
+// (NODE24_VERSION in actions/runner's src/Misc/externals.sh).
+const runnerNodeDir = "node24"
+
 // TestVerifyExternalsGCDiag proves the ADR-003 externals, GC and diagnostics
 // contract on a real daemon, using the real provider binary:
 //
@@ -83,6 +87,10 @@ toolcache_path = "/opt/hostedtoolcache"
 pnpm_store_path = "/opt/pnpm-store"
 diagnostic_log_retention_days = 7
 stale_cache_eviction_days = 30
+
+# Run the housekeeping inside the call, where this test looks for its effects.
+[host_gc]
+mode = "off"
 `, image))
 		return f
 	}
@@ -148,7 +156,7 @@ stale_cache_eviction_days = 30
 	// marker, copied from the image's own /actions-runner/externals.
 	seededLs := dockerOut(t, "run", "--rm", "-v", extVolA+":/x:ro", "alpine:3.20", "ls", "-A", "/x")
 	t.Logf("[1] externals volume contents: %s", strings.ReplaceAll(seededLs, "\n", " "))
-	if !strings.Contains(seededLs, "node20") || !strings.Contains(seededLs, ".garm-seeded") {
+	if !strings.Contains(seededLs, runnerNodeDir) || !strings.Contains(seededLs, ".garm-seeded") {
 		t.Errorf("(1) externals volume not seeded with Node runtimes + marker: %s", seededLs)
 	}
 
