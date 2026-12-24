@@ -71,6 +71,11 @@ Earlier versions are described on the
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
   pre-check receives `GITHUB_ENV`.
+- The documentation of `job_hooks = "fail"` no longer says that no step runs
+  after a check found damage. The job fails, and the runner still runs the
+  steps that run in a failed job: those with `if: always()` or
+  `if: failure()`, and the `pre:` scripts of actions. The behaviour has not
+  changed.
 
 ## [0.2.19] - 2026-12-24
 

@@ -106,7 +106,7 @@ A job can leave a persistent cache, such as the pnpm store, in a state that make
 
 | Value | Effect |
 |---|---|
-| `fail` (default) | The job fails before its first step, with an error annotation that names the cause and the fix. |
+| `fail` (default) | The job fails before its first step, with an error annotation that names the cause and the fix. GitHub then skips the job's steps, except those that also run in a failed job: steps with `if: always()` or `if: failure()`, and the `pre:` scripts of actions. |
 | `warn` | The finding is printed as a warning annotation (never an error) and the job runs. |
 | `off` | The checks do not run. |
 

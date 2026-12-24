@@ -231,7 +231,7 @@ The shipped check is `10-pnpm-store.sh`. It reads the store from `pnpm_config_st
 
 | Value | Effect |
 |---|---|
-| `fail` (default; also unset or empty) | Each finding is printed as an error annotation. After all checks have run, the hook exits 1. "Set up runner" fails, no step runs, and the job is red. |
+| `fail` (default; also unset or empty) | Each finding is printed as an error annotation. After all checks have run, the hook exits 1. "Set up runner" fails and the job is red. Its steps are skipped, except those the runner also runs in a failed job: steps with `if: always()` or `if: failure()`, and the `pre:` scripts of actions. |
 | `warn` | Each finding is printed as a warning annotation, and the job runs. |
 | `off` | No check runs. |
 

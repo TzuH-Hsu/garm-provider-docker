@@ -72,9 +72,9 @@ storage_driver = "overlay2"
 
 # What the runner image's job-started hook does when a check finds damage,
 # such as a 0-byte pnpm binary in a repository's persistent pnpm store.
-# "fail" stops the job before its first step, "warn" prints the finding and
-# runs the job, "off" skips the checks. A pool can override it with
-# extra_specs.job_hooks. Default: "fail".
+# "fail" fails the job before its first step (steps with "if: always()" still
+# run), "warn" prints the finding and runs the job, "off" skips the checks. A
+# pool can override it with extra_specs.job_hooks. Default: "fail".
 job_hooks = "fail"
 
 # Docker Hub pull-through mirrors for the DinD sidecar's dockerd, emitted as

@@ -235,7 +235,8 @@ anything else for "the check itself broke", which only warns. The dispatcher, no
 annotation: it captures the message (capped, escaped, never echoed raw) and emits one `::error::` in `fail` mode
 or one `::warning::` in `warn` mode, so a job that goes on never carries a failure-level annotation and a check
 cannot inject a workflow command. `GARM_JOB_HOOKS` decides what damage does:
-`fail` (the default) exits 1, which fails "Set up runner" and skips every step; `warn` continues; `off` skips the
+`fail` (the default) exits 1, which fails "Set up runner" and skips every step but those that also run in a failed
+job (`if: always()`, `if: failure()`, and the `pre:` scripts of actions); `warn` continues; `off` skips the
 checks. The hook files are root-owned `0755`, so a job cannot replace them. An operator-set
 `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the container environment replaces ours, and a derived image adds checks by
 adding files.
