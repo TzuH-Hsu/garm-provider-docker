@@ -4,7 +4,7 @@ Status: Accepted
 
 Rollout phase 1, log only, is implemented and was released in `v0.2.15`: with `mode = "log"`, the default,
 rounds run, decide and record, but delete no cache volume and no image. Phase 2, the volume wipes and image
-removals of `mode = "act"`, is not on `main`, so nothing this record says about acting changes behaviour yet.
+removals of `mode = "act"`, is implemented (#111), opt-in, and first released in `v0.2.18`.
 The full design amends ADR-003 (superseded cache volumes are emptied, not only logged, and the post-pin
 revalidation gains a reclaim check), ADR-004 (new provider-owned containers and volumes outside the teardown
 predicate), ADR-005 (a new config table) and ADR-006 (the burst guard becomes the host-wide guard for every large

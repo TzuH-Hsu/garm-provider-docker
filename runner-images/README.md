@@ -191,6 +191,20 @@ Then confirm it another way. For example, in an empty directory, `npm install --
 followed by `npm audit signatures` checks the registry's signature over that hash, which
 `package-lock.json` records.
 
+**The runner's own Node.** The `actions/runner` release bundles a Node (24 since runner 2.339.0) in
+`/actions-runner/externals` to run JavaScript actions, and npm with it. Some actions call that npm:
+`pnpm/action-setup` v6 does when the job has not set up Node.js before it. The `myoung34/github-runner` bases delete
+`npm`, `npx` and `corepack` there, so both images put `npm` and `npx` back, in the version that Node release ships
+(`ARG NPM_VERSION`, checked against `ARG NPM_INTEGRITY` like pnpm). When the base brings a new Node 24, look up its
+npm version in <https://nodejs.org/dist/index.json> and change both arguments in both Dockerfiles. This npm is not on
+a job's `PATH`. A job that runs `npm` itself, or needs `corepack`, sets up Node.js with `actions/setup-node`, and
+doing that before `pnpm/action-setup` also makes it independent of the runner's npm. On Noble it is required for
+v6 of that action, which runs the npm with the Node on `PATH`: Noble's Node 18 is too old for it.
+
+**Tool check.** The last build step runs [`common/build/check-tools.sh`](common/build/check-tools.sh), which fails the
+build when a tool listed above is missing or the bundled npm cannot install a package. When you add a tool to the
+images, add it there.
+
 **Dependency cache (experimental).** Both images carry the label `garm.docker/dep-cache=1`, which tells the
 provider the image can take a per-repository dependency cache, and create `/opt/dep-cache` owned by the runner
 user as its default mount point. The label also promises the stock `dep-cache.sh` and job-started dispatcher,

@@ -12,28 +12,6 @@ Earlier versions are described on the
 
 ### Added
 
-- Host space management, second phase: `[host_gc] mode = "act"` (opt-in; the
-  default stays `log`). An act round empties eligible superseded cache volumes
-  with a short no-network wipe helper, claimed first by a `garm-reclaim-*`
-  tombstone that creates of that volume check after pinning it (a hit fails the
-  create closed and GARM retries), and removes eligible retired provider images
-  by digest reference, never forced and never one with a tag. Rounds cap their
-  work (4 wipes, 8 under hard pressure, and 2 image removals) and keep it within
-  their 12 minute deadline. A tombstone no round released stops blocking creates
-  after its 30.5 minute hold. A runner create whose post-pin check runs more than
-  20 minutes after its claim network now fails closed, so keep each pool's
-  `runner_bootstrap_timeout` at most 20 minutes; the orphan sweep's warning names
-  it when it tears down a runner that never started.
-  `hard_pressure_action = "refuse"` (needs `act` and the probe) fails creates
-  while the disk stays under hard pressure after a round tried to reclaim; a
-  reading that no round has renewed for 34 minutes no longer refuses. New
-  summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
-  `tombstones_released`.
-- **Before any provider entry uses `act`:** upgrade every entry of that
-  controller on the Docker host to this release and set each to `log` or `act`.
-  Providers up to v0.2.17 do not check for a wipe in progress, and an entry with
-  `mode = "off"` does not tell the others which caches it uses.
-
 - An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
   1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
   rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
@@ -44,7 +22,8 @@ Earlier versions are described on the
   `untrusted_rotate_days`, default 7 and never off) and a rotation epoch from
   the Docker daemon's clock, plus the pool with `scope = "pool"`. Organization
   pools need `allow_org_shared` in both `[cache]` and `[dep_cache]`. Host GC
-  rounds in `act` mode empty superseded volumes and warn when they pile up. A
+  rounds in `act` mode empty superseded volumes and warn when they pile up;
+  those in their current epoch stay while a runner image is not pulled yet. A
   create that cannot use the cache goes on without it and logs the reason.
   Workflows on such a pool need `cache: false` on `actions/setup-go`; see
   [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
@@ -80,12 +59,64 @@ Earlier versions are described on the
   `extra_specs` and remove the volumes labelled
   `garm.docker/cache-tier=untrusted` before downgrading.
 
+### Fixed
+
+- The runner images have `npm` and `npx` in the runner's bundled Node again. The
+  base image deletes them, and the v0.2.18 images were the first with that base,
+  so a job that runs `pnpm/action-setup` without setting up Node.js first failed
+  there with `spawn npm ENOENT`. On the Noble image v6 of that action still needs
+  `actions/setup-node` before it, as with earlier releases, because the image's
+  Node 18 is too old for it. `corepack` in the bundled Node is not restored: use
+  `actions/setup-node`. The image build now fails when a documented tool is
+  missing, and the live gate runs `pnpm/action-setup`.
+
 ### Changed
 
 - The runner images' job-started dispatcher runs `job-started.d` drop-ins
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
   pre-check receives `GITHUB_ENV`.
+- The runner 2.339.1 in the v0.2.18 images no longer bundles Node 20. Actions
+  that declare `node20` run on Node 24, and the old opt-out
+  `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` is gone. The v0.2.18 notes did not
+  say so.
+
+## [0.2.18] - 2026-12-24
+
+Before you upgrade, check two things: `[dind_cache].trusted_events` accepts fewer
+events (see Security), and the runner images of earlier releases carry a runner
+version that GitHub retires by 2027-01-04 (see Changed).
+
+Known problem: in the runner images of this release, `pnpm/action-setup` fails
+with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
+`actions/setup-node` first, or use the images of a later release.
+
+### Added
+
+- Host space management, second phase: `[host_gc] mode = "act"` (opt-in; the
+  default stays `log`). An act round empties eligible superseded cache volumes
+  with a short no-network wipe helper, claimed first by a `garm-reclaim-*`
+  tombstone that creates of that volume check after pinning it (a hit fails the
+  create closed and GARM retries), and removes eligible retired provider images
+  by digest reference, never forced and never one with a tag. Rounds cap their
+  work (4 wipes, 8 under hard pressure, and 2 image removals) and keep it within
+  their 12 minute deadline. A tombstone no round released stops blocking creates
+  after its 30.5 minute hold. A runner create whose post-pin check runs more than
+  20 minutes after its claim network now fails closed, so keep each pool's
+  `runner_bootstrap_timeout` at most 20 minutes; the orphan sweep's warning names
+  it when it tears down a runner that never started.
+  `hard_pressure_action = "refuse"` (needs `act` and the probe) fails creates
+  while the disk stays under hard pressure after a round tried to reclaim; a
+  reading that no round has renewed for 34 minutes no longer refuses. New
+  summary fields: `reclaim`, `wipe_skipped`, `remove_refused`, `tombstones`,
+  `tombstones_released`.
+- **Before any provider entry uses `act`:** upgrade every entry of that
+  controller on the Docker host to this release and set each to `log` or `act`.
+  Providers up to v0.2.17 do not check for a wipe in progress, and an entry with
+  `mode = "off"` does not tell the others which caches it uses.
+
+### Changed
+
 - The runner images carry GitHub Actions runner 2.339.1 (before: 2.336.0 in the
   Noble image, 2.338.0 in the Resolute image). GitHub retires old runner
   versions and may stop sending them jobs. Its API gives 2026-11-05 as the end
@@ -108,8 +139,7 @@ Earlier versions are described on the
 - Host GC rounds no longer count a cache volume as superseded that a runner image
   not pulled yet may use. The OS release of such an image is unknown, so the
   toolcache and pnpm volumes of every OS release in its entry's `generation` and
-  `pnpm_major`, and the `deps` volumes in their current epoch, stay until the
-  image is pulled once or leaves the config.
+  `pnpm_major` stay until the image is pulled once or leaves the config.
 - The command that a host GC round logs to drop its records, and the one in the
   docs, now name the controller. Before, they dropped the records of every
   controller on the host, which restarted the graces of the others too.
@@ -468,7 +498,8 @@ Earlier versions are described on the
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...HEAD
+[0.2.18]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.14...v0.2.15
