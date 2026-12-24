@@ -10,6 +10,12 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Fixed
+
+- A create whose image pull fails partway, for example because the disk is full,
+  now fails with the image's name and Docker's reason. Before, the provider took
+  the pull for finished, and the create failed later with `No such image`.
+
 ## [0.2.19] - 2026-12-24
 
 This release repairs the runner images of v0.2.18. The provider itself has not

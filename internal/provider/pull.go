@@ -1,0 +1,46 @@
+package provider
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+)
+
+// pullMessage is the part of a pull progress message that reports a failure. The daemon
+// fills both fields; error is the older one.
+type pullMessage struct {
+	Error       string `json:"error"`
+	ErrorDetail struct {
+		Message string `json:"message"`
+	} `json:"errorDetail"`
+}
+
+// failure returns the reason the message reports, or "" for a progress message.
+func (m pullMessage) failure() string {
+	if m.ErrorDetail.Message != "" {
+		return m.ErrorDetail.Message
+	}
+	return m.Error
+}
+
+// waitForPull reads a pull's progress stream to its end, which is when the pull is done,
+// and returns the failure it reports. Once the daemon has sent progress, the response is
+// already a 200, so a failure after that arrives only as a message in the stream. A
+// stream that ends inside a message is an error too.
+//
+// The docker module's jsonmessage package does the same, but it would link terminal
+// packages into the provider for output nobody sees.
+func waitForPull(stream io.Reader) error {
+	dec := json.NewDecoder(stream)
+	for {
+		var msg pullMessage
+		if err := dec.Decode(&msg); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if reason := msg.failure(); reason != "" {
+			return errors.New(reason)
+		}
+	}
+}
