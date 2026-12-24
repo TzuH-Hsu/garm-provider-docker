@@ -83,7 +83,8 @@ jobs:
             exit 1
           fi
 
-      # The `dockerverify`-tagged live-daemon suite is not built here.
+      # The `dockerverify`-tagged live-daemon suite is not built here; see
+      # live-tests.yml.
       - name: go test ./... -race (unit)
         run: go test ./... -race -count=1
 
@@ -164,31 +165,3 @@ jobs:
         with:
           sarif_file: ${{ runner.temp }}/govulncheck.sarif
           category: govulncheck
-
-  # Manual only, not part of the required gate: scenarios wait out real
-  # timeouts (minutes), and it has not been validated on GitHub-hosted amd64.
-  dockerverify:
-    name: dockerverify (live-daemon integration suite; manual only)
-    if: github.event_name == 'workflow_dispatch'
-    # Not ubuntu-slim: it has no Docker daemon (actions/runner-images#13541).
-    runs-on: ubuntu-latest
-    # Backstop above the test step's own 30-minute timeout.
-    timeout-minutes: 35
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Verify Docker is reachable
-        run: docker version
-
-      - name: go test -tags dockerverify (live daemon)
-        run: go test -tags dockerverify -v -timeout 25m ./internal/verify/...
-        timeout-minutes: 30
