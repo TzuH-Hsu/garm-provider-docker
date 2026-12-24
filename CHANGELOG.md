@@ -10,6 +10,12 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Changed
+
+- A create whose GARM metadata URL breaks the provider's rule (`https`, or
+  `http` to a loopback address) now fails at once. Before, it failed only after
+  the image pulls.
+
 ## [0.2.19] - 2026-12-24
 
 This release repairs the runner images of v0.2.18. The provider itself has not
