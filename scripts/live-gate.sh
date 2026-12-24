@@ -94,6 +94,14 @@
 # have JIT disabled and /run/garm/registration-token to be gone once it has
 # registered. Not combinable with --dind. See docs/live-gate.md.
 #
+# A third opt-in variant, --exit-report (GATE_EXIT_REPORT=1, scale set only),
+# gates the report of a runner that exits before it listens for jobs (since
+# v0.3.0). Its scale set keeps min-idle-runners 1 and passes one variable that
+# makes the runner image's entrypoint fail right after the credentials arrive,
+# so no job, workflow or special image is needed. Step 4 requires the exit code
+# and the last output in GARM and in the provider's log. Not combinable with
+# --pool, --dind or --non-jit. See docs/live-gate.md.
+#
 # Assumptions:
 #   - You are on a Linux Docker host (or macOS + Docker Desktop),
 #     linux/amd64 or linux/arm64.
@@ -109,7 +117,7 @@
 #
 # Usage:
 #   scripts/live-gate.sh [-y|--yes] [--from-source] [--version vX.Y.Z] [--pool] [--dind]
-#                      [--non-jit] [--runner-image noble|resolute] [COMMAND]
+#                      [--non-jit] [--exit-report] [--runner-image noble|resolute] [COMMAND]
 #
 # COMMAND (default: all):
 #   preflight   Step 0: environment checks; obtain the provider binary +
@@ -148,6 +156,10 @@
 #                   separate [[provider]] entry with disable_jit_config =
 #                   true (equivalent to GATE_NON_JIT=1). Requires --pool;
 #                   not combinable with --dind.
+#   --exit-report   Gate the report of a runner that exits before it listens
+#                   for jobs (equivalent to GATE_EXIT_REPORT=1). Scale set
+#                   only; not combinable with --dind or --non-jit. Needs a
+#                   provider from v0.3.0 on; verify skips an older release.
 #   --runner-image noble|resolute
 #                   Runner image to gate: the Ubuntu 24.04 image (default)
 #                   or the Ubuntu 26.04 one (equivalent to
@@ -203,6 +215,9 @@
 #                          above); needs GARM_TARGET=pool. Remembered with the
 #                          other modes. With it set, PROVIDER_NAME defaults to
 #                          docker_gate_nonjit and POOL_TAGS to garm-gate-nonjit.
+#   GATE_EXIT_REPORT      "0" (default) or "1": the --exit-report variant (see
+#                          above); needs GARM_TARGET=scaleset. Remembered with
+#                          the other modes.
 #   SCALESET_NAME         Scale set name (= the workflow's runs-on value).
 #                          Default: garm-docker-gate-<6 random hex>, generated
 #                          once and remembered in the config dir so every
@@ -302,7 +317,8 @@
 #                          provider (see Step 2's own note).
 #   WATCH_INTERVAL_SECONDS, WATCH_MAX_ITERATIONS
 #                          Step 3 poll cadence and bounded loop length
-#                          (0 = run until Ctrl+C). Defaults: 5, 120.
+#                          (0 = run until Ctrl+C). Defaults: 5, 120. With
+#                          --exit-report they bound the wait in Step 4 instead.
 #   POST_JOB_WAIT_SECONDS Step 4(e) bounded wait for GARM's DeleteInstance
 #                          to remove the runner container. Default: 300.
 set -uo pipefail
@@ -334,6 +350,7 @@ EXPL_GATE_REGISTRY_MIRROR="${GATE_REGISTRY_MIRROR:-}"
 EXPL_GATE_INSECURE_REGISTRY="${GATE_INSECURE_REGISTRY:-}"
 EXPL_LOCAL_PROVIDER_SHA256="${LOCAL_PROVIDER_SHA256:-}"
 EXPL_GATE_NON_JIT="${GATE_NON_JIT:-}"
+EXPL_GATE_EXIT_REPORT="${GATE_EXIT_REPORT:-}"
 # The name and tag defaults depend on the --non-jit variant, which is only final
 # once any saved modes are loaded; set_variant_defaults derives them then.
 EXPL_PROVIDER_NAME="${PROVIDER_NAME:-}"
@@ -396,6 +413,14 @@ GATE_VARIANT="${GATE_VARIANT:-none}"
 GATE_NON_JIT="${GATE_NON_JIT:-0}"
 readonly NON_JIT_PROVIDER_NAME=docker_gate_nonjit
 readonly NON_JIT_POOL_TAG=garm-gate-nonjit
+# The exit report variant: a scale set whose runner exits before it listens. The
+# entrypoint runs `mkdir -p` on npm_config_store_dir under `set -e` after the
+# credentials have arrived (runner-images/common/entrypoint.sh,
+# prepare_cache_dirs), and no directory can exist below /dev/null, so it exits 1.
+GATE_EXIT_REPORT="${GATE_EXIT_REPORT:-0}"
+readonly EXIT_REPORT_EXTRA_SPECS='{"extra_env":{"npm_config_store_dir":"/dev/null/gate"}}'
+# The provider's [logging] file in that variant.
+PROVIDER_LOG_FILE="${PROVIDER_CONFIG_DIR}/provider.log"
 SCALESET_NAME="${SCALESET_NAME:-}"
 SCALESET_ID="${SCALESET_ID:-}"
 POOL_ID="${POOL_ID:-}"
@@ -455,6 +480,8 @@ readonly MAX_RUNNERS=1
 # own loop (ensureMinIdleRunners) creates an idle one without any webhook, and
 # that runner pulls the queued job from GitHub itself.
 readonly NON_JIT_MIN_IDLE_RUNNERS=1
+# So does the exit report variant: GARM then creates the runner without a job.
+readonly EXIT_REPORT_MIN_IDLE_RUNNERS=1
 readonly OS_TYPE=linux
 
 WATCH_INTERVAL_SECONDS="${WATCH_INTERVAL_SECONDS:-5}"
@@ -617,6 +644,9 @@ set_runner_image_vars() {
 # is_non_jit succeeds in the --non-jit variant.
 is_non_jit() { [[ "${GATE_NON_JIT}" == "1" ]]; }
 
+# is_exit_report succeeds in the --exit-report variant.
+is_exit_report() { [[ "${GATE_EXIT_REPORT}" == "1" ]]; }
+
 # set_variant_defaults derives the provider entry name and the pool tags, whose
 # defaults depend on the variant: the non-JIT gate registers its own provider
 # entry and a dedicated tag, so it never shares either with the normal gate. An
@@ -633,7 +663,8 @@ set_variant_defaults() {
 }
 
 # validate_modes rejects an unknown GARM_TARGET / GATE_VARIANT /
-# GATE_NON_JIT / PROVIDER_INTERFACE_VERSION / RUNNER_IMAGE_NAME early.
+# GATE_NON_JIT / GATE_EXIT_REPORT / PROVIDER_INTERFACE_VERSION /
+# RUNNER_IMAGE_NAME early.
 validate_modes() {
   case "${PROVIDER_INTERFACE_VERSION}" in
     v0.1.0|v0.1.1) ;;
@@ -654,6 +685,10 @@ validate_modes() {
   case "${GATE_NON_JIT}" in
     0|1) ;;
     *) die "GATE_NON_JIT must be '0' or '1', got '${GATE_NON_JIT}'" ;;
+  esac
+  case "${GATE_EXIT_REPORT}" in
+    0|1) ;;
+    *) die "GATE_EXIT_REPORT must be '0' or '1', got '${GATE_EXIT_REPORT}'" ;;
   esac
   set_runner_image_vars
   set_variant_defaults
@@ -688,6 +723,16 @@ validate_non_jit() {
     || die "--non-jit cannot be combined with --dind: the DinD workflow runs two jobs on two runners, the non-JIT gate keeps exactly one"
 }
 
+# validate_exit_report rejects an --exit-report combination that cannot work. It
+# runs once the effective modes are final. The provider reports only JIT runners,
+# which a scale set always creates, and this variant's runner never takes a job,
+# so there is nothing for the other variants to check.
+validate_exit_report() {
+  is_exit_report || return 0
+  [[ "${GARM_TARGET}" == "scaleset" && "${GATE_VARIANT}" == "none" && "${GATE_NON_JIT}" == "0" ]] \
+    || die "--exit-report (GATE_EXIT_REPORT=1) needs the default scale set and cannot be combined with --pool, --dind or --non-jit: its runner exits on purpose and never runs a job"
+}
+
 # validate_local_provider checks the LOCAL_PROVIDER_BIN / LOCAL_PROVIDER_SHA256
 # pair. It runs for preflight and all only (the commands that obtain the
 # binary); later steps just use the remembered LOCAL_PROVIDER_SHA256. Neither
@@ -713,7 +758,7 @@ validate_local_provider() {
 # variant and interface version. Format: KEY=value lines, parsed WITHOUT
 # sourcing or eval, keys and values strictly allowlisted.
 
-readonly MODE_KEYS="PROVIDER_SOURCE PROVIDER_VERSION GARM_TARGET GATE_VARIANT PROVIDER_INTERFACE_VERSION RUNNER_IMAGE_NAME GATE_REGISTRY_MIRROR GATE_INSECURE_REGISTRY LOCAL_PROVIDER_SHA256 GATE_NON_JIT SOURCE_BUILD_ID"
+readonly MODE_KEYS="PROVIDER_SOURCE PROVIDER_VERSION GARM_TARGET GATE_VARIANT PROVIDER_INTERFACE_VERSION RUNNER_IMAGE_NAME GATE_REGISTRY_MIRROR GATE_INSECURE_REGISTRY LOCAL_PROVIDER_SHA256 GATE_NON_JIT GATE_EXIT_REPORT SOURCE_BUILD_ID"
 
 modes_file() { printf '%s/gate-modes' "${PROVIDER_CONFIG_DIR}"; }
 
@@ -725,6 +770,7 @@ mode_value_valid() {
     GARM_TARGET)                [[ "$2" =~ ^(scaleset|pool)$ ]] ;;
     GATE_VARIANT)               [[ "$2" =~ ^(none|dind)$ ]] ;;
     GATE_NON_JIT)               [[ "$2" =~ ^[01]$ ]] ;;
+    GATE_EXIT_REPORT)           [[ "$2" =~ ^[01]$ ]] ;;
     SOURCE_BUILD_ID)            (( ${#2} <= MAX_NAME_LEN )) && [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ;;
     PROVIDER_INTERFACE_VERSION) [[ "$2" =~ ^v0\.1\.[01]$ ]] ;;
     RUNNER_IMAGE_NAME)          [[ "$2" =~ ^(noble|resolute)$ ]] ;;
@@ -746,6 +792,7 @@ explicit_mode_value() {
     GARM_TARGET)                printf '%s' "${EXPL_GARM_TARGET}" ;;
     GATE_VARIANT)               printf '%s' "${EXPL_GATE_VARIANT}" ;;
     GATE_NON_JIT)               printf '%s' "${EXPL_GATE_NON_JIT}" ;;
+    GATE_EXIT_REPORT)           printf '%s' "${EXPL_GATE_EXIT_REPORT}" ;;
     PROVIDER_INTERFACE_VERSION) printf '%s' "${EXPL_PROVIDER_INTERFACE_VERSION}" ;;
     RUNNER_IMAGE_NAME)          printf '%s' "${EXPL_RUNNER_IMAGE_NAME}" ;;
     GATE_REGISTRY_MIRROR)       printf '%s' "${EXPL_GATE_REGISTRY_MIRROR}" ;;
@@ -1478,10 +1525,103 @@ EOF
   dind_memory = "${DIND_DIND_MEMORY}"
 EOF
   fi
+  if is_exit_report; then
+    cat >> "${cfg_tmp}" <<EOF
+
+# Exit report variant (--exit-report): the scale set's extra_specs makes the
+# runner exit before it listens, by pointing npm_config_store_dir at a path that
+# cannot exist. The provider sets that variable itself while the cache is on, so
+# the cache is off here. The status watcher logs the exit to the file below only.
+[cache]
+  enabled = false
+
+[extra_specs]
+  allowed_env = ["npm_config_store_dir"]
+
+[logging]
+  file = "${PROVIDER_LOG_FILE}"
+EOF
+  fi
   # config.toml holds no secrets and must be readable by GARM's service
   # account, so it is 0644 regardless of the mode of any earlier file.
   chmod 0644 "${cfg_tmp}" || die "could not chmod ${cfg_tmp}"
   log "Staged provider config: ${STAGE_CFG}"
+}
+
+# provider_predates_v030 succeeds when "$1" is the version of a release older than
+# v0.3.0, which lacks what the checks below it look for. Any other version, such as
+# the `git describe` output of a source build, counts as new enough.
+provider_predates_v030() {
+  [[ "$1" =~ ^v0\.[0-2]\.[0-9]+(-rc\.[0-9]+)?$ ]]
+}
+
+# installed_provider_version prints the version the installed provider binary
+# reports, or nothing if it cannot be run.
+installed_provider_version() {
+  GARM_COMMAND=GetVersion GARM_CONTROLLER_ID=demo-preflight \
+    GARM_PROVIDER_CONFIG_FILE="${PROVIDER_CONFIG_FILE}" \
+    "${PROVIDER_BIN}" 2>/dev/null </dev/null || true
+}
+
+# validate_extra_specs runs the STAGED binary's ValidatePoolInfo for the
+# extra_specs "$2" against the provider config "$1" and prints its output.
+validate_extra_specs() {
+  GARM_INTERFACE_VERSION=v0.1.1 GARM_COMMAND=ValidatePoolInfo \
+    GARM_CONTROLLER_ID=demo-preflight \
+    GARM_PROVIDER_CONFIG_FILE="$1" \
+    GARM_POOL_EXTRASPECS="$2" \
+    "${STAGE_BIN}" 2>&1 </dev/null
+}
+
+# smoke_test_config_checks checks two things the STAGED binary (version "$1") does
+# with a wrong configuration since v0.3.0: GetVersion warns once about a config key
+# it does not know, and extra_env may not set a reserved variable even when
+# allowed_env lists it. It uses a throwaway config, so the staged one stays free of
+# mistakes; neither command needs Docker or a real image.
+smoke_test_config_checks() {
+  local version="$1" cfg="${STAGE_CFG_DIR}/.config-checks.toml" out rc=0
+  if provider_predates_v030 "${version}"; then
+    log "skipped the unknown config key and reserved extra_env checks: provider ${version} is older than v0.3.0"
+    return 0
+  fi
+  cat > "${cfg}" <<EOF || die "could not write ${cfg}"
+gate_unknown_key = true
+runner_image = "example.invalid/gate@sha256:$(printf '%064d' 0)"
+
+[extra_specs]
+  allowed_env = ["PYTHONPATH", "PYTHONUNBUFFERED"]
+EOF
+
+  # The level is set for this call because a stricter one hides the warning.
+  out="$(GARM_COMMAND=GetVersion GARM_CONTROLLER_ID=demo-preflight \
+      GARM_PROVIDER_DOCKER_LOG_LEVEL=info \
+      GARM_PROVIDER_CONFIG_FILE="${cfg}" \
+      "${STAGE_BIN}" 2>&1 </dev/null)" || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    die "the provider rejected a config with an unknown key instead of warning about it (exit ${rc}): ${out}"
+  fi
+  if [[ "$(grep -c 'unknown_keys=' <<< "${out}")" != 1 ]] \
+    || ! grep -qE 'level=WARN .*unknown_keys="?gate_unknown_key"?$' <<< "${out}"; then
+    die "GetVersion did not log exactly one warning that names the unknown config key gate_unknown_key: ${out}"
+  fi
+  ok "provider warns once about an unknown config key and names it (GetVersion)"
+
+  # The control: an allowed name that is not reserved must pass, or the refusal
+  # below would prove nothing.
+  rc=0
+  out="$(validate_extra_specs "${cfg}" '{"extra_env":{"PYTHONUNBUFFERED":"1"}}')" || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    die "the provider rejected extra_env with an allowed variable, PYTHONUNBUFFERED (exit ${rc}): ${out}"
+  fi
+  rc=0
+  out="$(validate_extra_specs "${cfg}" '{"extra_env":{"PYTHONPATH":"/gate"}}')" || rc=$?
+  # The error lists every reserved name, so match the one it blames. Its quotes are
+  # escaped inside the log line.
+  if [[ "${rc}" -eq 0 ]] || ! grep -qE 'hard-reserved variable \\?"PYTHONPATH' <<< "${out}"; then
+    die "the provider did not refuse the reserved variable PYTHONPATH in extra_env with an error that names it (exit ${rc}): ${out}"
+  fi
+  ok "provider refuses the reserved variable PYTHONPATH in extra_env and names it (ValidatePoolInfo)"
+  rm -f "${cfg}"
 }
 
 # smoke_test_binary runs the STAGED binary once with GARM_COMMAND=GetVersion
@@ -1507,6 +1647,19 @@ smoke_test_binary() {
     die "the provider binary failed GetVersion against the generated config (exit ${rc}): ${err}"
   fi
   ok "provider binary runs and loads the generated config (reported version: ${out})"
+  smoke_test_config_checks "${out}"
+
+  if is_exit_report; then
+    local erc=0
+    err="$(validate_extra_specs "${STAGE_CFG}" "${EXIT_REPORT_EXTRA_SPECS}")" || erc=$?
+    if [[ "${erc}" -ne 0 ]]; then
+      die "the provider rejected the exit report extra_specs ${EXIT_REPORT_EXTRA_SPECS} (exit ${erc}): ${err}"
+    fi
+    ok "provider accepts the exit report extra_specs ${EXIT_REPORT_EXTRA_SPECS} (ValidatePoolInfo)"
+    if provider_predates_v030 "${out}"; then
+      warn "provider ${out} does not report why a runner exited (that needs v0.3.0 or later), so verify will skip the check --exit-report is for"
+    fi
+  fi
 
   if [[ "${GATE_VARIANT}" == "dind" ]]; then
     # Same Parse+Resolve path CreateInstance runs (internal/provider/v011.go's
@@ -1514,11 +1667,7 @@ smoke_test_binary() {
     # is accepted by the generated config (flavor exists, privileged-sidecar
     # is within allowed_dind_modes) BEFORE any Docker work.
     local vrc=0
-    err="$(GARM_INTERFACE_VERSION=v0.1.1 GARM_COMMAND=ValidatePoolInfo \
-        GARM_CONTROLLER_ID=demo-preflight \
-        GARM_PROVIDER_CONFIG_FILE="${STAGE_CFG}" \
-        GARM_POOL_EXTRASPECS="${DIND_EXTRA_SPECS}" \
-        "${STAGE_BIN}" 2>&1 </dev/null)" || vrc=$?
+    err="$(validate_extra_specs "${STAGE_CFG}" "${DIND_EXTRA_SPECS}")" || vrc=$?
     if [[ "${vrc}" -ne 0 ]]; then
       die "the provider rejected the DinD extra_specs ${DIND_EXTRA_SPECS} (exit ${vrc}): ${err}"
     fi
@@ -1720,12 +1869,15 @@ step_pool() {
 
   local min_idle="${MIN_IDLE_RUNNERS}"
   ! is_non_jit || min_idle="${NON_JIT_MIN_IDLE_RUNNERS}"
+  ! is_exit_report || min_idle="${EXIT_REPORT_MIN_IDLE_RUNNERS}"
 
-  # DinD variant: attach the extra_specs (validated in preflight) as the LAST
+  # DinD and exit report: attach the extra_specs (validated in preflight) as the LAST
   # option, so the printed command stays one valid continued shell command.
   local extra_tail=""
   if [[ "${GATE_VARIANT}" == "dind" ]]; then
     extra_tail=" \\"$'\n'"  --extra-specs '${DIND_EXTRA_SPECS}'"
+  elif is_exit_report; then
+    extra_tail=" \\"$'\n'"  --extra-specs '${EXIT_REPORT_EXTRA_SPECS}'"
   fi
 
   if [[ "${GARM_TARGET}" == "scaleset" ]]; then
@@ -1799,6 +1951,10 @@ EOF
   if is_non_jit; then
     log "min-idle-runners=${min_idle} / max-runners=${MAX_RUNNERS} by design: exactly one runner exists at a"
     log "time, kept idle by GARM so no webhook is needed to start it."
+  elif is_exit_report; then
+    log "min-idle-runners=${min_idle} / max-runners=${MAX_RUNNERS} by design: GARM creates one runner without a"
+    log "job. The extra_specs make it exit before it listens, so GARM replaces it"
+    log "again and again until the scale set is scaled to 0 (Cleanup)."
   else
     log "min-idle-runners=0 / max-runners=1 by design: this gate only ever"
     log "needs one runner to exist at a time."
@@ -1997,6 +2153,12 @@ watch_runner_list() {
 }
 
 step_watch() {
+  if is_exit_report; then
+    log "=== Step 3: nothing to trigger ==="
+    log "The --exit-report runner takes no job, so there is no workflow to run. GARM"
+    log "creates the runner as soon as the scale set is enabled; Step 4 waits for it."
+    return 0
+  fi
   log "=== Step 3: trigger the workflow and watch the runner come up ==="
   require_repo
   if [[ "${GARM_TARGET}" == "scaleset" ]]; then
@@ -3078,7 +3240,163 @@ verify_symlink_compat() {
   fi
 }
 
+# verify_host_gc_probe checks that the host GC disk probe (since v0.3.0) counts one
+# disk once. The newest probe result of the controller that owns runner "$1" stores
+# its readings as labels: under "both" when image layers and volumes were shown to
+# share a filesystem, else under "volumes" and "layers". Two entries with the same
+# size and free counts are one disk listed twice. Two real filesystems, and the
+# cases where the probe cannot tell (docs/config-reference.md), are skipped.
+verify_host_gc_probe() {
+  local cid="$1" version controller probe created installed error field v l
+  local prefix="garm.docker/probe"
+  log "-- host GC disk probe --"
+  version="$(installed_provider_version)"
+  if [[ -z "${version}" ]]; then
+    log "skipped the disk probe check: ${PROVIDER_BIN} did not report its version"
+    return 0
+  fi
+  if provider_predates_v030 "${version}"; then
+    log "skipped the disk probe check: provider ${version} is older than v0.3.0"
+    return 0
+  fi
+  controller="$(label_value "${cid}" garm.docker/controller-id)"
+  probe="$(docker ps -a --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/role=hostgc-probe' \
+    --filter "label=garm.docker/controller-id=${controller}" -q | head -n 1)"
+  if [[ -z "${probe}" ]]; then
+    log "skipped the disk probe check: this controller has no probe result yet (the first one needs the runner image on the host; re-run verify with a later job)"
+    return 0
+  fi
+  # A result is reused for 15 minutes, so it can come from the binary used before.
+  created="$(docker inspect -f '{{.Created}}' "${probe}" 2>/dev/null)"
+  installed="$(date -u -r "${PROVIDER_BIN}" +%Y-%m-%dT%H:%M:%S 2>/dev/null)"
+  if [[ -z "${created}" || -z "${installed}" || "${created:0:19}" < "${installed}" ]]; then
+    log "skipped the disk probe check: the newest probe result (${created:-unknown time}) is not known to come from the provider binary installed at ${installed:-an unknown time} UTC; the provider probes again after 15 minutes"
+    return 0
+  fi
+  if [[ -n "$(label_value "${probe}" "${prefix}.both.total_bytes")" ]]; then
+    ok "host GC probe reports one filesystem, both, for image layers and volumes"
+    return 0
+  fi
+  if [[ -z "$(label_value "${probe}" "${prefix}.volumes.total_bytes")" || -z "$(label_value "${probe}" "${prefix}.layers.total_bytes")" ]]; then
+    error="$(label_value "${probe}" "${prefix}.error")"
+    log "skipped the disk probe check: the newest probe has no reading of both filesystems (error: ${error:-none})"
+    return 0
+  fi
+  for field in total_bytes total_inodes; do
+    v="$(label_value "${probe}" "${prefix}.volumes.${field}")"
+    l="$(label_value "${probe}" "${prefix}.layers.${field}")"
+    if [[ "${v}" != "${l}" ]]; then
+      log "skipped the disk probe check: image layers and volumes are on two filesystems here (${field} ${l} and ${v})"
+      return 0
+    fi
+  done
+  if [[ "${v}" == "0" ]]; then
+    log "skipped the disk probe check: the filesystem reports no inode counts (btrfs), so the probe cannot tell one from two"
+    return 0
+  fi
+  for field in free_bytes free_inodes; do
+    v="$(label_value "${probe}" "${prefix}.volumes.${field}")"
+    l="$(label_value "${probe}" "${prefix}.layers.${field}")"
+    if [[ "${v}" != "${l}" ]]; then
+      log "skipped the disk probe check: the two readings have the same size but different ${field} (${l} and ${v}): two filesystems of one size, or one disk under heavy writes"
+      return 0
+    fi
+    if [[ "${v}" == "0" ]]; then
+      log "skipped the disk probe check: the disk is full (${field} 0), so the probe cannot tell one filesystem from two"
+      return 0
+    fi
+  done
+  bad "host GC probe lists one disk twice: volumes and layers have the same size and free counts, but are not reported as one filesystem, both ('docker inspect ${probe}' shows the labels)"
+}
+
+# compact prints stdin without whitespace and '|'. garm-cli wraps a long value over
+# several table rows, so a text can only be found in it with both sides compacted.
+compact() { LC_ALL=C tr -d '[:space:]|'; }
+
+# step_verify_exit_report is Step 4 of the --exit-report variant: GARM must hold a
+# message with the runner's exit code and its last output, and the provider's log
+# the same exit. It waits, because GARM first has to create the runner.
+step_verify_exit_report() {
+  log "=== Step 4: a runner that exits before it listens is reported ==="
+  VERIFY_FAILED=0
+  local version names name shown="" found="" iterations=0
+  local want="runner exited with code 1 before it was listening for jobs" detail line
+  version="$(installed_provider_version)"
+  if [[ -z "${version}" ]]; then
+    bad "${PROVIDER_BIN} did not report its version; re-run preflight"
+    return 1
+  fi
+  if provider_predates_v030 "${version}"; then
+    log "skipped the exit report check: provider ${version} is older than v0.3.0 and does not report why a runner exited"
+    return 0
+  fi
+
+  log "Waiting for GARM to hold an exit message, every ${WATCH_INTERVAL_SECONDS}s, at most ${WATCH_MAX_ITERATIONS} times (0 = unbounded)..."
+  while :; do
+    if [[ -n "${GATE_INSTANCE}" ]]; then
+      names="$(printf '%s' "${GATE_INSTANCE}" | tr ', ' '\n')"
+    else
+      names="$(garm_runner_names)" || names=""
+    fi
+    while IFS= read -r name; do
+      [[ -n "${name}" ]] || continue
+      shown="$(garm-cli runner show "${name}" 2>/dev/null </dev/null | compact)"
+      if [[ "${shown}" == *runnerexitedwithcode* ]]; then
+        found="${name}"
+        break 2
+      fi
+    done <<< "${names}"
+    iterations=$(( iterations + 1 ))
+    (( WATCH_MAX_ITERATIONS == 0 || iterations < WATCH_MAX_ITERATIONS )) || break
+    sleep "${WATCH_INTERVAL_SECONDS}"
+  done
+  if [[ -z "${found}" ]]; then
+    bad "GARM holds no exit message for a runner of this scale set (last seen: $(printf '%s' "${names:-none}" | tr '\n' ' ')). Is the scale set enabled, with min-idle-runners ${EXIT_REPORT_MIN_IDLE_RUNNERS} and the extra_specs of Step 2?"
+    return 1
+  fi
+
+  detail="runnerexitedwithcode${shown#*runnerexitedwithcode}"
+  if [[ "${detail}" == "$(compact <<< "${want}")"* ]]; then
+    ok "garm-cli runner show ${found}: ${want}"
+  else
+    bad "garm-cli runner show ${found} has an exit message, but not '${want}'"
+  fi
+  # The entrypoint's last line is mkdir's complaint about the path below /dev/null.
+  if [[ "${detail}" == *lastoutput:*mkdir:*/dev/null* ]]; then
+    ok "the message carries the runner's last output (mkdir's error)"
+  else
+    bad "the message does not carry the runner's last output (expected mkdir's error about /dev/null); see 'garm-cli runner show ${found}'"
+  fi
+
+  # The watcher logs right after GARM has accepted the report.
+  sleep 1
+  if ! grep -qF 'command=CreateInstance' "${PROVIDER_LOG_FILE}" 2>/dev/null; then
+    # Preflight's own provider calls may have created the file, so its existence
+    # does not show that GARM's calls can write it.
+    log "skipped the provider log check: ${PROVIDER_LOG_FILE} holds nothing from GARM's provider calls, or $(id -un) cannot read it. The user GARM runs as must be able to write that file; check it as that user: grep \"reported the runner's exit\" ${PROVIDER_LOG_FILE}"
+  else
+    line="$(grep -F "status watcher: reported the runner's exit" "${PROVIDER_LOG_FILE}" | grep -F "instance=${found} " | tail -n 1)"
+    if [[ "${line}" == *"${want}"*"last output: "*"mkdir: "*"/dev/null"* ]]; then
+      ok "the provider log has the same exit for ${found}"
+    else
+      bad "${PROVIDER_LOG_FILE} has no line that reports the exit of ${found} with its exit code and last output"
+    fi
+  fi
+
+  echo
+  if [[ "${VERIFY_FAILED}" -eq 0 ]]; then
+    log "All checks PASSED for runner ${found}."
+  else
+    log "One or more checks FAILED for runner ${found}. See docs/live-gate.md's troubleshooting table."
+  fi
+  return "${VERIFY_FAILED}"
+}
+
 step_verify() {
+  if is_exit_report; then
+    step_verify_exit_report
+    return
+  fi
   log "=== Step 4 (a-d): verification against the live runner container ==="
   VERIFY_FAILED=0
 
@@ -3097,6 +3415,7 @@ step_verify() {
   verify_registry_mirror "${cid}"
   verify_tmpfs_delivery "${cid}"
   verify_symlink_compat "${cid}"
+  verify_host_gc_probe "${cid}"
 
   echo
   if [[ "${VERIFY_FAILED}" -eq 0 ]]; then
@@ -3112,6 +3431,10 @@ step_verify() {
 step_postjob() {
   log "=== Step 4 (e): post-job teardown check ==="
   VERIFY_FAILED=0
+  if is_exit_report; then
+    log "skipped: the --exit-report runner runs no job, and GARM keeps replacing it until the scale set is scaled to 0 (Cleanup)"
+    return 0
+  fi
 
   log "Confirm in the GitHub UI (Settings > Actions > Runners) that the"
   log "runner is gone. This script deliberately never asks for a GitHub"
@@ -3236,7 +3559,18 @@ step_cleanup() {
     image_cleanup_line="  # (release mode pulled ${RUNNER_IMAGE_REPO}@sha256:... by digest; 'docker image ls' / 'docker image rm' it by digest if you want the disk space back)"
   fi
   local target_cleanup
-  if [[ "${GARM_TARGET}" == "scaleset" ]]; then
+  if is_exit_report; then
+    local esid="${SCALESET_ID:-<SCALESET_ID>}"
+    target_cleanup="  # 1. Scale the scale set to zero and disable it FIRST: with min-idle-runners 1
+  #    GARM keeps replacing the runner that exited. Then remove the last runner and
+  #    delete the scale set.
+  garm-cli scaleset list --repo ${REPO:-<your-repo>}
+  garm-cli scaleset update ${esid} --min-idle-runners 0 --enabled=false
+  garm-cli scaleset runner list ${esid}
+  garm-cli runner rm <RUNNER_NAME>            # once per runner listed above
+  garm-cli scaleset runner list ${esid}       # repeat until no runners remain
+  garm-cli scaleset delete ${esid}"
+  elif [[ "${GARM_TARGET}" == "scaleset" ]]; then
     local sid="${SCALESET_ID:-<SCALESET_ID>}"
     target_cleanup="  # 1. Disable and delete the demo scale set (it must have no runners left)
   garm-cli scaleset list --repo ${REPO:-<your-repo>}
@@ -3319,7 +3653,7 @@ EOF
 usage() {
   cat <<'EOF'
 Usage: scripts/live-gate.sh [-y|--yes] [--from-source] [--version vX.Y.Z] [--pool] [--dind]
-                          [--non-jit] [--runner-image noble|resolute] [COMMAND]
+                          [--non-jit] [--exit-report] [--runner-image noble|resolute] [COMMAND]
 
 COMMAND (default: all):
   preflight   Step 0: environment checks; obtain the provider binary + runner image, generate demo config, smoke-test it
@@ -3347,6 +3681,11 @@ Flags:
                        with min-idle-runners 1 on a separate [[provider]] entry
                        with disable_jit_config = true. Requires --pool; not
                        combinable with --dind.
+  --exit-report       Gate the report of a runner that exits before it listens
+                       for jobs (GATE_EXIT_REPORT=1): a scale set with
+                       min-idle-runners 1 whose runner fails on purpose, with no
+                       job. Not combinable with --pool, --dind or --non-jit.
+                       Skipped for a provider release older than v0.3.0.
   --runner-image noble|resolute
                       Runner image to gate: Ubuntu 24.04 (default) or 26.04
                        (RUNNER_IMAGE_NAME=...). Release mode needs a release
@@ -3390,6 +3729,7 @@ while [[ $# -gt 0 ]]; do
     --pool) GARM_TARGET="pool"; EXPL_GARM_TARGET="pool"; shift ;;
     --dind) GATE_VARIANT="dind"; EXPL_GATE_VARIANT="dind"; shift ;;
     --non-jit) GATE_NON_JIT="1"; EXPL_GATE_NON_JIT="1"; shift ;;
+    --exit-report) GATE_EXIT_REPORT="1"; EXPL_GATE_EXIT_REPORT="1"; shift ;;
     --runner-image)
       [[ $# -ge 2 ]] || die "--runner-image requires an argument: noble or resolute"
       RUNNER_IMAGE_NAME="$2"
@@ -3425,6 +3765,7 @@ main() {
   esac
   validate_registry_gate
   validate_non_jit
+  validate_exit_report
   # In scale-set mode the scale set name is fixed up front, by preflight/all
   # (generating and saving one if needed) or by any command given an explicit
   # SCALESET_NAME, so every later step agrees from the start. Unlike the
