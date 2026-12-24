@@ -98,13 +98,14 @@ and the provider does not pass it to the runner.
   with reflink, or btrfs with kernel 5.18 or newer, installs are cheap. On others,
   every install copies the whole `node_modules` tree. See
   [package store installs](package-store-installs.md).
-- **Limited storage:** cache volumes are never deleted automatically, so plan to
-  reclaim them. See [How it works](how-it-works.md#caches).
-  [ADR-007](adr/ADR-007-host-cleanup.md) proposes automatic reclamation. Its
-  rounds run as a detached process, so when GARM runs in a container, start it
-  with an init (`docker run --init`, or `init: true` in Compose), as
-  [install](install.md) already advises for status reporting. Without one the
-  provider still works, but no reclamation round can run.
+- **Limited storage:** by default the provider reclaims no cache volume and no
+  image, so plan to do it by hand ([How it works](how-it-works.md#caches)) or
+  turn on [`[host_gc] mode = "act"`](#host-gc-rounds), which empties superseded
+  cache volumes and removes retired provider images. Host GC rounds run as a
+  detached process, so when GARM runs in a container, start it with an init
+  (`docker run --init`, or `init: true` in Compose), as [install](install.md)
+  already advises for status reporting. Without one the provider still works,
+  but no round can run.
 
 ## Disk space and the build cache
 

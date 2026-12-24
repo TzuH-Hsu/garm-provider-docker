@@ -253,13 +253,15 @@ a known init but does not reap orphans.
 ## The disk fills up
 
 **Cause.** Cache volumes (toolcache, pnpm store, externals, diagnostic logs)
-are never deleted automatically. A new `generation` or `pnpm_major` starts new
+are never deleted automatically, and with the default `[host_gc] mode = "log"`
+they are not emptied either. A new `generation` or `pnpm_major` starts new
 toolcache or pnpm store volumes beside the old ones, and every new runner
 image gets its own externals volume. Images pulled on the host
 and the daemon's build cache also grow.
 
 **Fix.** See [How it works: caches](how-it-works.md#caches) for reclaiming
-cache volumes, and
+cache volumes by hand, [`[host_gc] mode = "act"`](hosts.md#host-gc-rounds) for
+emptying superseded ones and removing retired provider images automatically, and
 [Disk space and the build cache](hosts.md#disk-space-and-the-build-cache) for
 the daemon's own limits. `docker system df -v` shows what uses the space.
 
