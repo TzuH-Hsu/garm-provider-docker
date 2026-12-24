@@ -15,10 +15,11 @@ import (
 )
 
 // exitWatchWindow is how long after its start a detached watcher keeps waiting for a
-// runner that never became idle to exit. It covers the image entrypoint's own waits,
-// whose failures come after the default timeout_seconds, and bounds how long a process
-// holding the instance token lives for a runner that never comes up (ADR-002, Status
-// reporting).
+// runner that never became idle to exit. It covers the image entrypoint's waits for the
+// credentials and for Docker, whose failures come after the default timeout_seconds, but
+// not all of the externals cache wait, which starts after them and can take 10 minutes
+// itself. It bounds how long a process holding the instance token lives for a runner that
+// never comes up (ADR-002, Status reporting).
 const exitWatchWindow = config.MaxStatusReportTimeoutSeconds * time.Second
 
 // runnerExitSettle is how long the detached watcher waits after a runner stopped before
