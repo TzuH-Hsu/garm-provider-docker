@@ -10,11 +10,33 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Fixed
+
+- The runner images have `npm` and `npx` in the runner's bundled Node again. The
+  base image deletes them, and the v0.2.18 images were the first with that base,
+  so a job that runs `pnpm/action-setup` without setting up Node.js first failed
+  there with `spawn npm ENOENT`. On the Noble image v6 of that action still needs
+  `actions/setup-node` before it, as with earlier releases, because the image's
+  Node 18 is too old for it. `corepack` in the bundled Node is not restored: use
+  `actions/setup-node`. The image build now fails when a documented tool is
+  missing, and the live gate runs `pnpm/action-setup`.
+
+### Changed
+
+- The runner 2.339.1 in the v0.2.18 images no longer bundles Node 20. Actions
+  that declare `node20` run on Node 24, and the old opt-out
+  `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` is gone. The v0.2.18 notes did not
+  say so.
+
 ## [0.2.18] - 2026-12-24
 
 Before you upgrade, check two things: `[dind_cache].trusted_events` accepts fewer
 events (see Security), and the runner images of earlier releases carry a runner
 version that GitHub retires by 2027-01-04 (see Changed).
+
+Known problem: in the runner images of this release, `pnpm/action-setup` fails
+with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
+`actions/setup-node` first, or use the images of a later release.
 
 ### Added
 
