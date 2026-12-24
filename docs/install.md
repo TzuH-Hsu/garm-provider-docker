@@ -187,8 +187,7 @@ you change its own `config.toml`.
    ```
 
    Calls already running finish with the old binary. A runner status watcher
-   started by the old binary also finishes on its own, within
-   `[status_report].timeout_seconds` plus about 25 seconds.
+   started by the old binary also finishes on its own, within about 11 minutes.
 5. **Re-pin the runner images.** Each release publishes runner images under
    its tag, and the live gate runs a release's binary with the runner images
    of the same tag. Look up the new digests
