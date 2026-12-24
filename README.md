@@ -52,8 +52,11 @@ through GARM v0.2.1 and v0.2.2 on `linux/amd64`; see
   job ends.
 - **Docker-in-Docker only when you ask for it.** `allowed_dind_modes` defaults
   to `["none"]`, so a pool cannot get a privileged sidecar until you widen it.
-- **Credentials stay off disk.** Runner credentials arrive through a
-  memory-backed `tmpfs`, not environment variables. The host Docker socket is
+- **Credentials are delivered in memory.** Just-in-time runner credentials
+  arrive through a memory-backed `tmpfs`, not environment variables, and are
+  never written to the container's writable layer. Pools without just-in-time
+  configuration and hosts with swap have
+  [exceptions](docs/how-it-works.md#credentials). The host Docker socket is
   never mounted into a job.
 - **Caches that survive between jobs.** Toolcache and pnpm store volumes persist
   per repository, and are never deleted automatically.
@@ -185,7 +188,9 @@ Keep these in mind too:
 - A host compromise reaches every job on the host, and GARM and its GitHub
   credentials if they run there. Keep high-value secrets off this host.
 - Jobs have passwordless `sudo` inside their own container, and outbound
-  network access by default.
+  network access by default. Even with `[network].internal = true` they reach
+  services on the host that listen on all interfaces; see
+  [traffic from jobs to the host](docs/hosts.md#traffic-from-jobs-to-the-host).
 - Jobs for the same repository share caches, so one job can affect a later one.
 - With the opt-in DinD image cache, a pool's later jobs also see the images an
   earlier job left in its daemon. Only jobs on a trusted ref carry this state
@@ -212,7 +217,8 @@ provider for my own private repositories, on the first row's setup.
 | Ubuntu 24.04 image | Last live-tested with v0.2.3 |
 | Container jobs in `privileged-sidecar` | Live-tested on a local build of the v0.2.13 code |
 | DinD image cache (`[dind_cache]`), `privileged-sidecar`, Ubuntu 26.04 image | Live-tested on local builds of the change before it was merged. Later changes to it are unit-tested only, and no published release or runner image with the cache was run. Not tested on a production pool |
-| Host GC rounds, `[host_gc] mode = "log"` (the default) | Live-tested on a local build of the change before it was merged, on the Ubuntu 26.04 image. No published release was run, and rounds under disk pressure and `host-gc run` from a timer are not tested |
+| Host GC rounds, `[host_gc] mode = "log"` (the default) | Live-tested on a local build of the change before it was merged, on the Ubuntu 26.04 image. No published release was run, and `host-gc run` from a timer is not tested |
+| Host GC rounds, `mode = "act"` (opt-in), and `hard_pressure_action = "refuse"` | Live-tested on a local build of the change before it was merged, with made-up controllers and the provider binary run by hand, including disk pressure and a full disk. Not tested for a controller that GARM knows, and no published release was run |
 | `linux/arm64` | Published, not tested end to end |
 | `sysbox-runc` | Unit tests only |
 | Pool with non-JIT runners (`disable_jit_config`), no webhook | Live-tested on a local build of the v0.2.13 code and a locally built runner image; GARM lists the runner as `pending` for its whole life |

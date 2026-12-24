@@ -20,6 +20,7 @@ For the live gate's own failures, see the troubleshooting table in
 - [A runner stays `pending` or `installing` in GARM](#a-runner-stays-pending-or-installing-in-garm)
 - [GARM in a container: slow creates, or zombie processes](#garm-in-a-container-slow-creates-or-zombie-processes)
 - [The disk fills up](#the-disk-fills-up)
+- [The disk is full and host GC cannot run](#the-disk-is-full-and-host-gc-cannot-run)
 <!-- /TOC -->
 
 ## Where the logs are
@@ -263,3 +264,52 @@ and the daemon's build cache also grow.
 cache volumes, and
 [Disk space and the build cache](hosts.md#disk-space-and-the-build-cache) for
 the daemon's own limits. `docker system df -v` shows what uses the space.
+
+## The disk is full and host GC cannot run
+
+**Symptom.** Creates fail with `no space left on device`, and the provider logs
+`host GC cannot run: Docker has no space left to create the container that
+claims a round`. `host-gc run` prints the same and exits 3, and `host-gc status`
+keeps showing a result from before the disk filled.
+
+**Cause.** A host GC round starts by creating a small container, its claim, so
+that two processes never run a round at once. With no space left for that
+container no round runs, so even `mode = "act"` frees nothing until there is
+some space again.
+
+**Fix.** Free the first space by hand. A few MB are enough for a round to start;
+free more if jobs are to run.
+
+1. See what is full: `docker info --format '{{.DockerRootDir}}'` prints Docker's
+   data directory. With the containerd image store, images and container layers
+   are in containerd's directory instead, `/var/lib/containerd` by default. Run
+   `df -h` and `df -i` on both; a filesystem with no inodes left gives the same
+   error.
+2. If something outside Docker on that filesystem can go, such as downloads or
+   old files of your own, start there.
+3. Remove a cache volume of this provider. List them, then remove one by its
+   exact name:
+
+   ```sh
+   docker volume ls --filter label=garm.docker/managed=true --filter label=garm.docker/cache=true
+   docker volume rm <volume>
+   ```
+
+   Docker refuses a volume that a container uses. The next job that needs a
+   removed cache fills it again; only a `garm-cache-diag-logs-*` volume holds
+   something that does not come back, the logs of past runners. Remove only
+   names that this list prints: other volumes on the host may hold data that
+   exists nowhere else.
+4. Or remove an image that you know nothing needs: `docker image ls` lists them
+   and `docker image rm <image>` removes one. Leave out `--force`: without it
+   Docker refuses an image that a container uses. The next job that needs a
+   removed image pulls it again. With the classic `overlay2` store this fails
+   with the same error while no space at all is left, so do one of the steps
+   above first.
+
+Then start a round, or wait for the next provider call to start one:
+`garm-provider-docker host-gc run --config <file> --controller <id>`
+([hosts](hosts.md#running-rounds-from-a-timer-optional) says where to find the
+ID). With `mode = "act"` it reclaims what is eligible; with `log` it only
+reports. To keep the disk from filling again, see
+[The disk fills up](#the-disk-fills-up).

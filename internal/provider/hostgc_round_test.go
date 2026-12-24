@@ -305,6 +305,31 @@ func TestRunHostGCOnceEdges(t *testing.T) {
 	}
 }
 
+func TestRunHostGCOnceSaysWhatToDoOnAFullDisk(t *testing.T) {
+	const advice = "Free some by hand"
+	run := func(t *testing.T, createErr error) string {
+		_, fake, _, _ := newHostGCProvider(t)
+		fake.PresentImages[pinnedTestRunner] = true
+		useFakeRoundClient(t, fake)
+		fake.CreateErr = createErr
+		var out bytes.Buffer
+		if code := RunHostGCOnce(writeHostGCConfig(t, ""), "c", &out); code != hostGCExitDaemon {
+			t.Fatalf("exit = %d, want %d", code, hostGCExitDaemon)
+		}
+		return out.String()
+	}
+	for store, noSpace := range noSpaceErrors {
+		t.Run(store, func(t *testing.T) {
+			if out := run(t, errors.New(noSpace)); !strings.Contains(out, noSpace) || !strings.Contains(out, "no round ran") || !strings.Contains(out, advice) {
+				t.Fatalf("output = %q, want the cause and what to do", out)
+			}
+		})
+	}
+	if out := run(t, errors.New("daemon busy")); strings.Contains(out, advice) {
+		t.Fatalf("output = %q names a full disk for another error", out)
+	}
+}
+
 func TestRunHostGCRoundRejectsBadRequests(t *testing.T) {
 	now := time.Now()
 	for name, req := range map[string]hostGCRoundRequest{

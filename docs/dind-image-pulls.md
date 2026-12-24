@@ -91,7 +91,8 @@ every DinD job would fail waiting for the daemon.
   still lists the mirror and pulls still succeed, they just bypass it. The symptom is a cold mirror and an
   access log with no pull requests. Use the host's LAN IP or a DNS name.
 - The host firewall must allow traffic from the job networks to the mirror's port. With
-  `[network].internal = true` the job network has no route out, so no mirror can be reached.
+  `[network].internal = true` a mirror at such an address cannot be reached, because the job network has no
+  route to it. Only the gateway address stays reachable.
 
 ## Alternatives and limits
 

@@ -29,9 +29,11 @@
 #        scrub-on-failure trap guards the phase so no failure path leaves
 #        credentials on the writable layer.
 #
-# Credentials never land on the container's disk-backed writable layer: they
-# stay resident on the memory-backed tmpfs, reached from the install dir only
-# through symlinks (ADR-002). Never echo/log credential file contents.
+# With JIT, credentials never land on the container's disk-backed writable
+# layer: they stay on the memory-backed tmpfs, reached from the install dir only
+# through symlinks (ADR-002). Without JIT they are on the writable layer from
+# config.sh until the move, and a SIGKILL in between leaves them there. The host
+# can swap tmpfs pages out. Never echo/log credential file contents.
 
 set -euo pipefail
 
@@ -321,7 +323,7 @@ prepare_workdir() {
 # install_jit_credentials points the runner install dir at the provider-
 # delivered credential files via SYMLINKS. The credential files themselves
 # stay resident on the memory-backed tmpfs — only the symlinks live on the
-# container's writable layer, so no credential ever lands on host-backed disk
+# container's writable layer, so this path never writes a credential there
 # (ADR-002). No config.sh, no --jitconfig. run.sh reads .runner /
 # .credentials / .credentials_rsaparams and follows the symlinks; the tmpfs
 # files are owned by (and readable by) the runner user the provider's delivery

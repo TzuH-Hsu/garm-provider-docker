@@ -47,12 +47,18 @@ func (r *hostGCRound) observe(ctx context.Context) {
 	}
 	r.reportInactive(ctx, l)
 	set := r.mergeProtection(ctx, l)
+	if len(l.failed) > 0 {
+		r.plan.noteSkipped(reclaimReadFailed)
+	} else if block := imageRemovalBlock(set); block != "" {
+		r.plan.noteSkipped("skipped:" + block)
+	}
 	r.decideVolumes(ctx, l, set)
 	r.decideImages(ctx, l, set)
 	r.sum.Set("records", len(l.records))
 	if len(l.records) > 0 {
 		r.logArgs = append(r.logArgs, "records_drop_command",
-			"docker volume prune -a --filter label="+spec.LabelResource+"="+hostgc.ResourceRecord)
+			fmt.Sprintf("docker volume prune -a --filter label=%s=%s --filter label=%s=%s",
+				spec.LabelResource, hostgc.ResourceRecord, spec.LabelControllerID, r.p.controllerID))
 	}
 }
 
@@ -175,6 +181,12 @@ func (r *hostGCRound) mergeProtection(ctx context.Context, l hostGCListings) hos
 	r.sum.Set("active_controllers", len(l.active))
 	r.sum.Set("provider_entries", set.Entries)
 	r.sum.Set("protection", set.Status)
+	for _, rec := range l.protections {
+		if lineages := rec.Protection.UnknownOS(); rec.Live(r.o.now) && len(lineages) > 0 {
+			slog.InfoContext(ctx, "host GC round: a provider entry has runner images of unknown OS; the toolcache and pnpm volumes of every OS in its generation and pnpm major stay until the images are pulled once or leave its config",
+				"controller", rec.ControllerID, "config_key", rec.ConfigKey, "images", lineages)
+		}
+	}
 
 	orphans := hostgc.OrphanProtections(l.protections, r.o.now)
 	ids := make([]container.Summary, 0, len(orphans))
@@ -202,7 +214,8 @@ func (r *hostGCRound) ownCacheVolumes(l hostGCListings) []hostgc.CacheVolume {
 
 // decideVolumes computes the volume decisions and writes their transition records,
 // only when every read succeeded and the protection set is safe. Log mode wipes
-// nothing; eligible volumes are counted (ADR-007, Volume wipes).
+// nothing and only counts the eligible volumes; act mode queues them for the guarded
+// step (ADR-007, Volume wipes).
 func (r *hostGCRound) decideVolumes(ctx context.Context, l hostGCListings, set hostgc.ProtectionSet) {
 	if len(l.failed) > 0 || set.Status != hostgc.ProtectionOK {
 		r.sum.Set("volumes", "log_only")
@@ -216,6 +229,9 @@ func (r *hostGCRound) decideVolumes(ctx context.Context, l hostGCListings, set h
 	written := 0
 	for _, d := range ds {
 		counts[d.State]++
+		if d.State == hostgc.VolumeEligible && r.acting() {
+			r.plan.vols = append(r.plan.vols, d)
+		}
 		if d.State != hostgc.VolumeProtected {
 			slog.DebugContext(ctx, "host GC round: volume", "volume", d.Volume.Name, "state", d.State, "since", d.Since, "write", d.Write)
 		}
@@ -233,13 +249,13 @@ func (r *hostGCRound) decideVolumes(ctx context.Context, l hostGCListings, set h
 	r.sum.Set("superseded", counts[hostgc.VolumeInGrace]+counts[hostgc.VolumeEligible])
 	r.sum.Set("in_grace", counts[hostgc.VolumeInGrace])
 	r.sum.Set("eligible", counts[hostgc.VolumeEligible])
-	r.sum.Set("wiped", 0)
 	r.sum.Set("shells", counts[hostgc.VolumeShell])
 	r.sum.Set("volume_records_written", written)
 }
 
 // decideImages computes the image decisions (ADR-007, Image removal). Log mode removes
-// nothing. A first sighting of an evidenced image is recorded only when every read
+// nothing; act mode queues the eligible images for the guarded step, unless the
+// protection set leaves an image's identity in doubt. A first sighting of an evidenced image is recorded only when every read
 // succeeded and the protection set is safe.
 func (r *hostGCRound) decideImages(ctx context.Context, l hostGCListings, set hostgc.ProtectionSet) {
 	if len(l.failed) > 0 {
@@ -252,12 +268,19 @@ func (r *hostGCRound) decideImages(ctx context.Context, l hostGCListings, set ho
 		Protected: set.ImageIDs, AllowUnpinned: set.AllowUnpinned[r.p.controllerID],
 		Now: r.o.now, Grace: h.ImageGrace(), EvidencedGrace: h.EvidencedImageGrace(), Keep: h.KeepPreviousImages,
 	})
+	block := imageRemovalBlock(set)
+	if rep.Blocked {
+		block = "allow_unpinned"
+	}
 	var untouched []string
 	for _, d := range rep.Decisions {
+		if d.Eligible && block == "" && r.acting() {
+			r.plan.images = append(r.plan.images, d)
+		}
 		slog.DebugContext(ctx, "host GC round: image", "image_id", d.Image.ID, "origin", d.Origin,
 			"refs", strings.Join(d.Refs, ","), "protected", d.Protected, "retired", d.Retired, "kept", d.Kept, "eligible", d.Eligible)
 		if d.Origin == hostgc.OriginUnknown && !d.Protected {
-			untouched = append(untouched, strings.Join(d.Image.RepoDigests, ","))
+			untouched = append(untouched, strings.Join(d.Image.DigestRefs(), ","))
 		}
 		if d.WriteSeen && set.Status == hostgc.ProtectionOK {
 			rec := hostgc.Record{Kind: hostgc.KindImageEvidencedSeen, ControllerID: r.p.controllerID, ImageID: d.Image.ID}
@@ -272,10 +295,9 @@ func (r *hostGCRound) decideImages(ctx context.Context, l hostGCListings, set ho
 	r.sum.Set("images_retired", rep.Retired)
 	r.sum.Set("images_kept", rep.Kept)
 	r.sum.Set("images_eligible", rep.Eligible)
-	r.sum.Set("images_removed", 0)
 	r.sum.Set("images_untouched", rep.Untouched)
-	if rep.Blocked {
-		r.sum.Set("images_blocked", "allow_unpinned")
+	if rep.Blocked || (block != "" && rep.Eligible > 0) {
+		r.plan.imagesBlocked = block
 	}
 	if len(untouched) > 0 {
 		r.notice(hostgc.NoticeUntouchedImages)
