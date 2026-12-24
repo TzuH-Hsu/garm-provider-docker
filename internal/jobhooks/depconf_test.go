@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 const (
@@ -256,6 +257,8 @@ func TestEntrypointRefusesAnEnvFileThatReplacesTheHook(t *testing.T) {
 		"an empty value":                {"ACTIONS_RUNNER_HOOK_JOB_STARTED=\n", mounted, true},
 		"a carriage return ends a line": {"LANG=C.UTF-8\r" + own + "\r", mounted, true},
 		"a byte order mark in front":    {"\ufeff" + own + "\n", mounted, true},
+		"UTF-16":                        {utf16LE("\ufeff" + own + "\n"), mounted, true},
+		"UTF-16 without a cache":        {utf16LE("\ufeff" + own + "\n"), none, false},
 		"no dependency cache":           {own + "\n", none, false},
 		"no file":                       {"-", mounted, false},
 		"an empty file":                 {"", mounted, false},
@@ -275,10 +278,20 @@ func TestEntrypointRefusesAnEnvFileThatReplacesTheHook(t *testing.T) {
 				return
 			}
 			r.wantCode(t, 1)
-			r.mustHave(t, "ACTIONS_RUNNER_HOOK_JOB_STARTED", file)
+			r.mustHave(t, "[entrypoint] ", "ACTIONS_RUNNER_HOOK_JOB_STARTED", file)
 			r.mustNotHave(t, "started\n")
 		})
 	}
+}
+
+// utf16LE encodes ASCII text and a byte order mark the way a Windows editor saves it.
+func utf16LE(s string) string {
+	var b strings.Builder
+	for _, u := range utf16.Encode([]rune(s)) {
+		b.WriteByte(byte(u))
+		b.WriteByte(byte(u >> 8))
+	}
+	return b.String()
 }
 
 // The entrypoint makes that check before it registers or starts a runner.

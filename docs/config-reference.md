@@ -1073,7 +1073,8 @@ with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache
   variables the runner applies over the container's: when that file sets
   `ACTIONS_RUNNER_HOOK_JOB_STARTED` and a dependency cache is mounted, the
   entrypoint exits with an error that names the file, and the runner never
-  starts. Remove the line from the image.
+  starts. Remove the line from the image. The same happens when the file holds a
+  NUL byte, as UTF-16 text does: save it as UTF-8.
 
 **When a pool gets no cache.** A create never fails because the cache cannot
 be used. It goes on without the mount and logs `dep_cache=ineligible` with one

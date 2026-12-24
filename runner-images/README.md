@@ -306,7 +306,8 @@ reason.
 
 Do not set `ACTIONS_RUNNER_HOOK_JOB_STARTED` in `/actions-runner/.env` in an image for a pool with `dep_cache`, not even
 in a comment. The runner applies that file over the container's variables, which would replace this hook, so on a runner
-with a dependency cache the entrypoint exits with an error that names the file.
+with a dependency cache the entrypoint exits with an error that names the file. It does the same when the file holds a
+NUL byte, as UTF-16 text does, because it cannot check such a file.
 
 Then the pre-check. For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory,
 not owned by the runner user, not readable, writable and searchable by it, or holds another user's entries where Go

@@ -354,10 +354,15 @@ write_dep_cache_conf() {
 # that file over the container's own, so an image built on this one could replace the
 # hook with the trust gate where the provider cannot see it (ADR-008). It looks for the
 # name anywhere in the file, and so does not depend on how the runner splits lines; a
-# comment that sets the variable counts too. No-op without a dependency cache.
+# comment that sets the variable counts too. The runner also reads UTF-16, in which that
+# search finds nothing, so a file with a NUL byte is refused as well. No-op without a
+# dependency cache.
 refuse_replaced_hook() {
-  local file="$1" name="ACTIONS_RUNNER_HOOK_JOB_STARTED" rc=0
+  local file="$1" name="ACTIONS_RUNNER_HOOK_JOB_STARTED" nuls rc=0
   [[ -n "${GARM_DEP_CACHE_DIR:-}" && -f "${file}" ]] || return 0
+  nuls="$(LC_ALL=C tr -dc '\000' <"${file}" | wc -c)" || nuls=""
+  [[ "${nuls}" =~ ^[[:space:]]*0$ ]] \
+    || fail "${file} holds a NUL byte, as UTF-16 text does, or could not be read, so it cannot be checked for ${name}; save it as UTF-8 in the image, or use a pool without dep_cache"
   grep -qF -- "${name}=" "${file}" || rc=$?
   case "${rc}" in
     0) fail "${file} sets ${name}, which replaces the hook with the dependency cache trust gate; remove that line from the image, or use a pool without dep_cache" ;;
