@@ -43,6 +43,18 @@ Each allocation, in every mode, takes one network from the daemon's
 expect. Exhausting them is a host-level limit, independent of runner and DinD
 resource limits.
 
+## Memory limits and swap
+
+`runner_memory` and `dind_memory` limit RAM. The provider sets no separate swap
+limit, so on a host with swap Docker lets the container use as much swap as its
+memory limit, on top of that limit
+([Docker's resource constraints](https://docs.docker.com/engine/containers/resource_constraints/)).
+With `runner_memory = "8GiB"` a runner can use 8 GiB of RAM and another 8 GiB of
+swap. A container without a memory limit has no swap limit either.
+
+Count the swap when you size a host, or turn swap off there. Turning it off also
+keeps [runner credentials](how-it-works.md#credentials) from being swapped to disk.
+
 ## Traffic from jobs to the host
 
 A job can connect to every service on the Docker host that listens on all
