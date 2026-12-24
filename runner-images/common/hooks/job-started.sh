@@ -46,66 +46,6 @@
 
 set -u
 
-readonly DAMAGE_EXIT=10
-readonly CHECK_TIMEOUT_SECONDS=30
-readonly KILL_AFTER_SECONDS=5
-readonly MAX_MESSAGE_BYTES=4096
-readonly TRUST_TIMEOUT_SECONDS=10
-readonly DEP_GATE_TIMEOUT_SECONDS=30
-readonly DEP_CACHE_TIMEOUT_SECONDS=10
-readonly DEP_GATE_EXIT=20
-readonly PROC_DIR=/proc
-readonly RUNNER_LISTENER=Runner.Listener
-readonly RUNNER_WORKER=Runner.Worker
-readonly MAX_ANCESTORS=64
-readonly KILL_SPIN_SECONDS=5
-
-hooks_dir="${BASH_SOURCE[0]%/*}"
-[ "$hooks_dir" = "${BASH_SOURCE[0]}" ] && hooks_dir=.
-dropin_dir="$hooks_dir/job-started.d"
-
-# Print s as a single safe token: lower-cased, limited to a small charset and
-# 32 characters, so an operator-supplied value can never start a workflow
-# command of its own or break the annotation line.
-safe_token() {
-  local s
-  s=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  s=${s:0:32}
-  printf '%s' "${s//[^a-z0-9_.-]/?}"
-}
-
-# Escape text for the data part of a workflow command, as the Actions toolkit
-# does: % first, then CR and LF. Afterwards the text has no line break, so it
-# cannot start a second command. The result is left in escaped: a refusal at the
-# trust gate prints an annotation too, and must not need a process for it.
-escape_data() {
-  escaped=${1//'%'/%25}
-  escaped=${escaped//$'\r'/%0D}
-  escaped=${escaped//$'\n'/%0A}
-}
-
-# Escape text for a property value (the title): data escapes plus : and ,.
-escape_property() {
-  escape_data "$1"
-  escaped=${escaped//:/%3A}
-  escaped=${escaped//,/%2C}
-}
-
-# 10-pnpm-store.sh -> pnpm-store
-check_label() {
-  local label=${1%.sh}
-  printf '%s' "${label#[0-9][0-9]-}"
-}
-
-# annotate LEVEL TITLE MESSAGE prints one escaped workflow command.
-annotate() {
-  local title escaped
-  escape_property "$2"
-  title=$escaped
-  escape_data "$3"
-  printf '::%s title=%s::%s\n' "$1" "$title" "$escaped"
-}
-
 # The dependency cache trust gate and pre-check (dep-cache.sh, ADR-008) also run
 # whatever GARM_JOB_HOOKS says: an untrusted job must not run on a cache the
 # repository's trusted jobs share because the checks are off, and the pre-check
@@ -131,7 +71,8 @@ annotate() {
 #      Runner.Worker. From then on, a hook that dies, whatever kills it, leaves a job
 #      that hangs and not one that goes on. That includes the kernel's OOM killer,
 #      for which the runner makes the hook a likelier victim than the Worker, and
-#      after which no trap runs.
+#      after which no trap runs. Until then a hook that dies fails open, so nothing
+#      that the stop does not need may stand in front of it.
 #   2. When the gate lets the job pass, the hook continues the Worker (SIGCONT).
 #   3. When it does not, the hook kills the Worker (SIGKILL), which also works on a
 #      stopped process, and returns only once it is dead.
@@ -139,12 +80,6 @@ annotate() {
 # memory or PIDs have run out, and bash ends a script at the first fork that fails.
 # The Worker reads this hook's output, so the hook prints nothing while it is stopped.
 # A runner whose settings say it has no gate never has its Worker stopped.
-#
-# After the gate, "dep-cache.sh precheck" runs under its own time limit, and nothing
-# it does refuses the job. Its output is parsed, never printed: only "Dependency
-# cache: redirected " followed by known tool names yields an annotation, and that
-# annotation is rebuilt from the validated names. Anything else is dropped. A
-# timeout, or the kill after it, prints one fixed line; any other status is ignored.
 # --- dep-cache.conf reader: keep identical in job-started.sh and dep-cache.sh ---
 # The runner entrypoint, as root and before the runner starts, writes the
 # provider's dependency cache settings to DEP_CACHE_CONF (ADR-008, Amendments):
@@ -209,6 +144,11 @@ read_dep_cache_conf() {
   [ "$i" -eq 1 ] && [ "$#" -eq 0 ]
 }
 # --- end of the dep-cache.conf reader ---
+
+readonly PROC_DIR=/proc
+readonly RUNNER_LISTENER=Runner.Listener
+readonly RUNNER_WORKER=Runner.Worker
+readonly MAX_ANCESTORS=64
 
 # proc_field PID NAME sets field to the first word of a line of the process's status
 # file, or to nothing when there is none. It starts no process.
@@ -292,6 +232,69 @@ stop_runner() {
   runner_stopped=1
 }
 
+# A signal that would end this script must not, from here until the Worker continues.
+trap : HUP INT TERM
+stop_failed=0
+if gate_may_refuse; then
+  stop_runner || stop_failed=1
+fi
+
+readonly DAMAGE_EXIT=10
+readonly CHECK_TIMEOUT_SECONDS=30
+readonly KILL_AFTER_SECONDS=5
+readonly MAX_MESSAGE_BYTES=4096
+readonly TRUST_TIMEOUT_SECONDS=10
+readonly DEP_GATE_TIMEOUT_SECONDS=30
+readonly DEP_CACHE_TIMEOUT_SECONDS=10
+readonly DEP_GATE_EXIT=20
+readonly KILL_SPIN_SECONDS=5
+
+hooks_dir="${BASH_SOURCE[0]%/*}"
+[ "$hooks_dir" = "${BASH_SOURCE[0]}" ] && hooks_dir=.
+dropin_dir="$hooks_dir/job-started.d"
+
+# Print s as a single safe token: lower-cased, limited to a small charset and
+# 32 characters, so an operator-supplied value can never start a workflow
+# command of its own or break the annotation line.
+safe_token() {
+  local s
+  s=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  s=${s:0:32}
+  printf '%s' "${s//[^a-z0-9_.-]/?}"
+}
+
+# Escape text for the data part of a workflow command, as the Actions toolkit
+# does: % first, then CR and LF. Afterwards the text has no line break, so it
+# cannot start a second command. The result is left in escaped: a refusal at the
+# trust gate prints an annotation too, and must not need a process for it.
+escape_data() {
+  escaped=${1//'%'/%25}
+  escaped=${escaped//$'\r'/%0D}
+  escaped=${escaped//$'\n'/%0A}
+}
+
+# Escape text for a property value (the title): data escapes plus : and ,.
+escape_property() {
+  escape_data "$1"
+  escaped=${escaped//:/%3A}
+  escaped=${escaped//,/%2C}
+}
+
+# 10-pnpm-store.sh -> pnpm-store
+check_label() {
+  local label=${1%.sh}
+  printf '%s' "${label#[0-9][0-9]-}"
+}
+
+# annotate LEVEL TITLE MESSAGE prints one escaped workflow command.
+annotate() {
+  local title escaped
+  escape_property "$2"
+  title=$escaped
+  escape_data "$3"
+  printf '::%s title=%s::%s\n' "$1" "$title" "$escaped"
+}
+
 # continue_runner lets them go on, if stop_runner stopped them.
 continue_runner() {
   [ "$runner_stopped" -eq 1 ] || return 0
@@ -349,14 +352,10 @@ stop_untrusted() {
 }
 
 # From here until the gate has let the job pass, this script must not end in any
-# other way than through stop_untrusted: not by an unexpected error, and not by a
-# signal it can catch, which would leave the job to the runner's step conditions or
-# hanging. Nothing that starts a process may come before the runner is stopped.
+# other way than through stop_untrusted: an unexpected error would leave the job to the
+# runner's step conditions or hanging.
 trap 'stop_untrusted check_failed' EXIT
-trap : HUP INT TERM
-if gate_may_refuse; then
-  stop_runner || stop_untrusted check_failed
-fi
+[ "$stop_failed" -eq 0 ] || stop_untrusted check_failed
 
 have_timeout=0
 command -v timeout >/dev/null 2>&1 && have_timeout=1
@@ -395,6 +394,7 @@ if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allo
     stop_untrusted "$dep_reason"
   fi
 fi
+
 continue_runner
 trap - EXIT HUP INT TERM
 
@@ -417,6 +417,11 @@ if [ -f "$hooks_dir/slot-trust.sh" ]; then
   esac
 fi
 
+# After the gate, "dep-cache.sh precheck" runs under its own time limit, and nothing
+# it does refuses the job. Its output is parsed, never printed: only "Dependency
+# cache: redirected " followed by known tool names yields an annotation, and that
+# annotation is rebuilt from the validated names. Anything else is dropped. A
+# timeout, or the kill after it, prints one fixed line; any other status is ignored.
 if [ -f "$hooks_dir/dep-cache.sh" ]; then
   run_dep_cache precheck "$DEP_CACHE_TIMEOUT_SECONDS"
   case "$dep_rc" in

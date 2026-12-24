@@ -1011,11 +1011,11 @@ itself. Any other job is refused.
 
 Before it decides, the hook stops (`SIGSTOP`) the runner's `Runner.Worker`, the
 process that would run the job's steps. It continues the Worker only for a job
-that passes, and kills it for one that is refused. So once the hook runs, no
-step of a refused job runs, whatever its condition: not `actions/checkout`, not
-a step with `if: always()`, not the `pre:` script of an action. GitHub shows the
-job as failed within seconds, with this annotation and without step logs, and
-GARM removes the runner as after any job:
+that passes, and kills it for one that is refused. So once the hook has stopped
+the Worker, no step of a refused job runs, whatever its condition: not
+`actions/checkout`, not a step with `if: always()`, not the `pre:` script of an
+action. GitHub shows the job as failed within seconds, with this annotation and
+without step logs, and GARM removes the runner as after any job:
 
 ```text
 Dependency cache trust gate: This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted (<reason>), so the runner ends it before its first step, whatever the steps' conditions are. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.

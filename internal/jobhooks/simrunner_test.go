@@ -477,7 +477,8 @@ func TestTheGateRefusesWhenTheDispatcherBreaks(t *testing.T) {
 
 // Lines of the dispatcher in front of which the tests put a fault.
 const (
-	beforeEverything  = "readonly DAMAGE_EXIT=10\n"
+	beforeEverything  = "set -u\n"
+	rightAfterTheStop = "readonly DAMAGE_EXIT=10\n"
 	beforeTheSettings = "read_dep_cache_conf || stop_untrusted config\n"
 	beforeTheRefusal  = "    stop_untrusted \"$dep_reason\"\n"
 	inTheRefusal      = "  trap '' HUP INT PIPE TERM\n"
@@ -517,6 +518,7 @@ func TestAKilledHookLeavesNoRunningWorker(t *testing.T) {
 		"while the gate decides":             {"", simOptions{killAt: "deciding"}},
 		"with a process in between":          {"", simOptions{killAt: "deciding", wrapper: true}},
 		"without a known Listener":           {"", simOptions{killAt: "deciding", listener: "something-else"}},
+		"right after the stop":               {rightAfterTheStop, simOptions{dies: true}},
 		"before it has read the settings":    {beforeTheSettings, simOptions{dies: true}},
 		"after the gate refused the job":     {beforeTheRefusal, simOptions{dies: true}},
 		"in the middle of the refusal":       {inTheRefusal, simOptions{dies: true}},
@@ -535,13 +537,35 @@ func TestAKilledHookLeavesNoRunningWorker(t *testing.T) {
 	}
 }
 
+// The same holds when there is no settings file, so that nothing says whether the runner
+// has a gate.
+func TestAKilledHookWithoutSettingsLeavesNoRunningWorker(t *testing.T) {
+	d, env := stageRefusal(t)
+	mustRemove(t, confPathFor(d))
+	inject(t, d, "kill -KILL $$\n", beforeTheSettings)
+	if r := runJobWith(t, d, env, simOptions{dies: true}); len(r.steps) != 0 || !r.frozen {
+		t.Errorf("steps %v, Worker stopped: %v; want no step and a stopped Worker\n%s", r.steps, r.frozen, r.out)
+	}
+}
+
+// A hook that may not stop the runner's processes cannot keep the job from going on
+// while it decides, so it refuses the job.
+func TestTheGateRefusesWhenItCannotStopTheWorker(t *testing.T) {
+	_, env := gateEnv(t)
+	d, _ := stageDepCache(t, "exit 0\n")
+	inject(t, d, "kill() { [ \"$1\" != -STOP ] || return 1; builtin kill \"$@\"; }\n", beforeEverything)
+	runJob(t, d, env).mustBeRefused(t, depGateAnnotation("check_failed"))
+}
+
+// noFork keeps a script from starting processes, as when PIDs have run out.
+const noFork = "ulimit -u 1\n"
+
 // When the hook can start no process, because PIDs or memory have run out, it must
 // still end the job. Bash ends the script at the first fork that fails.
 func TestTheGateRefusesWithoutBeingAbleToFork(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("the process limit does not apply to root")
 	}
-	const noFork = "ulimit -u 1\n"
 	for name, tt := range map[string]struct{ line, reason string }{
 		"from the start":                  {beforeEverything, "check_failed"},
 		"before it has read the settings": {beforeTheSettings, "check_failed"},
