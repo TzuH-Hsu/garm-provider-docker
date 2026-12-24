@@ -25,6 +25,9 @@ Earlier versions are described on the
 - `DeleteInstance` no longer fails with `removal of container ... is already in
   progress` when an orphan sweep is removing the same container. It waits up to 15
   seconds for that removal to finish.
+- The orphan sweep no longer removes the network and volumes of a create that
+  took over the instance name just after the sweep found the old allocation
+  abandoned. It removes only the allocation it looked at.
 
 ## [0.2.19] - 2026-12-24
 

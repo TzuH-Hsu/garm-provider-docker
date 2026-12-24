@@ -311,7 +311,7 @@ const (
 	// teardownModeExact removes only resources carrying one create-nonce (Rollback).
 	teardownModeExact teardownMode = iota
 	// teardownModeGeneration removes each instance's generation as of teardown start or,
-	// if it had no claim network then, its leftovers (TeardownAllocation).
+	// if it had no claim network then, its leftovers (TeardownAllocation, SweepOrphans).
 	teardownModeGeneration
 	// teardownModeAll ignores the create-nonce (TeardownAll).
 	teardownModeAll
@@ -328,8 +328,8 @@ type teardownScope struct {
 	exact string
 
 	// captured maps instance name to the create-nonce its claim network held at
-	// teardown start, in teardownModeGeneration. It is fixed then, so a later claim
-	// under a new nonce is never authorized for removal.
+	// teardown start, or that the sweep judged, in teardownModeGeneration. It is fixed
+	// then, so a later claim under a new nonce is never authorized for removal.
 	captured map[string]string
 
 	// reportOnDelete asks removeContainers to log stopped runners' exits and DinD
@@ -406,12 +406,19 @@ func (m *Manager) liveClaimNonce(ctx context.Context, instanceName string) (stri
 	if err != nil {
 		return "", false, fmt.Errorf("failed to read live claim nonce for %q: %w", instanceName, err)
 	}
-	for _, n := range list {
+	nonce, live := m.claimNonceIn(list)
+	return nonce, live, nil
+}
+
+// claimNonceIn returns the create-nonce of the claim network in one instance's networks.
+// The bool reports whether there is one.
+func (m *Manager) claimNonceIn(networks []network.Summary) (string, bool) {
+	for _, n := range networks {
 		if spec.MatchesPredicate(n.Labels, m.controllerID) && n.Labels[spec.LabelResource] == spec.ResourceJobNetwork {
-			return n.Labels[spec.LabelCreateNonce], true, nil
+			return n.Labels[spec.LabelCreateNonce], true
 		}
 	}
-	return "", false, nil
+	return "", false
 }
 
 // roleRank orders containers for teardown: runner, DinD sidecar, anything else, and a

@@ -120,6 +120,8 @@ func (m *Manager) sweepInstance(ctx context.Context, instanceName string) (bool,
 		}
 	}
 
+	claimNonce, claimed := m.claimNonceIn(networks)
+
 	if !hasResource {
 		return false, nil // nothing for this instance name
 	}
@@ -134,7 +136,9 @@ func (m *Manager) sweepInstance(ctx context.Context, instanceName string) (bool,
 		// It exited on its own and GARM has not deleted it: record why while the
 		// container still holds its exit state and logs.
 		m.reportExitedRunner(ctx, latestExited, containers)
-		return m.TeardownAllocation(ctx, instanceName)
+		// The runner is what was judged. If an earlier removal of it failed but that of
+		// its network did not, the claim network is a newer create's.
+		return m.teardownJudged(ctx, instanceName, latestExited.summary.Labels[spec.LabelCreateNonce], claimed)
 	}
 
 	// No runner with an exit time: an in-flight or never-completed create, whose
@@ -152,7 +156,19 @@ func (m *Manager) sweepInstance(ctx context.Context, instanceName string) (bool,
 			"instance", instanceName, "deadline", m.inflightGrace)
 	}
 
-	return m.TeardownAllocation(ctx, instanceName)
+	return m.teardownJudged(ctx, instanceName, claimNonce, claimed)
+}
+
+// teardownJudged tears down the generation of instanceName that the sweep judged: nonce,
+// or, if the sweep saw no claim network, every leftover that no live claim covers.
+// TeardownAllocation would read the claim nonce again, and a create that claimed the name
+// after the sweep's decision would lose its resources (ADR-004, Teardown scope).
+func (m *Manager) teardownJudged(ctx context.Context, instanceName, nonce string, claimed bool) (bool, error) {
+	scope := &teardownScope{m: m, mode: teardownModeGeneration}
+	if claimed {
+		scope.captured = map[string]string{instanceName: nonce}
+	}
+	return m.runTeardown(ctx, m.instanceScopedFilter(instanceName), scope)
 }
 
 // isActiveRunnerState reports whether the daemon still holds a runner in state as live.

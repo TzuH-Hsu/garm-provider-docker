@@ -3,11 +3,15 @@ package topology
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/errdefs"
+
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 )
 
 // TestSweepSkipsLiveRunnerInAnyState pins that a runner the daemon still holds as
@@ -82,5 +86,66 @@ func TestSweepAgesAllocationWhenRunnerAlreadyGone(t *testing.T) {
 	}
 	if countNetworks(t, spy.FakeClient) != 0 {
 		t.Error("sweep left the allocation of a runner that is already gone")
+	}
+}
+
+// logsHookClient runs onLogs once, when the sweep reads an exited runner's log tail:
+// after it decided to tear the allocation down and before the teardown starts.
+type logsHookClient struct {
+	*docker.FakeClient
+	onLogs func()
+}
+
+func (c *logsHookClient) ContainerLogs(ctx context.Context, id string, opts container.LogsOptions) (io.ReadCloser, error) {
+	if fn := c.onLogs; fn != nil {
+		c.onLogs = nil
+		fn()
+	}
+	return c.FakeClient.ContainerLogs(ctx, id, opts)
+}
+
+// TestSweepSparesACreateThatTookOverTheName: after the sweep's decision, DeleteInstance
+// removes the old allocation and a new create claims its name. The sweep judged only the
+// old generation, so the create in progress must keep its resources.
+func TestSweepSparesACreateThatTookOverTheName(t *testing.T) {
+	ctx := context.Background()
+	peer, fake := newManager(t)
+	old := time.Now().Add(-time.Hour)
+	seedNetworkFor(t, fake, testControllerID, "job-1", old, "old")
+	seedWorkspaceVolumeFor(t, fake, testControllerID, "job-1", old, "old")
+	fake.SetFinishedAt(seedRunnerFor(t, fake, testControllerID, "job-1", old, "old", "exited"), old)
+
+	cli := &logsHookClient{FakeClient: fake, onLogs: func() {
+		if _, err := peer.TeardownAllocation(ctx, "job-1"); err != nil {
+			t.Errorf("DeleteInstance's teardown: %v", err)
+		}
+		if _, dup, err := peer.CreateClaimNetwork(ctx, identityFor("job-1"), "new", false); dup != nil || err != nil {
+			t.Errorf("the new claim: %v, %v", dup, err)
+		}
+		if err := peer.CreateWorkspaceVolume(ctx, identityFor("job-1"), "new"); err != nil {
+			t.Errorf("the new workspace: %v", err)
+		}
+	}}
+	if err := New(cli, testControllerID).SweepOrphans(ctx); err != nil {
+		t.Fatalf("SweepOrphans returned unexpected error: %v", err)
+	}
+	if n, v := countNetworks(t, fake), countVolumes(t, fake); n != 1 || v != 1 {
+		t.Errorf("the sweep removed a create in progress: %d networks and %d volumes left, want 1 and 1", n, v)
+	}
+}
+
+// TestSweepRemovesAnOldRunnerBesideANewerClaim: the runner of an older generation, whose
+// removal failed while its network's did not, goes without the newer claim.
+func TestSweepRemovesAnOldRunnerBesideANewerClaim(t *testing.T) {
+	m, fake := newManager(t)
+	old := time.Now().Add(-time.Hour)
+	fake.SetFinishedAt(seedRunnerFor(t, fake, testControllerID, "job-1", old, "old", "exited"), old)
+	seedNetworkFor(t, fake, testControllerID, "job-1", time.Now(), "new")
+
+	if err := m.SweepOrphans(context.Background()); err != nil {
+		t.Fatalf("SweepOrphans returned unexpected error: %v", err)
+	}
+	if c, n := countContainers(t, fake), countNetworks(t, fake); c != 0 || n != 1 {
+		t.Errorf("%d containers and %d networks left, want 0 and 1", c, n)
 	}
 }
