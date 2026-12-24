@@ -10,8 +10,40 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
-Before you upgrade: `extra_specs.extra_env` can no longer set some variables
-that steer the runner's shell and interpreters (see Security).
+### Security
+
+- On pools with `disable_jit_config`, the runner image passed the registration
+  token to the runner's `config.sh` as a command-line argument, which every local
+  user of the Docker host could read for the seconds that registration takes. The
+  token can register more runners in the same scope while it is valid. It is now
+  passed in that process's environment, which only root and a user with the
+  runner's UID and GID can read. Pools with just-in-time configuration, the
+  default, and scale sets never used this token. Low severity: it takes a local
+  account on the host. If you use such pools, update the runner image.
+
+## [0.3.0] - 2026-12-25
+
+**Before you upgrade:** check every pool and scale set whose `extra_specs` sets
+`extra_env`. If one sets a variable listed under Security below, its creates
+fail after the upgrade until you remove the variable. A custom runner image
+also needs GNU `find` for the diagnostic-log prune, and the reworded entrypoint
+errors need the runner images of this release.
+
+### Security
+
+- **Breaking for some pools:** `extra_specs.extra_env` can no longer set
+  `SHELLOPTS`, `BASHOPTS`, `PS4`, `DOTNET_STARTUP_HOOKS`, `PYTHONPATH`,
+  `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONPLATLIBDIR` or
+  `PYTHONPYCACHEPREFIX`, in upper or lower case, even when `[extra_specs].allowed_env`
+  lists the name. They change how the runner's shell and interpreters start or
+  where they load code from. Other `PYTHON*` names, such as
+  `PYTHONUNBUFFERED`, work as before.
+- **Upgrading:** only a pool or scale set whose `extra_env` sets one of these
+  names is affected, which until now needed the name in `allowed_env`. Its
+  creates fail after the upgrade with an error that names the variable; deletes
+  and other pools are not affected, and the provider config itself still loads.
+  Remove the variable from the pool's `extra_specs` before you upgrade, and set
+  it in the workflow instead.
 
 ### Added
 
@@ -66,30 +98,6 @@ that steer the runner's shell and interpreters (see Security).
   under very busy writers), the disk is still listed twice, as before. The
   pressure level does not change
   ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)).
-
-### Security
-
-- **Breaking for some pools:** `extra_specs.extra_env` can no longer set
-  `SHELLOPTS`, `BASHOPTS`, `PS4`, `DOTNET_STARTUP_HOOKS`, `PYTHONPATH`,
-  `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONPLATLIBDIR` or
-  `PYTHONPYCACHEPREFIX`, in upper or lower case, even when `[extra_specs].allowed_env`
-  lists the name. They change how the runner's shell and interpreters start or
-  where they load code from. Other `PYTHON*` names, such as
-  `PYTHONUNBUFFERED`, work as before.
-- **Upgrading:** only a pool or scale set whose `extra_env` sets one of these
-  names is affected, which until now needed the name in `allowed_env`. Its
-  creates fail after the upgrade with an error that names the variable; deletes
-  and other pools are not affected, and the provider config itself still loads.
-  Remove the variable from the pool's `extra_specs` before you upgrade, and set
-  it in the workflow instead.
-- On pools with `disable_jit_config`, the runner image passed the registration
-  token to the runner's `config.sh` as a command-line argument, which every local
-  user of the Docker host could read for the seconds that registration takes. The
-  token can register more runners in the same scope while it is valid. It is now
-  passed in that process's environment, which only root and a user with the
-  runner's UID and GID can read. Pools with just-in-time configuration, the
-  default, and scale sets never used this token. Low severity: it takes a local
-  account on the host. If you use such pools, update the runner image.
 
 ## [0.2.19] - 2026-12-24
 
@@ -532,7 +540,8 @@ with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.19...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.19...v0.3.0
 [0.2.19]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...v0.2.19
 [0.2.18]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...v0.2.17
