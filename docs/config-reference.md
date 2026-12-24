@@ -1114,6 +1114,15 @@ Every workflow that runs on a `dep_cache` pool needs:
 | `actions/setup-go` | `cache: false` | It restores its archive over the read-only module directories, which fails as a miss, and its post step uploads the whole persistent cache. |
 | `actions/cache` | no step whose `path` is inside `path` or names `GOMODCACHE` or `GOCACHE` | Same as a setup action's cache. |
 | any step | no `go clean -modcache` or `go clean -cache` | Empties the cache under the repository's concurrent jobs; Go builds running at that moment can fail. |
+| `go test` of anything outside the module, such as a database, an API or another container | `-count=1` | The test can pass without running; see below. |
+
+`GOCACHE` holds test results as well as builds, so they persist across jobs
+too. When the package, the flags, and the files in the module and the
+environment variables that the test read have not changed, `go test ./...`
+prints the earlier job's result, marked `(cached)`, and does not run the test.
+Go cannot see that a service the test talks to has changed or is down. Run
+such tests with `go test -count=1`, which never uses a cached result. Unit
+tests that depend only on the module need nothing.
 
 [How it works](how-it-works.md#dependency-cache-experimental) has the check
 that finds a workflow that missed one.

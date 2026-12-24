@@ -25,7 +25,9 @@ Earlier versions are described on the
   rounds in `act` mode empty superseded volumes and warn when they pile up;
   those in their current epoch stay while a runner image is not pulled yet. A
   create that cannot use the cache goes on without it and logs the reason.
-  Workflows on such a pool need `cache: false` on `actions/setup-go`; see
+  Workflows on such a pool need `cache: false` on `actions/setup-go`, and
+  `-count=1` on Go tests of external services, because `GOCACHE` keeps test
+  results as well; see
   [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
   `pip`, `uv` and `npm` are specified but rejected in this release.
 - A trust gate for the dependency cache. On a trusted-tier `dep_cache` pool,

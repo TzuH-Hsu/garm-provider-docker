@@ -708,6 +708,7 @@ These are requirements on every workflow that runs on a pool with `dep_cache`:
 | `astral-sh/setup-uv` | v7 or later; no `enable-cache: true`; no `cache-local-path` pointing into the volume with caching on. On v6 and earlier: `cache-local-path: <path>/uv` with caching off | v7+ with `enable-cache: true`: harmless to the volume (it uses a job-local directory), but the job is uncached. v6 and earlier with default inputs: uv silently uses `$HOME/.cache/uv`, uncached. `cache-local-path` into the volume with caching on and `prune-cache: true` (the default from v4 through v8.3.2): `uv cache prune --ci --force` on the shared cache | yes |
 | `actions/cache` | no step whose `path` is inside the volume or names `GOMODCACHE`, `GOCACHE`, `PIP_CACHE_DIR`, `~/.npm` or uv's cache | same as a setup action's cache | no |
 | any step | no `go clean -modcache`, `go clean -cache`, `uv cache clean`, `uv cache prune`, `pip cache purge`, `npm cache verify` (`npm cache clean --force` only removes the job's symlink and is safe) | empties the cache under concurrent jobs of the repository; Go builds running at that moment can fail | yes (`go clean -modcache`) |
+| `go test` of anything outside the module | `-count=1` | `GOCACHE` keeps test results too, and Go does not see external services, so the test can pass as `(cached)` without running | no |
 
 - **The limit.** A `setup-*` action cannot tell that its cache directory is already persistent. The runner sets
   the cache variables after the job's environment (fact 1), so the provider cannot redirect or switch off one

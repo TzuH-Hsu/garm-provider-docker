@@ -165,11 +165,12 @@ that runs on a `dep_cache` pool needs:
 | `actions/setup-go` | `cache: false` |
 | `actions/cache` | no step whose `path` is inside the dependency cache or names `GOMODCACHE` or `GOCACHE` |
 | any step | no `go clean -modcache` or `go clean -cache` |
+| `go test` of anything outside the module, such as a database or an API | `-count=1`, or the test can pass as `(cached)` without running ([why](config-reference.md#dep_cache-dependency-cache-experimental)) |
 
-A workflow that misses one still passes, but downloads the archive it does not
-need and may upload the whole persistent cache to GitHub. The provider cannot
-see step inputs, so the check is on the result. With a token that has
-`actions:read`:
+A workflow that misses one of the first two still passes, but downloads the
+archive it does not need and may upload the whole persistent cache to GitHub.
+The provider cannot see step inputs, so the check is on the result. With a
+token that has `actions:read`:
 
 ```sh
 gh cache list --repo <owner>/<repo>
