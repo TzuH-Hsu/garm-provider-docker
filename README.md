@@ -43,7 +43,8 @@ every job.
 
 **Status:** pre-1.0, with one maintainer. The live gate runs real GitHub jobs
 through GARM v0.2.1 and v0.2.2 on `linux/amd64`; see
-[verification status](#verification-status).
+[verification status](#verification-status). It runs Linux runners for GitHub;
+Gitea is not supported.
 
 ## Highlights
 
@@ -115,6 +116,9 @@ curl -fsSLO "$BASE/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
+On an arm64 host, use `linux_arm64` here and below, and `--os-arch arm64` in
+step 4.
+
 Releases from v0.2.13 on also carry signed build provenance, attached as a
 `.sigstore.json` file; earlier releases have none. Before you install the
 binary, use the [GitHub CLI](https://cli.github.com/) to check that this
@@ -128,7 +132,10 @@ gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \
 ```
 
 Keep the last two flags: with `--repo` alone, the command accepts an
-attestation from any workflow and any ref in the repository. If both checks
+attestation from any workflow and any ref in the repository. The command needs
+`gh auth login`. On a machine without a login, download the attestation with
+`curl -fsSLO "$BASE/garm-provider-docker_${VERSION}.sigstore.json"` and add
+`--bundle "garm-provider-docker_${VERSION}.sigstore.json"`. If both checks
 pass, install the binary:
 
 ```sh
@@ -137,18 +144,25 @@ sudo install -D -m 0755 "garm-provider-docker_${VERSION}_linux_amd64" \
 ```
 
 **2. Write the provider config.** A pinned runner image is the only required
-setting. Everything else has a default.
+setting. Everything else has a default. Look up the digest of the image with
+the same tag as the binary:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-runner-resolute:latest
+docker buildx imagetools inspect "ghcr.io/tzuh-hsu/garm-runner-resolute:${VERSION}" \
+  --format '{{.Manifest.Digest}}'
 ```
 
 ```toml
 # /etc/garm/garm-provider-docker.toml
-runner_image = "ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:<digest>"
+runner_image = "ghcr.io/tzuh-hsu/garm-runner-resolute@<digest>"   # the printed sha256:... value
 ```
 
+Pull it now with `docker pull` and the same reference. It is about 1 GB to
+download, and otherwise the first job waits for it. You can also
+[check the config](docs/install.md#check-the-installed-version) without GARM.
+
 **3. Register it in GARM's `config.toml`,** then restart GARM.
+`garm-cli provider list` should then show `docker_local`.
 
 ```toml
 [[provider]]
@@ -162,8 +176,9 @@ runner_image = "ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:<digest>"
     interface_version = "v0.1.0"
 ```
 
-**4. Create a scale set.** `--image` and `--flavor` are required by `garm-cli`
-but ignored by this provider.
+**4. Create a scale set.** `<repo>` is the `owner/name` or ID of a repository
+you added to GARM. `--image` and `--flavor` are required by `garm-cli` but
+ignored by this provider.
 
 ```sh
 garm-cli scaleset add --repo <repo> --provider-name docker_local \
@@ -172,7 +187,8 @@ garm-cli scaleset add --repo <repo> --provider-name docker_local \
   --os-type linux --os-arch amd64 --enabled
 ```
 
-**5. Use it in a workflow** with `runs-on: docker-runners`.
+**5. Use it in a workflow** with `runs-on: docker-runners`. If no runner picks
+up the job, see [Troubleshooting](docs/troubleshooting.md).
 
 Running GARM in a container, or choosing another way to install? See
 [Installation](docs/install.md).
@@ -233,7 +249,8 @@ provider for my own private repositories, on the first row's setup.
 
 ## Compatibility
 
-Use `interface_version = "v0.1.0"` on GARM v0.2.1 and earlier. GARM v0.2.1 has a
+The live gate has run only on GARM v0.2.1 and v0.2.2. Use
+`interface_version = "v0.1.0"` on GARM v0.2.1 and earlier. GARM v0.2.1 has a
 bug in its v0.1.1 `ListInstances` wrapper, fixed by
 [cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878) in GARM v0.2.2.
 The provider supports both interface versions. The live gate still registers
