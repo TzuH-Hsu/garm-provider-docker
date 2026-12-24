@@ -31,11 +31,13 @@ The provider image cannot run as a container. GARM executes a filesystem path
 and has no way to run an image, and the image's non-root user could not open
 the host's Docker socket. The image is only a way to get the binary without a
 Go toolchain. A tag can be moved, so look up the digest of the release's tag
-and copy from that digest:
+and copy from that digest. Run the commands as a user who may write to GARM's
+provider directory, usually root:
 
 ```sh
 docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-provider-docker:<tag> \
   --format '{{.Manifest.Digest}}'
+mkdir -p /opt/garm/providers.d
 cid="$(docker create ghcr.io/tzuh-hsu/garm-provider-docker@sha256:<digest>)"
 docker cp "${cid}:/garm-provider-docker" /opt/garm/providers.d/garm-provider-docker
 docker rm "${cid}"
