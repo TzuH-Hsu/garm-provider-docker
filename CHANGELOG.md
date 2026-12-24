@@ -10,6 +10,19 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-24
+
+This release repairs the runner images of v0.2.18. The provider itself has not
+changed. If you use the runner images, move `runner_image` and every flavor to
+the images of this release.
+
+### Changed
+
+- The runner 2.339.1 in the v0.2.18 images no longer bundles Node 20. Actions
+  that declare `node20` run on Node 24, and the old opt-out
+  `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` is gone. The v0.2.18 notes did not
+  say so.
+
 ### Fixed
 
 - The runner images have `npm` and `npx` in the runner's bundled Node again. The
@@ -21,13 +34,6 @@ Earlier versions are described on the
   `actions/setup-node`. The image build now fails when a documented tool is
   missing, and the live gate runs `pnpm/action-setup`.
 
-### Changed
-
-- The runner 2.339.1 in the v0.2.18 images no longer bundles Node 20. Actions
-  that declare `node20` run on Node 24, and the old opt-out
-  `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` is gone. The v0.2.18 notes did not
-  say so.
-
 ## [0.2.18] - 2026-12-24
 
 Before you upgrade, check two things: `[dind_cache].trusted_events` accepts fewer
@@ -36,7 +42,7 @@ version that GitHub retires by 2027-01-04 (see Changed).
 
 Known problem: in the runner images of this release, `pnpm/action-setup` fails
 with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
-`actions/setup-node` first, or use the images of a later release.
+`actions/setup-node` first, or use the images of v0.2.19.
 
 ### Added
 
@@ -445,7 +451,8 @@ with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.19...HEAD
+[0.2.19]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...v0.2.19
 [0.2.18]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.15...v0.2.16
