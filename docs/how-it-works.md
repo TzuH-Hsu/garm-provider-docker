@@ -158,7 +158,10 @@ runs-on: >-
 
 The expression mirrors the gate; keep its lists in step with `[dep_cache]`. A
 workflow without it keeps working for trusted triggers, and its untrusted ones
-fail at the gate, visibly, instead of sharing the trusted cache.
+fail at the gate, visibly, instead of sharing the trusted cache. Both pools on
+one host is a trade-off: a job in the other pool can cause the resource shortage
+in which [the gate cannot hold](config-reference.md#dep_cache-dependency-cache-experimental).
+Separate them where that risk matters.
 
 **Workflow inputs.** A `setup-*` action cannot tell that its cache directory is
 already persistent, and the provider cannot change a workflow. Every workflow

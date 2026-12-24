@@ -292,12 +292,11 @@ still runs every step whose condition holds: `if: always()` steps and the `pre:`
 looks up its ancestors in `/proc` and, before it does anything else, stops everything between itself and
 `Runner.Listener` with `SIGSTOP`; that is `Runner.Worker`, which would run the steps. When the gate lets the job pass, the
 dispatcher runs `slot-trust.sh` and then continues them. When it does not, the dispatcher kills them and exits only when
-they are dead.
-`Runner.Listener` then reports the job as failed, with the annotation's text, which the dispatcher also wrote to the
-Worker's stderr, and exits as after any job. So once the hook has stopped the Worker, no step of a refused job runs. If
-the dispatcher itself is killed after that, before it has continued the Worker, the Worker stays stopped, and the job
-looks busy until it is cancelled or times out; no step runs either. On a runner whose settings file says that there is
-no gate, the dispatcher does not stop the Worker.
+they are dead. `Runner.Listener` then reports the job as failed, with the annotation's text, which the dispatcher also
+wrote to the Worker's stderr, and exits as after any job. So once the hook has stopped the Worker, no step of a refused
+job runs. If the dispatcher itself is killed after that, before it has continued the Worker, the Worker stays stopped,
+and the job looks busy until it is cancelled or times out; no step runs either. On a runner whose settings file says
+that there is no gate, the dispatcher does not stop the Worker.
 
 An image that starts the runner another way must keep these two process names and run the hook as the runner's own user:
 without a `Runner.Listener` above it the dispatcher stops and kills the topmost `Runner.Worker` above it, and without

@@ -704,9 +704,10 @@ moment the hook runs; what can happen before that is listed under Gaps.
     When that fails, for example on a full disk, or when something kills bash in its first milliseconds, the hook's
     step fails and the runner goes on to the `if: always()` steps and `pre:` scripts, with the volume mounted. No code
     in the hook can help there. The job cannot bring this about itself, because none of it has run yet, but another
-    job on the same host can fill the disk or use up the memory. So do not put a pool without the gate on the same
-    host as a trusted-tier `dep_cache` pool if it takes untrusted jobs. That means an untrusted-tier pool, a pool with
-    `untrusted = "allow"`, and a pool without `dep_cache`;
+    job on the same host can fill the disk or use up the memory. Putting a pool that takes untrusted jobs without the
+    gate (an untrusted-tier pool, a pool with `untrusted = "allow"`, or one without `dep_cache`) on the host of a
+    trusted-tier `dep_cache` pool is therefore a trade-off: a job in the other pool can cause the resource shortage in
+    which the gate cannot hold. Separate them where that risk matters;
   - code an image runs before the hook. A runner container hook (`ACTIONS_RUNNER_CONTAINER_HOOKS`) is not such
     code: the runner calls it when it starts the job's containers, a step that comes after the job-started hook
     ([`JobExtension.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/JobExtension.cs#L315-L332));

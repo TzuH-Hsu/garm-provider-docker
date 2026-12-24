@@ -254,9 +254,13 @@ insecure_registries = ["registry.lan.example:5001"]
   # trust gate fails fork pull requests, pull_request_target, issue_comment,
   # dependency bots and every event not in trusted_events before their first
   # step; route those jobs to a pool with extra_specs.cache_tier = "untrusted"
-  # or without dep_cache. Only "go" is available in this release. The other
-  # keys are validated only when enabled = true. Values shown are the
-  # defaults. See docs/config-reference.md before enabling.
+  # or without dep_cache. Both pools on one host is a trade-off: a job in the
+  # other pool can cause the resource shortage in which the gate cannot hold.
+  # Separate them where that risk matters ("What the gate cannot do" in
+  # docs/config-reference.md#dep_cache-dependency-cache-experimental). Only
+  # "go" is available in this release. The other keys are validated only when
+  # enabled = true. Values shown are the defaults. See docs/config-reference.md
+  # before enabling.
   enabled = false
   allowed_tools = ["go"]
   path = "/opt/dep-cache"

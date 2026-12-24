@@ -985,6 +985,10 @@ was created first. Trusted-tier volumes keep the names and labels they had
 before this release, so turning the feature on changes nothing for existing
 pools. A tier is what the pool says it is: route only untrusted triggers to an
 untrusted-tier pool. `pip` and `uv` cannot be enabled on the untrusted tier.
+Both tiers on one host is a trade-off: a job in the other pool can cause the
+resource shortage in which the gate cannot hold, so separate them where that
+risk matters (["What the gate cannot do"](#dep_cache-dependency-cache-experimental),
+below).
 
 What the tiers do not separate:
 
@@ -1032,17 +1036,19 @@ instead of the reason.
 What the gate cannot do:
 
 - **Report a hook that was killed.** If something kills the hook itself before
-  it has decided, usually the kernel because memory ran out, the Worker stays
-  stopped. No step runs, but the job looks busy in GitHub until you cancel it or
-  it reaches its `timeout-minutes`; the runner then kills the Worker, and the job
-  ends as cancelled. Cancel such a job, and look for an out-of-memory kill in the
-  host's kernel log.
-- **Act before it runs.** When the runner cannot start the hook at all, for
-  example because the disk is full, it fails the job but still runs its
-  `if: always()` steps and `pre:` scripts, with the cache mounted. Another job
-  on the same host can cause that. Do not put a pool that takes untrusted jobs
+  it lets the job go on, usually the kernel because memory ran out, the Worker
+  stays stopped. No step runs, but the job looks busy in GitHub until you cancel
+  it or it reaches its `timeout-minutes`; the runner then kills the Worker, and
+  the job ends as cancelled. Cancel such a job, and look for an out-of-memory
+  kill in the host's kernel log.
+- **Act before it runs.** When the runner cannot start the hook, for example
+  because the disk is full, or the hook dies before it has stopped the Worker,
+  the runner fails the job but still runs its `if: always()` steps and `pre:`
+  scripts, with the cache mounted. Putting a pool that takes untrusted jobs
   without the gate (an untrusted-tier pool, `untrusted = "allow"`, or no
-  `dep_cache`) on the same host as a trusted-tier `dep_cache` pool.
+  `dep_cache`) on the host of a trusted-tier `dep_cache` pool is therefore a
+  trade-off: a job in the other pool can cause the resource shortage in which
+  the gate cannot hold. Separate them where that risk matters.
 
 The gate takes its settings (the mount point, the tier, `untrusted` and the two
 lists) from `/etc/garm/dep-cache.conf`, which the runner image's entrypoint
