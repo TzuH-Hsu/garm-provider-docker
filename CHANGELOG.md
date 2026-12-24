@@ -10,24 +10,8 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
-Before you upgrade: `extra_specs.extra_env` can no longer set some variables
-that steer the runner's shell and interpreters (see Security).
-
 ### Added
 
-- `CreateInstance` and `GetVersion` log one warning that names the provider
-  config keys this version does not know, such as a misspelled `runner_memry`.
-  They are still ignored.
-- A runner that exits before it is listening for jobs is reported to GARM with
-  its exit code, whether it ran out of memory, and its last output, screened for
-  credentials; `garm-cli runner show` prints the message until GARM removes the
-  runner, roughly 2 to 10 minutes after the exit. The provider's log keeps it
-  if `[logging] file` is set. Before, GARM was told only that the container had
-  stopped, and nothing at all when that happened after
-  `[status_report] timeout_seconds`. The status watcher now waits for such an
-  exit until 10 minutes after it started, instead of ending at the timeout.
-  The runner's status stays `installing`. GARM accepts no report once a runner is
-  `idle`, so later exits are still only in the provider's log.
 - An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
   1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
   rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
@@ -92,6 +76,58 @@ that steer the runner's shell and interpreters (see Security).
 
 ### Changed
 
+- The runner images' job-started dispatcher runs `job-started.d` drop-ins
+  without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
+  cannot change later steps' environment. Only the fixed dependency cache
+  pre-check receives `GITHUB_ENV`.
+- The documentation of `job_hooks = "fail"` no longer says that no step runs
+  after a check found damage. The job fails, and the runner still runs the
+  steps that run in a failed job: those with `if: always()` or
+  `if: failure()`, and the `pre:` scripts of actions. The behaviour has not
+  changed.
+
+## [0.3.0] - 2026-12-25
+
+**Before you upgrade:** check every pool and scale set whose `extra_specs` sets
+`extra_env`. If one sets a variable listed under Security below, its creates
+fail after the upgrade until you remove the variable. A custom runner image
+also needs GNU `find` for the diagnostic-log prune, and the reworded entrypoint
+errors need the runner images of this release.
+
+### Security
+
+- **Breaking for some pools:** `extra_specs.extra_env` can no longer set
+  `SHELLOPTS`, `BASHOPTS`, `PS4`, `DOTNET_STARTUP_HOOKS`, `PYTHONPATH`,
+  `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONPLATLIBDIR` or
+  `PYTHONPYCACHEPREFIX`, in upper or lower case, even when `[extra_specs].allowed_env`
+  lists the name. They change how the runner's shell and interpreters start or
+  where they load code from. Other `PYTHON*` names, such as
+  `PYTHONUNBUFFERED`, work as before.
+- **Upgrading:** only a pool or scale set whose `extra_env` sets one of these
+  names is affected, which until now needed the name in `allowed_env`. Its
+  creates fail after the upgrade with an error that names the variable; deletes
+  and other pools are not affected, and the provider config itself still loads.
+  Remove the variable from the pool's `extra_specs` before you upgrade, and set
+  it in the workflow instead.
+
+### Added
+
+- `CreateInstance` and `GetVersion` log one warning that names the provider
+  config keys this version does not know, such as a misspelled `runner_memry`.
+  They are still ignored.
+- A runner that exits before it is listening for jobs is reported to GARM with
+  its exit code, whether it ran out of memory, and its last output, screened for
+  credentials; `garm-cli runner show` prints the message until GARM removes the
+  runner, roughly 2 to 10 minutes after the exit. The provider's log keeps it
+  if `[logging] file` is set. Before, GARM was told only that the container had
+  stopped, and nothing at all when that happened after
+  `[status_report] timeout_seconds`. The status watcher now waits for such an
+  exit until 10 minutes after it started, instead of ending at the timeout.
+  The runner's status stays `installing`. GARM accepts no report once a runner is
+  `idle`, so later exits are still only in the provider's log.
+
+### Changed
+
 - The diagnostic-log prune also deletes files dated in the future, links,
   FIFOs, sockets and empty directories once they are past
   `diagnostic_log_retention_days`, and with `0` everything whatever its date.
@@ -110,15 +146,6 @@ that steer the runner's shell and interpreters (see Security).
 - The runner image's entrypoint words two of its timeout errors, for the
   credentials and for the externals cache, so that this screen no longer
   withholds them. This needs the new runner image.
-- The runner images' job-started dispatcher runs `job-started.d` drop-ins
-  without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
-  cannot change later steps' environment. Only the fixed dependency cache
-  pre-check receives `GITHUB_ENV`.
-- The documentation of `job_hooks = "fail"` no longer says that no step runs
-  after a check found damage. The job fails, and the runner still runs the
-  steps that run in a failed job: those with `if: always()` or
-  `if: failure()`, and the `pre:` scripts of actions. The behaviour has not
-  changed.
 
 ### Fixed
 
@@ -136,22 +163,6 @@ that steer the runner's shell and interpreters (see Security).
   under very busy writers), the disk is still listed twice, as before. The
   pressure level does not change
   ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)).
-
-### Security
-
-- **Breaking for some pools:** `extra_specs.extra_env` can no longer set
-  `SHELLOPTS`, `BASHOPTS`, `PS4`, `DOTNET_STARTUP_HOOKS`, `PYTHONPATH`,
-  `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONPLATLIBDIR` or
-  `PYTHONPYCACHEPREFIX`, in upper or lower case, even when `[extra_specs].allowed_env`
-  lists the name. They change how the runner's shell and interpreters start or
-  where they load code from. Other `PYTHON*` names, such as
-  `PYTHONUNBUFFERED`, work as before.
-- **Upgrading:** only a pool or scale set whose `extra_env` sets one of these
-  names is affected, which until now needed the name in `allowed_env`. Its
-  creates fail after the upgrade with an error that names the variable; deletes
-  and other pools are not affected, and the provider config itself still loads.
-  Remove the variable from the pool's `extra_specs` before you upgrade, and set
-  it in the workflow instead.
 
 ## [0.2.19] - 2026-12-24
 
@@ -594,7 +605,8 @@ with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.19...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.19...v0.3.0
 [0.2.19]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...v0.2.19
 [0.2.18]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.16...v0.2.17
