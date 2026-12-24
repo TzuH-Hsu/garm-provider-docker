@@ -158,6 +158,22 @@ even when allowlisted. Check a pool's `extra_specs` before you apply it with
 the `ValidatePoolInfo` command shown in
 [Emitting the schemas](config-reference.md#emitting-the-schemas-from-the-binary-v011).
 
+## Creates fail: range of CPUs
+
+**Symptom.** Every create of a pool fails with
+`range of CPUs is from 0.01 to 8.00, as there are only 8 CPUs available`, after
+`failed to create container for "<runner name>"` or
+`failed to create DinD sidecar for "<runner name>"`.
+
+**Cause.** The pool's `runner_cpus` (the first message) or `dind_cpus` (the
+second) is higher than the Docker host's CPU count, for example after the config
+moved to a smaller host.
+
+**Fix.** Lower the value in `[resources]`, the pool's `[flavors.<name>]` entry or
+its `extra_specs`. `docker info --format '{{.NCPU}}'` prints the host's count. The
+failed create is rolled back. See
+[CPU limits](config-reference.md#cpu-limits).
+
 ## Creates fail: `sysbox-runc` runtime missing
 
 **Symptom.** A `sysbox-runc` pool fails with

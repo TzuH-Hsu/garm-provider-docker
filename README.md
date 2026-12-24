@@ -196,8 +196,9 @@ Keep these in mind too:
   earlier job left in its daemon. Only jobs on a trusted ref carry this state
   forward, but a trusted job can still plant an image the next one runs, so
   enable it only on pools whose jobs are all trusted.
-- Runner and DinD containers have no CPU or PID limits, and memory limits only
-  if you set them, so one job can starve the others on the host.
+- Runner and DinD containers have memory and CPU limits only if you
+  [set them](docs/config-reference.md#cpu-limits), and never PID limits, so by
+  default one job can starve the others on the host.
 - Never let the host Docker daemon listen on TCP. The provider has no TLS
   client settings, so `docker_host` should be the local Unix socket.
 

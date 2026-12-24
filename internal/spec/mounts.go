@@ -95,6 +95,9 @@ type RunnerContainerSpec struct {
 	// MemoryBytes is a hard memory limit when > 0, resolved by the caller.
 	MemoryBytes int64
 
+	// NanoCPUs is a hard CPU limit in units of 1e-9 CPUs when > 0, resolved by the caller.
+	NanoCPUs int64
+
 	// WorkspaceVolumeName names the labelled workspace volume; empty means anonymous.
 	WorkspaceVolumeName string
 
@@ -172,6 +175,9 @@ func BuildRunnerContainer(s RunnerContainerSpec) (*container.Config, *container.
 	if s.MemoryBytes > 0 {
 		host.Resources.Memory = s.MemoryBytes
 	}
+	if s.NanoCPUs > 0 {
+		host.Resources.NanoCPUs = s.NanoCPUs
+	}
 
 	return cfg, host
 }
@@ -195,6 +201,10 @@ type DindContainerSpec struct {
 
 	// MemoryBytes is the sidecar's memory limit when > 0, resolved by the caller.
 	MemoryBytes int64
+
+	// NanoCPUs is the sidecar's CPU limit in units of 1e-9 CPUs when > 0, resolved by the
+	// caller. The containers a job starts live in the sidecar's cgroup, so they share it.
+	NanoCPUs int64
 
 	// StorageDriver is dockerd's explicit --storage-driver. Autodetection inside a
 	// nested container is unreliable on some host filesystems (ADR-001).

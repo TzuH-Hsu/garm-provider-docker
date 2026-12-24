@@ -4,8 +4,8 @@
 # otherwise, the value below is the default from internal/config, so this
 # file shows what you get if you never touch a key.
 # A few keys show an illustrative value instead of their default:
-# [resources] runner_memory and dind_memory (default: unset, meaning
-# unlimited), registry_mirrors and insecure_registries (default: empty) and
+# the [resources] limits (default: unset, meaning unlimited),
+# registry_mirrors and insecure_registries (default: empty) and
 # [extra_specs].allowed_env (default: empty). Each such key's comment says
 # so. Keys with no default (runner_image, dind_image, [flavors.*]) hold
 # placeholders. Replace them with your own before using this file.
@@ -97,12 +97,17 @@ registry_mirrors = ["http://mirror.lan.example:5000"]
 insecure_registries = ["registry.lan.example:5001"]
 
 [resources]
-  # Container memory limits. There are no cpu or pids limits.
-  # Both fields default to unset (unlimited). The values below are
-  # illustrative, not defaults. To set no cap, omit both keys. A pool's
+  # Container memory and CPU limits. There are no pids limits.
+  # Every field defaults to unset (unlimited). The values below are
+  # illustrative, not defaults. To set no cap, omit the key. A pool's
   # extra_specs may ask for less than these values, never for more.
   runner_memory = "8GiB"
   dind_memory = "4GiB"
+  # Hard caps in CPUs, like Docker's --cpus. Quoted, fractions allowed, and at
+  # most the host's CPU count, or Docker refuses to create the container. A
+  # DinD job can use the sum of the two.
+  runner_cpus = "2"
+  dind_cpus = "1.5"
 
 [network]
   # Reserved. The per-job network is always created, whatever this is set to,
@@ -247,7 +252,8 @@ insecure_registries = ["registry.lan.example:5001"]
   evict_current_caches = "never"  # only "never" in this release
 
 # Named [flavors.<name>] entries: per-pool overrides for
-# runner_memory/dind_memory/runner_image, selected via extra_specs.flavor.
+# runner_memory/dind_memory/runner_cpus/dind_cpus/runner_image, selected via
+# extra_specs.flavor.
 # Flavors are optional. A flavor is the only way to vary the runner image per
 # pool, and every field in it is optional and falls back to the top-level
 # value.
@@ -260,6 +266,8 @@ insecure_registries = ["registry.lan.example:5001"]
 [flavors.small]
   runner_memory = "2GiB"
   dind_memory = "1GiB"
+  runner_cpus = "1"
+  dind_cpus = "0.5"
   runner_image = "ghcr.io/tzuh-hsu/garm-runner-noble-small@sha256:cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe"
 
 # Pools that need the Ubuntu 26.04 toolchain (GCC 15, LLVM 22) select this

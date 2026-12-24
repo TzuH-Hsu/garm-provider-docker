@@ -162,7 +162,7 @@ without it. Jobs that bind or dial `::1` explicitly do not work.
 ## extra_specs
 
 Pool `extra_specs` are checked against a published JSON Schema with
-`additionalProperties: false`. `dind_mode`, `runner_memory` and `dind_memory` are
+`additionalProperties: false`. `dind_mode` and the memory and CPU limits are
 limited by operator ceilings and rejected, not clamped, above them. `extra_env`
 needs an operator allowlist (empty by default), and reserved names are rejected
 even if allowlisted. No field can set a raw image, `docker_host` or `privileged`.

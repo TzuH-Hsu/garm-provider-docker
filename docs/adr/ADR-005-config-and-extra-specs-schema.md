@@ -38,13 +38,13 @@ pool uses is `extra_specs.flavor`.
 ### What `extra_specs` may set
 
 The schema has `additionalProperties: false` and these keys: `flavor`, `dind_mode`, `runner_memory`,
-`dind_memory`, `storage_driver`, `runner_labels`, `extra_env` and `dind_cache`. A raw image reference, `docker_host`, a host
+`dind_memory`, `runner_cpus`, `dind_cpus`, `storage_driver`, `runner_labels`, `extra_env` and `dind_cache`. A raw image reference, `docker_host`, a host
 socket mount and the privileged flag have no field at all, so they are absent, which is stronger than denied. The
 managed label set is never settable either.
 
 - **`flavor`** names a `[flavors.*]` entry. It is the only way to vary the runner image per pool
-  ([ADR-002](ADR-002-runner-image-and-jit-delivery.md)). A flavor may override `runner_image`, `runner_memory`
-  and `dind_memory`, and every field falls back to the top-level value.
+  ([ADR-002](ADR-002-runner-image-and-jit-delivery.md)). A flavor may override `runner_image`, `runner_memory`,
+  `dind_memory`, `runner_cpus` and `dind_cpus`, and every field falls back to the top-level value.
 - **`dind_mode`** passes through `config.EffectiveDindMode`, the one place the `allowed_dind_modes` ceiling
   is enforced. A mode outside the ceiling is rejected like any schema violation, so a pool cannot escalate.
 - **`runner_memory` and `dind_memory`** must be positive byte sizes no larger than the effective ceiling (the
@@ -52,6 +52,8 @@ managed label set is never settable either.
   for more than the operator allows is told no and not quietly given less. An unset ceiling accepts any finite
   request. Zero in any spelling (`"0"`, `"0GiB"`) is rejected, because Docker treats a zero memory limit as
   unlimited and accepting it would remove the operator's ceiling.
+- **`runner_cpus` and `dind_cpus`** are decimal numbers of CPUs in a string (`"1.5"`) and follow the same rules:
+  the flavor's value, else `[resources]`, is the ceiling, and zero or a value over it is rejected.
 - **`storage_driver`** is `overlay2` or `vfs` and defaults to the configured driver.
 - **`dind_cache`** (boolean) opts a pool into the DinD image cache ([ADR-006](ADR-006-dind-image-cache.md)).
   `[dind_cache].enabled` is its operator ceiling, and the table's retention and size keys are operator-only.
@@ -108,7 +110,11 @@ under `v0.1.1` ([`garm-contract.md`](../garm-contract.md)).
   `allow_unpinned_runner_image` and `allow_unpinned_dind_image` relax this independently.
 - `[network].enable_job_network` is reserved and not honoured: the network is always created because it is the
   isolation guarantee and the claim marker ([ADR-004](ADR-004-teardown-and-orphan-cleanup.md)).
-- Only memory limits are configurable. There are no CPU or PID limits.
+- Memory and CPU limits are configurable and unset by default. There are no PID limits.
+- A CPU limit is a hard cap (Docker's `NanoCPUs`, the `--cpus` flag). Values under 0.01 are rejected at load,
+  because Docker accepts them at create and the container then fails to start with an obscure cgroup error. A
+  value over the host's CPU count is left to Docker, whose create error states the valid range; checking it
+  earlier would cost a daemon query on every create. The provider's helper containers are not capped.
 - The bearer token is removed from every error the metadata client returns. A hostile endpoint can reflect the
   token into a redirect URL, `net/http` puts that URL into its error, and `main` logs errors. This backs up the
   primary control, which is keeping the token out of the container.
@@ -129,13 +135,19 @@ field that could cross that line needs its own explicit bound there.
   host the operator meant to keep at `none`.
 - A denylist-only `extra_env`: it accepts anything not on the list, and a pool could set controls the list does
   not name. The allowlist plus the hard-reserved set fails closed.
-- Clamping out-of-range memory: it hides a mismatch between what a pool asks and what it gets.
+- A relative CPU weight (`CPUShares`), instead of the cap or next to it: it takes effect only when the CPUs are
+  busy, so a job alone on the host still takes every core, and what it competes with depends on the host's cgroup
+  layout. It would let jobs borrow idle cores, which a cap does not, so it can be
+  added later as a second key if that is needed.
+- Pinning to cores (`CpusetCpus`): it makes `nproc` correct in the job, but concurrent jobs with the same setting
+  share the same cores while others stay idle.
+- Clamping out-of-range memory or CPUs: it hides a mismatch between what a pool asks and what it gets.
 
 ## Consequences
 
 - The two embedded schemas and their Go structs are kept in sync by review. No tool generates the
   documentation, so [`config-reference.md`](../config-reference.md) is maintained by hand.
-- The `extra_specs` validator needs the live config (`allowed_dind_modes`, the memory ceilings, `allowed_env`
+- The `extra_specs` validator needs the live config (`allowed_dind_modes`, the memory and CPU ceilings, `allowed_env`
   and the flavors) at validation time, which couples it to provider config. That is necessary for what these
   checks protect.
 

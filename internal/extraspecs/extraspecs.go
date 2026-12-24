@@ -53,6 +53,9 @@ type ExtraSpecs struct {
 	RunnerMemory string `json:"runner_memory,omitempty"`
 	DindMemory   string `json:"dind_memory,omitempty"`
 
+	RunnerCPUs string `json:"runner_cpus,omitempty"`
+	DindCPUs   string `json:"dind_cpus,omitempty"`
+
 	StorageDriver string `json:"storage_driver,omitempty"`
 
 	// JobHooks overrides the config's job_hooks for this pool: what the runner
@@ -216,6 +219,11 @@ type Resolved struct {
 	RunnerMemoryBytes int64
 	DindMemoryBytes   int64
 
+	// RunnerNanoCPUs and DindNanoCPUs are the effective CPU limits in Docker's
+	// NanoCPUs; 0 is unlimited.
+	RunnerNanoCPUs int64
+	DindNanoCPUs   int64
+
 	StorageDriver string
 
 	// JobHooks is the effective job-hook mode: the pool's value, else the
@@ -234,7 +242,7 @@ type Resolved struct {
 }
 
 // Resolve checks s against cfg and returns the values to provision with. A memory
-// override above the effective ceiling is rejected, not clamped. Errors come back
+// or CPU override above the effective ceiling is rejected, not clamped. Errors come back
 // before any Docker operation, so a bad extra_specs leaves nothing allocated.
 func (s ExtraSpecs) Resolve(cfg config.Config) (Resolved, error) {
 	if s.Flavor != "" {
@@ -267,6 +275,24 @@ func (s ExtraSpecs) Resolve(cfg config.Config) (Resolved, error) {
 		return Resolved{}, err
 	}
 
+	runnerCPUCeiling, err := cfg.EffectiveRunnerNanoCPUs(s.Flavor)
+	if err != nil {
+		return Resolved{}, fmt.Errorf("failed to resolve the runner_cpus ceiling: %w", err)
+	}
+	runnerNanoCPUs, err := boundCPUs("runner_cpus", s.RunnerCPUs, runnerCPUCeiling)
+	if err != nil {
+		return Resolved{}, err
+	}
+
+	dindCPUCeiling, err := cfg.EffectiveDindNanoCPUs(s.Flavor)
+	if err != nil {
+		return Resolved{}, fmt.Errorf("failed to resolve the dind_cpus ceiling: %w", err)
+	}
+	dindNanoCPUs, err := boundCPUs("dind_cpus", s.DindCPUs, dindCPUCeiling)
+	if err != nil {
+		return Resolved{}, err
+	}
+
 	// The allowlist defaults to empty, so no extra env passes unless the operator
 	// opts a name in. Names are sorted so the error is deterministic.
 	if len(s.ExtraEnv) > 0 {
@@ -295,6 +321,8 @@ func (s ExtraSpecs) Resolve(cfg config.Config) (Resolved, error) {
 		RunnerImage:       cfg.EffectiveRunnerImage(s.Flavor),
 		RunnerMemoryBytes: runnerMemoryBytes,
 		DindMemoryBytes:   dindMemoryBytes,
+		RunnerNanoCPUs:    runnerNanoCPUs,
+		DindNanoCPUs:      dindNanoCPUs,
 		StorageDriver:     storageDriver,
 		JobHooks:          cfg.EffectiveJobHooks(s.JobHooks),
 		ExtraRunnerLabels: s.RunnerLabels,
@@ -337,6 +365,23 @@ func boundMemory(field, override string, ceilingBytes int64) (int64, error) {
 		return 0, fmt.Errorf(
 			"extra_specs.%s %q (%d bytes) exceeds the configured ceiling of %d bytes; extra_specs may only request within the operator's limit (reject-not-clamp)",
 			field, override, req, ceilingBytes)
+	}
+	return req, nil
+}
+
+// boundCPUs is boundMemory for a CPU limit in Docker's NanoCPUs.
+func boundCPUs(field, override string, ceilingNanoCPUs int64) (int64, error) {
+	if override == "" {
+		return ceilingNanoCPUs, nil
+	}
+	req, err := config.ParsePositiveCPUs(override)
+	if err != nil {
+		return 0, fmt.Errorf("extra_specs.%s %q: %w", field, override, err)
+	}
+	if ceilingNanoCPUs > 0 && req > ceilingNanoCPUs {
+		return 0, fmt.Errorf(
+			"extra_specs.%s %q exceeds the configured ceiling of %g CPUs; extra_specs may only request within the operator's limit (reject-not-clamp)",
+			field, override, float64(ceilingNanoCPUs)/1e9)
 	}
 	return req, nil
 }

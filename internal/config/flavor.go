@@ -11,6 +11,12 @@ type Flavor struct {
 	// DindMemory overrides [resources].dind_memory.
 	DindMemory string `toml:"dind_memory"`
 
+	// RunnerCPUs overrides [resources].runner_cpus.
+	RunnerCPUs string `toml:"runner_cpus"`
+
+	// DindCPUs overrides [resources].dind_cpus.
+	DindCPUs string `toml:"dind_cpus"`
+
 	// RunnerImage overrides the top-level runner_image. It is the only way a
 	// pool can vary the runner image: no extra_specs field takes an image
 	// reference (ADR-005).
@@ -29,6 +35,16 @@ func (f Flavor) validate(allowUnpinnedRunnerImage bool) error {
 	if f.DindMemory != "" {
 		if _, err := ParseByteSize(f.DindMemory); err != nil {
 			return fmt.Errorf("dind_memory %q: %w", f.DindMemory, err)
+		}
+	}
+	if f.RunnerCPUs != "" {
+		if _, err := ParseCPUs(f.RunnerCPUs); err != nil {
+			return fmt.Errorf("runner_cpus %q: %w", f.RunnerCPUs, err)
+		}
+	}
+	if f.DindCPUs != "" {
+		if _, err := ParseCPUs(f.DindCPUs); err != nil {
+			return fmt.Errorf("dind_cpus %q: %w", f.DindCPUs, err)
 		}
 	}
 	if f.RunnerImage != "" {

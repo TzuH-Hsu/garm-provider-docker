@@ -238,6 +238,7 @@ type CreatedContainer struct {
 	Mounts      []mount.Mount
 	NetworkMode container.NetworkMode
 	Sysctls     map[string]string
+	Resources   container.Resources
 }
 
 type fakeContainer struct {
@@ -739,6 +740,7 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 		rec.Mounts = append([]mount.Mount(nil), hostConfig.Mounts...)
 		rec.NetworkMode = hostConfig.NetworkMode
 		rec.Sysctls = cloneLabels(hostConfig.Sysctls)
+		rec.Resources = hostConfig.Resources
 	}
 	f.Created = append(f.Created, rec)
 
