@@ -278,7 +278,7 @@ func TestEntrypointRefusesAnEnvFileThatReplacesTheHook(t *testing.T) {
 				return
 			}
 			r.wantCode(t, 1)
-			r.mustHave(t, "[entrypoint] ", "ACTIONS_RUNNER_HOOK_JOB_STARTED", file)
+			r.mustHave(t, "[entrypoint] ", "job-started hook", file)
 			r.mustNotHave(t, "started\n")
 		})
 	}

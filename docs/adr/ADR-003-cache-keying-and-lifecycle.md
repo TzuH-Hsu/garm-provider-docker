@@ -159,9 +159,15 @@ There is no daemon, so housekeeping runs on `CreateInstance` and `ListInstances`
   `docker volume prune` skips volumes that a container uses. No GARM command exists for this, and adding it
   to `RemoveAllInstances` would reintroduce the race. Disk use is therefore bounded by operator maintenance.
 - **Diagnostic logs are pruned by the provider**, never by the runner's entrypoint, which the job can reach.
-  A helper container that mounts one diag volume runs `find <dir> -type f -mmin +<days*1440> -delete`,
-  deleting files and not the volume. Retention is `diagnostic_log_retention_days` (default 7). `-mmin` is used
-  because `-mtime +7` would keep files for 8 days. The prune is gated twice by a strict per-kind identity
+  A helper container that mounts one diag volume runs one `find -delete` over it, deleting its entries and not
+  the volume. Retention is `diagnostic_log_retention_days` (default 7). An entry goes when `-mmin` or `-cmin` says
+  it is past the window: a job can date its files in the future, but it cannot choose their change time. Minutes
+  are used because `-mtime +7` would keep files for 8 days. `0` tests no time outside `pages` and `blocks`. Everything
+  that is not a directory is deleted, and directories left empty, except the runner's own `pages` and `blocks`: the
+  runner creates those once at start and writes to them later, so removing one would fail a running job. A file in
+  those two is deleted only after 6 days, also with a shorter retention or `0`: it holds a step's output until the
+  runner has uploaded it, and GitHub ends a job on a self-hosted runner after 5 days. A job that keeps rewriting its
+  files still keeps them, as it could by writing new ones. The prune is gated twice by a strict per-kind identity
   check: at enumeration and again after the helper pins the volume.
 - **Throttling.** GARM calls `ListInstances` often, once per pool or scale set, each in a fresh process. An
   unthrottled pass would start one helper per diag volume on every call, which saturates a slow disk. Each
