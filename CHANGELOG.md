@@ -10,6 +10,14 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Fixed
+
+- When the Docker daemon restarted with `live-restore` while a new runner was
+  coming up, GARM was told that the runner had stopped, or could not be
+  confirmed, although it was still running. The runner was then never reported
+  `idle`, so GARM could remove it at its bootstrap timeout. The status watcher
+  now waits for the daemon and goes on until `[status_report] timeout_seconds`.
+
 ## [0.3.0] - 2026-12-25
 
 **Before you upgrade:** check every pool and scale set whose `extra_specs` sets

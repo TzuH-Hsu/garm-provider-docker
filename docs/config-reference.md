@@ -433,7 +433,9 @@ provider's log instead.
 
 If the runner is not listening in time, it is left `installing`, so GARM's
 `runner_bootstrap_timeout` still reaps it if it never comes up. `idle` is never
-reported early for that reason. Both reports are best-effort: a callback error
+reported early for that reason. A Docker daemon that restarts in the meantime
+with `live-restore` ends neither the runner nor the wait: the watcher asks again
+until `timeout_seconds`. Both reports are best-effort: a callback error
 never affects `CreateInstance`. If the watcher cannot be started, `CreateInstance`
 logs a warning (token redacted) and still succeeds. If the `installing` report
 fails, the watcher does not wait for the runner. A watcher that gives up

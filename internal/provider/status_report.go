@@ -126,6 +126,9 @@ var errRunnerStopped = errors.New("runner container is no longer running")
 // stopped) before the listening marker appeared.
 var errLogStreamEnded = errors.New("runner log stream ended before the runner was listening")
 
+// errRunnerStateUnread reports that the daemon did not say whether the runner is running.
+var errRunnerStateUnread = errors.New("cannot read the runner container's state")
+
 // waitRunnerListening follows the runner container's stdout until it prints
 // runnerListeningMarker (true), the stream ends because the container stopped,
 // or timeout elapses (false, with the reason). The stream is the daemon's
@@ -184,7 +187,7 @@ func (p *Provider) confirmRunning(ctx context.Context, containerID string) (bool
 		if cerrdefs.IsNotFound(err) {
 			return false, errRunnerStopped
 		}
-		return false, fmt.Errorf("inspecting the runner container: %w", err)
+		return false, fmt.Errorf("%w: %w", errRunnerStateUnread, err)
 	}
 	st := info.State
 	if st == nil || !st.Running || st.Restarting || st.Paused || st.Dead || st.OOMKilled {
