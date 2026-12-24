@@ -28,15 +28,16 @@ const StatusWatcherArg = "__garm-provider-docker-status-watcher"
 // is the largest field).
 const maxStatusWatchRequestBytes = 1 << 20
 
-// statusWatchGrace is how far past the request deadline the watcher may run to
-// send its final report before it exits unconditionally.
-const statusWatchGrace = statusPostTimeout + 5*time.Second
+// statusWatchGrace is how far past its last wait the watcher may run to read why the
+// runner stopped and send its final report before it exits unconditionally.
+const statusWatchGrace = statusPostTimeout + 10*time.Second
 
 // Messages the watcher records in GARM's instance event log.
 const (
 	statusMessageIdleViaProcess = "runner listener process is up; the runner's logs could not be read with the container's log driver (use json-file or local for exact detection)"
 	statusMessageNotListening   = "runner was not listening for jobs before the status-report timeout; left installing for GARM's bootstrap timeout"
 	statusMessageRunnerStopped  = "runner container stopped before it was ready for jobs"
+	statusMessageUnconfirmed    = "runner could not be confirmed ready for jobs although its container has not exited; left installing for GARM's bootstrap timeout"
 )
 
 // statusWatchRequest is everything the watcher needs. It travels from
@@ -151,15 +152,16 @@ func WithInProcessStatusWatcher() Option {
 func (p *Provider) runInProcessWatcher(ctx context.Context, req statusWatchRequest) error {
 	watchCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), req.Deadline.Add(statusWatchGrace))
 	defer cancel()
-	runStatusWatch(watchCtx, p, req)
+	runStatusWatch(watchCtx, p, req, time.Time{})
 	return nil
 }
 
-// Seams for tests: whether an orphaned watcher would be reaped, and how a
-// detached watcher is started.
+// Seams for tests: whether an orphaned watcher would be reaped, how a detached
+// watcher is started, and what it runs.
 var (
-	orphanReaperCheck = orphansAreReaped
-	detachWatcher     = startDetachedWatcher
+	orphanReaperCheck   = orphansAreReaped
+	detachWatcher       = startDetachedWatcher
+	detachedStatusWatch = runStatusWatch
 )
 
 // startStatusWatcher is the production statusWatcherFunc. It detaches the watcher when
@@ -200,8 +202,9 @@ func reaperVerdict(comm string, err error) bool {
 // RunStatusWatcher is the detached watcher's entry point (main.go dispatches to it on
 // StatusWatcherArg). It reads the request from in, waits for the runner within the
 // request's deadline, reports the outcome to GARM, and returns the process exit code.
-// Its context ends statusWatchGrace past the deadline, and the process exits a second
-// later, whatever is still in flight.
+// A runner that did not become idle is watched for its exit until exitWatchWindow. The
+// context ends statusWatchGrace past the later of the two, and the process exits a
+// second after that, whatever is still in flight.
 func RunStatusWatcher(in io.Reader) int {
 	raw, err := io.ReadAll(io.LimitReader(in, maxStatusWatchRequestBytes))
 	if err != nil {
@@ -219,8 +222,9 @@ func RunStatusWatcher(in io.Reader) int {
 		return 2
 	}
 
-	hardStop := req.Deadline.Add(statusWatchGrace)
-	time.AfterFunc(time.Until(hardStop)+time.Second, func() { os.Exit(3) })
+	exitUntil, hardStop := statusWatchBounds(time.Now(), req.Deadline)
+	killer := time.AfterFunc(time.Until(hardStop)+time.Second, func() { os.Exit(3) })
+	defer killer.Stop()
 	ctx, cancel := context.WithDeadline(context.Background(), hardStop)
 	defer cancel()
 
@@ -228,7 +232,7 @@ func RunStatusWatcher(in io.Reader) int {
 	if err != nil {
 		return 2
 	}
-	runStatusWatch(ctx, &Provider{cli: cli}, req)
+	detachedStatusWatch(ctx, &Provider{cli: cli}, req, exitUntil)
 	return 0
 }
 
@@ -245,10 +249,15 @@ func installWatcherLogger(req statusWatchRequest) io.Closer {
 	return closer
 }
 
-// runStatusWatch waits until req.Deadline for the runner to come online, then
-// reports idle — or, if it never did, records why in GARM's event log while
-// leaving the runner installing. Every error is logged with the token redacted.
-func runStatusWatch(ctx context.Context, p *Provider, req statusWatchRequest) {
+// runStatusWatch waits until req.Deadline for the runner to come online, then reports
+// idle, or records why it did not while leaving the runner installing. A runner that has
+// not exited by then is watched until exitUntil. The zero exitUntil means the watch runs
+// inside CreateInstance, which must not wait for anything but the runner coming online.
+// Every error is logged with the token redacted.
+//
+// The watch ends at idle: GARM accepts the instance token only while the runner is
+// pending or installing, so nothing about a later exit could be reported.
+func runStatusWatch(ctx context.Context, p *Provider, req statusWatchRequest, exitUntil time.Time) {
 	reporter, err := metadata.NewStatusReporter(req.CallbackURL, req.InstanceToken, req.CACertBundle)
 	if err != nil {
 		slog.WarnContext(ctx, "status watcher: invalid callback URL",
@@ -264,13 +273,22 @@ func runStatusWatch(ctx context.Context, p *Provider, req statusWatchRequest) {
 		return
 	}
 
+	detached := !exitUntil.IsZero()
+	settle := time.Duration(0)
+	if detached {
+		settle = runnerExitSettle
+	}
+
 	ok, viaProcess, waitErr := p.waitRunnerListening(ctx, req.ContainerID, time.Until(req.Deadline))
 	status, message := metadata.RunnerStatusIdle, statusMessageIdle
 	switch {
 	case ok && viaProcess:
 		message = statusMessageIdleViaProcess
 	case !ok && (errors.Is(waitErr, errRunnerStopped) || errors.Is(waitErr, errLogStreamEnded)):
-		status, message = metadata.RunnerStatusInstalling, statusMessageRunnerStopped
+		if p.reportRunnerExit(ctx, reporter, req, settle) {
+			return
+		}
+		status, message = metadata.RunnerStatusInstalling, statusMessageUnconfirmed
 	case !ok:
 		status, message = metadata.RunnerStatusInstalling, statusMessageNotListening
 	}
@@ -278,8 +296,17 @@ func runStatusWatch(ctx context.Context, p *Provider, req statusWatchRequest) {
 	if err := postStatus(ctx, reporter, status, message); err != nil {
 		slog.WarnContext(ctx, "status watcher: failed to report runner status",
 			"instance", req.Instance, "status", status, "error", req.redact(err.Error()))
-		return
+		// After a refusal no later report can succeed. An outage passes, and the
+		// runner's exit is still worth reporting then.
+		if errors.Is(err, metadata.ErrStatusRefused) {
+			return
+		}
+	} else {
+		slog.InfoContext(ctx, "status watcher: reported runner status",
+			"instance", req.Instance, "status", status, "detail", message, "wait_error", req.redact(fmt.Sprint(waitErr)))
 	}
-	slog.InfoContext(ctx, "status watcher: reported runner status",
-		"instance", req.Instance, "status", status, "detail", message, "wait_error", req.redact(fmt.Sprint(waitErr)))
+
+	if !ok && detached {
+		p.watchForExit(ctx, reporter, req, exitUntil)
+	}
 }

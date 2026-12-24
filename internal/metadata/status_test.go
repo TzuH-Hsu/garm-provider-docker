@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -217,6 +218,7 @@ func TestPostStatusRetries5xxThenSucceeds(t *testing.T) {
 
 // TestPostStatusClientErrorNotRetried: a 4xx (e.g. GARM's 400 for an invalid
 // status transition, or 401 once the token stopped being accepted) is final.
+// It is marked ErrStatusRefused, and a failure that may pass is not.
 func TestPostStatusClientErrorNotRetried(t *testing.T) {
 	var calls atomic.Int32
 	srv, _ := newCallbackServer(t, false, func(w http.ResponseWriter) {
@@ -229,9 +231,26 @@ func TestPostStatusClientErrorNotRetried(t *testing.T) {
 	}
 	if err := r.PostStatus(context.Background(), RunnerStatusIdle, "listening"); err == nil || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("PostStatus error = %v, want a 400 error", err)
+	} else if !errors.Is(err, ErrStatusRefused) {
+		t.Errorf("PostStatus error = %v, want it marked ErrStatusRefused", err)
 	}
 	if n := calls.Load(); n != 1 {
 		t.Errorf("callback hit %d times, want 1", n)
+	}
+}
+
+func TestPostStatusOutageIsNotARefusal(t *testing.T) {
+	srv, _ := newCallbackServer(t, false, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+	r, err := NewStatusReporter(srv.URL, testToken, nil, fastRetry)
+	if err != nil {
+		t.Fatalf("NewStatusReporter: %v", err)
+	}
+	if err := r.PostStatus(context.Background(), RunnerStatusInstalling, "m"); err == nil || errors.Is(err, ErrStatusRefused) {
+		t.Errorf("PostStatus error after 503s = %v, want an error that is not ErrStatusRefused", err)
+	}
+	srv.Close()
+	if err := r.PostStatus(context.Background(), RunnerStatusInstalling, "m"); err == nil || errors.Is(err, ErrStatusRefused) {
+		t.Errorf("PostStatus error after refused connections = %v, want an error that is not ErrStatusRefused", err)
 	}
 }
 

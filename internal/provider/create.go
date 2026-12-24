@@ -114,6 +114,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		slog.WarnContext(ctx, "CreateInstance: [network].enable_job_network=false is reserved and not yet honored; creating the isolated per-job network anyway",
 			"instance", instanceName)
 	}
+	p.warnUnknownConfigKeys(ctx, "CreateInstance")
 
 	nonce, err := newCreateNonce()
 	if err != nil {
