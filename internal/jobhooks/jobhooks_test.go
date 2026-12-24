@@ -96,6 +96,7 @@ type result struct {
 // environment apart from PATH. The runner passes no args.
 func runHook(t *testing.T, script string, env map[string]string, args ...string) result {
 	t.Helper()
+	requirePatchedProc(t, script)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 

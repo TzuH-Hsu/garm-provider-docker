@@ -30,8 +30,11 @@
 # job_hooks setting (provider config, overridable per pool in extra_specs); an
 # image built on this one may also set it directly:
 #   fail   (default) the annotation is an error, and the hook exits 1 after all
-#          checks ran: "Set up runner" fails, no step runs, and the job is red
-#          instead of falsely green.
+#          checks ran: "Set up runner" fails and the job is red instead of falsely
+#          green. The runner skips the job's steps, except those whose condition
+#          holds after a failure: if: always() or failure(), and the pre: scripts
+#          of actions. That is enough here, because damage is no security matter;
+#          the dependency cache trust gate below does not rely on it.
 #   warn   the annotation is a warning, and the hook exits 0.
 #   off    run nothing.
 # An unset or empty value means fail. An unknown value also means fail, with
@@ -51,6 +54,10 @@ readonly TRUST_TIMEOUT_SECONDS=10
 readonly DEP_GATE_TIMEOUT_SECONDS=30
 readonly DEP_CACHE_TIMEOUT_SECONDS=10
 readonly DEP_GATE_EXIT=20
+readonly PROC_DIR=/proc
+readonly RUNNER_LISTENER=Runner.Listener
+readonly MAX_ANCESTORS=16
+readonly JOB_END_GRACE_SECONDS=2
 
 hooks_dir="${BASH_SOURCE[0]%/*}"
 [ "$hooks_dir" = "${BASH_SOURCE[0]}" ] && hooks_dir=.
@@ -100,25 +107,6 @@ annotate() {
 have_timeout=0
 command -v timeout >/dev/null 2>&1 && have_timeout=1
 
-# The DinD image cache's trust attestation (slot-trust.sh, ADR-006) runs first and
-# whatever GARM_JOB_HOOKS says: job_hooks governs the damage checks, and a slot
-# whose job wrote no attestation is wiped. Its status is ignored, and only its
-# first line is printed, and only with its fixed prefix, so it cannot start a
-# workflow command.
-if [ -f "$hooks_dir/slot-trust.sh" ]; then
-  trust_out=$(
-    if [ "$have_timeout" -eq 1 ]; then
-      timeout --kill-after="$KILL_AFTER_SECONDS" "$TRUST_TIMEOUT_SECONDS" bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
-    else
-      bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
-    fi | head -c "$MAX_MESSAGE_BYTES"
-  ) || true
-  trust_out=${trust_out%%$'\n'*}
-  case "$trust_out" in
-    "DinD image cache: "*) printf '%s\n' "$trust_out" ;;
-  esac
-fi
-
 # The dependency cache trust gate and pre-check (dep-cache.sh, ADR-008) also run
 # whatever GARM_JOB_HOOKS says: an untrusted job must not run on a cache the
 # repository's trusted jobs share because the checks are off, and the pre-check
@@ -127,17 +115,23 @@ fi
 #
 # Whether the gate is active comes from the root-owned settings file the entrypoint
 # wrote before the runner started (read_dep_cache_conf below), never from the
-# environment. A missing, unreadable or malformed file fails the job at once with
+# environment. A missing, unreadable or malformed file refuses the job at once with
 # one fixed annotation, whether or not the runner has a dependency cache: without
 # the file nothing can tell. The gate is active when the file names a mount point
 # and neither its tier is "untrusted" nor its untrusted mode "allow", the rule
 # dep-cache.sh applies. While it is, the job runs only when "dep-cache.sh gate" exits
 # 0: exit 20 (untrusted), a timeout, a crash, any other status and a missing
-# dep-cache.sh all fail the job with one annotation from a fixed template, before
+# dep-cache.sh all refuse the job with one annotation from a fixed template, before
 # any drop-in runs. The reason in it is rebuilt from a fixed set.
 #
+# Refusing a job takes more than a non-zero exit. The runner treats this hook as an
+# ordinary step: after it fails, the runner still runs every step whose condition
+# holds, such as if: always(), and the pre: scripts of actions, on the mounted
+# volume. So stop_untrusted ends the process that runs the job's steps, and this
+# script returns only once that process is dead (end_job below).
+#
 # After the gate, "dep-cache.sh precheck" runs under its own time limit, and nothing
-# it does fails the job. Its output is parsed, never printed: only "Dependency
+# it does refuses the job. Its output is parsed, never printed: only "Dependency
 # cache: redirected " followed by known tool names yields an annotation, and that
 # annotation is rebuilt from the validated names. Anything else is dropped. A
 # timeout, or the kill after it, prints one fixed line; any other status is ignored.
@@ -206,13 +200,91 @@ read_dep_cache_conf() {
 }
 # --- end of the dep-cache.conf reader ---
 
-# stop_untrusted REASON fails the job at the trust gate.
-stop_untrusted() {
-  if [ "$1" = config ]; then
-    annotate error "Dependency cache trust gate" "The runner's dependency cache settings ($DEP_CACHE_CONF) are missing, unreadable or malformed, so the trust gate cannot decide whether this job may use a cache the repository's trusted jobs share, and the job is stopped before its first step. The runner image's entrypoint writes the file as root before the runner starts; use an image whose stock entrypoint runs as root."
-    exit 1
+# proc_field PID NAME sets field to the first word of a line of the process's status
+# file, or to nothing when there is none. It starts no process.
+proc_field() {
+  local key value rest
+  field=
+  [ -r "$PROC_DIR/$1/status" ] || return 0
+  while read -r key value rest; do
+    if [ "$key" = "$2:" ]; then
+      field=$value
+      return 0
+    fi
+  done 2>/dev/null <"$PROC_DIR/$1/status"
+  return 0
+}
+
+# is_dead PID: the process can run no more code. It is gone, or a zombie its parent
+# has not collected yet.
+is_dead() {
+  kill -0 "$1" 2>/dev/null || return 0
+  proc_field "$1" State
+  case "$field" in
+    Z | X) return 0 ;;
+  esac
+  return 1
+}
+
+# end_job TEXT ends the job for good: it returns only when no process is left that
+# could start one of the job's steps.
+#
+# The runner's processes are Runner.Listener, which takes one job from GitHub and
+# starts Runner.Worker for it, and the Worker, which runs this hook and then the
+# job's steps. The hook runs as the same user, so it can kill the Worker, and nothing
+# of the job has run yet that could interfere. Everything between this script and the
+# Listener is killed, the topmost process first, so that none sees a child fail and
+# moves on. The Listener stays: it reports the job to GitHub as failed at once, with
+# what the Worker wrote to stderr as the job's annotation, and then exits, which ends
+# the container. TEXT therefore also goes to the Worker's stderr; the annotation this
+# hook prints dies with the Worker, except in a log someone is watching live, which
+# gets JOB_END_GRACE_SECONDS to receive it.
+#
+# Without a Listener among the ancestors there is nothing that is safe to kill, so
+# the script never returns: the job hangs here, before its first step, until it is
+# cancelled or times out. It also waits forever for a process that does not die.
+end_job() {
+  local pid=$PPID name="" depth=0
+  local -a chain=()
+  while [ "$depth" -lt "$MAX_ANCESTORS" ]; do
+    proc_field "$pid" Name
+    name=$field
+    [ "$name" != "$RUNNER_LISTENER" ] || break
+    chain=("$pid" ${chain[@]+"${chain[@]}"})
+    proc_field "$pid" PPid
+    pid=$field
+    case "$pid" in
+      "" | 0 | *[!0-9]*) break ;;
+    esac
+    depth=$((depth + 1))
+  done
+  if [ "$name" != "$RUNNER_LISTENER" ] || [ "${#chain[@]}" -eq 0 ]; then
+    printf '%s\n' "The runner process that would start this job's steps was not found, so the job is held here. Cancel it."
+    while :; do sleep 3600; done
   fi
-  annotate error "Dependency cache trust gate" "This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted ($1), so it is stopped before its first step. Run untrusted triggers on a pool with cache_tier = \"untrusted\" or without dep_cache."
+  # <> because opening a pipe this way never blocks.
+  { printf '%s\n' "$1" 1<>"$PROC_DIR/${chain[0]}/fd/2"; } 2>/dev/null
+  sleep "$JOB_END_GRACE_SECONDS"
+  kill -KILL "${chain[@]}" 2>/dev/null
+  for pid in "${chain[@]}"; do
+    until is_dead "$pid"; do sleep 0.2; done
+  done
+}
+
+# stop_untrusted REASON refuses the job at the trust gate.
+stop_untrusted() {
+  local text
+  # Nothing may end this script before end_job is done.
+  set +eu
+  trap '' HUP INT PIPE TERM
+  if [ "$1" = config ]; then
+    text="The runner's dependency cache settings ($DEP_CACHE_CONF) are missing, unreadable or malformed, so the trust gate cannot decide whether this job may use a cache the repository's trusted jobs share, and the runner ends the job before its first step, whatever the steps' conditions are. The runner image's entrypoint writes the file as root before the runner starts; use an image whose stock entrypoint runs as root."
+  else
+    text="This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted ($1), so the runner ends it before its first step, whatever the steps' conditions are. Run untrusted triggers on a pool with cache_tier = \"untrusted\" or without dep_cache."
+  fi
+  annotate error "Dependency cache trust gate" "$text"
+  end_job "Dependency cache trust gate: $text"
+  trap - EXIT
   exit 1
 }
 
@@ -232,6 +304,31 @@ run_dep_cache() {
   dep_line=${out%%$'\n'*}
 }
 
+# From here until the gate has let the job pass, this script must not end in any
+# other way than through stop_untrusted: not by an unexpected error, and not by a
+# signal, which would leave the job to the runner's step conditions.
+trap 'stop_untrusted check_failed' EXIT
+trap : HUP INT TERM
+
+# The DinD image cache's trust attestation (slot-trust.sh, ADR-006) runs first and
+# whatever GARM_JOB_HOOKS says: job_hooks governs the damage checks, and a slot
+# whose job wrote no attestation is wiped. Its status is ignored, and only its
+# first line is printed, and only with its fixed prefix, so it cannot start a
+# workflow command.
+if [ -f "$hooks_dir/slot-trust.sh" ]; then
+  trust_out=$(
+    if [ "$have_timeout" -eq 1 ]; then
+      timeout --kill-after="$KILL_AFTER_SECONDS" "$TRUST_TIMEOUT_SECONDS" bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
+    else
+      bash --noprofile --norc "$hooks_dir/slot-trust.sh" </dev/null 2>/dev/null
+    fi | head -c "$MAX_MESSAGE_BYTES"
+  ) || true
+  trust_out=${trust_out%%$'\n'*}
+  case "$trust_out" in
+    "DinD image cache: "*) printf '%s\n' "$trust_out" ;;
+  esac
+fi
+
 read_dep_cache_conf || stop_untrusted config
 if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
   [ -f "$hooks_dir/dep-cache.sh" ] || stop_untrusted check_failed
@@ -250,6 +347,7 @@ if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allo
     stop_untrusted "$dep_reason"
   fi
 fi
+trap - EXIT HUP INT TERM
 
 if [ -f "$hooks_dir/dep-cache.sh" ]; then
   run_dep_cache precheck "$DEP_CACHE_TIMEOUT_SECONDS"
@@ -344,7 +442,7 @@ while IFS= read -r check; do
 done < <(find "$dropin_dir" -maxdepth 1 -name '*.sh' 2>/dev/null | LC_ALL=C sort)
 
 if [ -n "$damaged" ] && [ "$mode" = fail ]; then
-  annotate error "Job stopped by a job-started check" "$damaged reported damage that would make this job pass without doing its work, so the job is stopped before its first step. The runner operator can set job_hooks to warn to run jobs anyway."
+  annotate error "Job stopped by a job-started check" "$damaged reported damage that would make this job pass without doing its work, so the job fails here. Only steps that run after a failure (if: always()) still run. The runner operator can set job_hooks to warn to run jobs anyway."
   exit 1
 fi
 exit 0

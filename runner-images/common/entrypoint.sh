@@ -328,7 +328,7 @@ dep_cache_conf_content() {
 # able to steer; the file is written here, as root, before the runner starts, so no
 # job can have touched it, and it is root-owned and read-only, in a root-owned
 # directory, so no job can change it. The replacement is atomic. Fails CLOSED: the
-# hooks fail every job of a runner without a valid file, so a runner that cannot
+# hooks end every job of a runner without a valid file, so a runner that cannot
 # write it never starts.
 write_dep_cache_conf() {
   local dir="${DEP_CACHE_CONF%/*}" content tmp

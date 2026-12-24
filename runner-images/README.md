@@ -106,7 +106,7 @@ Entrypoint tuning, not part of the provider's contract:
    dependency cache settings (`GARM_DEP_CACHE_DIR`, `_TOOLS`, `_TIER`, `_UNTRUSTED`, `_TRUSTED_EVENTS`,
    `_UNTRUSTED_ACTORS`) to `/etc/garm/dep-cache.conf`, root-owned, mode `0444`, in a root-owned `0755` directory, on
    every runner, with empty values when there is no dependency cache. A value with a line break, or a file that
-   cannot be written, stops the entrypoint: the job-started hook fails every job without this file.
+   cannot be written, stops the entrypoint: the job-started hook ends every job without this file.
 3. **Install credentials.**
    - With JIT, link `/actions-runner/.runner`, `.credentials` and `.credentials_rsaparams` to the tmpfs files. Run
      no `config.sh`.
@@ -268,7 +268,7 @@ dispatcher, and the dispatcher runs it after `slot-trust.sh`, before any check a
 first `dep-cache.sh gate` under a 30 second timeout, then `dep-cache.sh precheck` under one of 10 seconds. Both read their settings only from `/etc/garm/dep-cache.conf`, which the entrypoint wrote
 as root before the runner started, never from the environment. The file must be a regular file owned by root that
 no one else can write, in a directory no one else can write, at most 8 KiB, with the header `garm-dep-cache v1` and
-exactly the six `key=value` lines in order, each value in its charset; otherwise the dispatcher fails the job at
+exactly the six `key=value` lines in order, each value in its charset; otherwise the dispatcher ends the job at
 once with a `Dependency cache trust gate` annotation that names the file, whether or not the runner has a
 dependency cache. With no mount point in the file, `dep-cache.sh` does nothing
 ([config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
@@ -284,7 +284,15 @@ the job's `github` context; a workflow's `env:` does not reach the hook. An untr
 line, `Dependency cache: untrusted <reason>` (`config`, `event`, `actor`, `fork` or `payload`). While the gate is
 active the dispatcher lets the job run only on exit `0`: exit `20`, a timeout, a crash, any other status, or a
 missing `dep-cache.sh` prints one `::error title=Dependency cache trust gate::` annotation from a fixed template and
-exits 1 before any check, so no step runs.
+ends the job before any check.
+
+Ending the job takes more than a non-zero exit. The runner treats the hook as an ordinary step, and after it fails
+still runs every step whose condition holds: `if: always()` steps and the `pre:` scripts of actions. So the dispatcher
+looks up its ancestors in `/proc`, kills everything between itself and `Runner.Listener` (that is `Runner.Worker`,
+which would run the steps), and exits only when they are dead. `Runner.Listener` then reports the job as failed, with
+the annotation's text, which the dispatcher also wrote to the Worker's stderr, and exits as after any job. An image
+that starts the runner another way must keep these two process names and run the hook as the runner's own user:
+without a `Runner.Listener` above it the dispatcher kills nothing and holds the job until it is cancelled.
 
 Then the pre-check. For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory,
 not owned by the runner user, not readable, writable and searchable by it, or holds another user's entries where Go

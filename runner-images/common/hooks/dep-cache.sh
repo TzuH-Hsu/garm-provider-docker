@@ -34,7 +34,7 @@
 # context, which the workflow's env cannot override. Any branch of the repository
 # passes. An untrusted job makes the script exit GATE_EXIT with exactly one line,
 #   Dependency cache: untrusted <reason>
-# where <reason> is config, event, actor, fork or payload, and the dispatcher stops
+# where <reason> is config, event, actor, fork or payload, and the dispatcher ends
 # the job before its first step.
 #
 # Pre-check. The entrypoint, as root, only owns the mount point; everything inside it
@@ -213,7 +213,7 @@ else:
   esac
 }
 
-# gate_reason prints nothing for a trusted job, else the reason it is not.
+# gate_reason prints "trusted", or the reason the job is not.
 gate_reason() {
   local event=${GITHUB_EVENT_NAME:-} verdict
   if ! in_list "$event" "$conf_events" || ! in_list "$event" "$GATE_EVENTS"; then
@@ -226,12 +226,14 @@ gate_reason() {
     return
   fi
   verdict=$(payload_verdict "$event")
-  [ "$verdict" = ok ] || echo "$verdict"
+  [ "$verdict" != ok ] || verdict=trusted
+  echo "$verdict"
 }
 
 if [ "$STAGE" != precheck ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allow ]; then
+  # Only an explicit "trusted" passes, so a check that died without a word does not.
   reason=$(gate_reason)
-  if [ -n "$reason" ]; then
+  if [ "$reason" != trusted ]; then
     printf 'Dependency cache: untrusted %s\n' "$reason"
     exit "$GATE_EXIT"
   fi

@@ -24,9 +24,13 @@ const (
 
 	readerStart = "# --- dep-cache.conf reader: keep identical in job-started.sh and dep-cache.sh ---\n"
 	readerEnd   = "# --- end of the dep-cache.conf reader ---\n"
-
-	depConfigTitle = "::error title=Dependency cache trust gate::The runner's dependency cache settings ("
 )
+
+// depConfigAnnotation is the dispatcher's annotation for a bad settings file.
+func depConfigAnnotation(dispatcher string) string {
+	return depGateTitle + "The runner's dependency cache settings (" + confPathFor(dispatcher) +
+		") are missing, unreadable or malformed, so the trust gate cannot decide whether this job may use a cache the repository's trusted jobs share, and the runner ends the job before its first step, whatever the steps' conditions are. The runner image's entrypoint writes the file as root before the runner starts; use an image whose stock entrypoint runs as root."
+}
 
 // confKeys maps the provider's variables to the settings file's keys, in the
 // file's order.
@@ -52,7 +56,8 @@ func patchConf(t *testing.T, script string) {
 }
 
 // patchConfAt rewrites a hook script, shipped or already patched, so it reads the
-// settings file at conf, owned by the test's user.
+// settings file at conf, owned by the test's user, and a dispatcher so it never looks
+// at the machine's own processes (patchProc).
 func patchConfAt(t *testing.T, script, conf string) {
 	t.Helper()
 	raw, err := os.ReadFile(script)
@@ -67,7 +72,7 @@ func patchConfAt(t *testing.T, script, conf string) {
 	}
 	src = pathRE.ReplaceAllLiteralString(src, "readonly DEP_CACHE_CONF="+shellQuote(conf)+"\n")
 	src = uidRE.ReplaceAllLiteralString(src, "readonly DEP_CACHE_CONF_UID="+strconv.Itoa(os.Getuid())+"\n")
-	mustWrite(t, script, src)
+	mustWrite(t, script, patchProc(t, script, src))
 }
 
 // confBody is the settings file the entrypoint writes for these provider values.
@@ -378,11 +383,7 @@ func TestDispatcherFailsClosedOnABadConf(t *testing.T) {
 				d, dropins := stageDepCache(t, traceCheck("dep-cache"))
 				addCheck(t, dropins, "10-probe.sh", traceCheck("dropin"))
 				prepareBadConf(t, d, tc)
-				r := runHook(t, d, env)
-				r.wantCode(t, 1)
-				if got := r.linesWithPrefix(depConfigTitle); len(got) != 1 {
-					t.Fatalf("mode %s: annotations = %q, want one config annotation\n%s", mode, got, r.out)
-				}
+				runJobWith(t, d, env, simOptions{}).mustBeRefused(t, depConfigAnnotation(d))
 				if got := readTrace(t, trace); len(got) != 0 {
 					t.Fatalf("mode %s: ran %v after a bad settings file", mode, got)
 				}
@@ -424,11 +425,7 @@ func TestTheGateIgnoresTheEnvironment(t *testing.T) {
 			d, _ := stage(t)
 			installDepCache(t, d)
 			writeConfFile(t, confPathFor(d), confBody(conf))
-			r := runHook(t, d, rest)
-			r.wantCode(t, 1)
-			if got := r.linesWithPrefix(depGateTitle); len(got) != 1 || got[0] != depGateAnnotation(o.want) {
-				t.Fatalf("dispatcher annotations = %q", got)
-			}
+			runJobWith(t, d, rest, simOptions{}).mustBeRefused(t, depGateAnnotation(o.want))
 		})
 	}
 }
@@ -438,9 +435,5 @@ func TestTheGateIgnoresTheEnvironment(t *testing.T) {
 func TestDispatcherMapsTheConfigReason(t *testing.T) {
 	_, env := gateEnv(t)
 	d, _ := stageDepCache(t, "echo 'Dependency cache: untrusted config'\nexit 20\n")
-	r := runDep(t, d, env)
-	r.wantCode(t, 1)
-	if got := r.linesWithPrefix(depConfigTitle); len(got) != 1 {
-		t.Fatalf("annotations = %q", got)
-	}
+	runJob(t, d, env).mustBeRefused(t, depConfigAnnotation(d))
 }

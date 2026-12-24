@@ -162,8 +162,8 @@ COPY --chmod=0755 common/hooks/job-started.d/ /opt/garm/hooks/job-started.d/
 # The DinD image cache's trust attestation (ADR-006), run by the dispatcher on a
 # runner whose sidecar uses a cached slot. It writes /var/tmp/garm-slot-trust.
 COPY --chmod=0755 common/hooks/slot-trust.sh /opt/garm/hooks/slot-trust.sh
-# The dependency cache pre-check (ADR-008), run by the dispatcher on a runner with
-# a dependency cache volume. The only hook allowed to write $GITHUB_ENV.
+# The dependency cache trust gate and pre-check (ADR-008), run by the dispatcher on a
+# runner with a dependency cache volume. The only hook allowed to write $GITHUB_ENV.
 COPY --chmod=0755 common/hooks/dep-cache.sh /opt/garm/hooks/dep-cache.sh
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh
 

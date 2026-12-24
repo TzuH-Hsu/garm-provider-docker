@@ -296,15 +296,18 @@ requirement, not a style choice.
   mounted `/opt/dep-cache` to the runner user after checking that it is a mount point and not a symlink; any
   failure is a warning, never a failed start. On every runner it then writes the provider's dependency cache
   settings to `/etc/garm/dep-cache.conf`, root-owned, mode `0444`, in a root-owned directory, before the runner
-  starts, and refuses to start when it cannot. The job-started dispatcher runs `dep-cache.sh` under a 10-second
-  timeout, after `slot-trust.sh` and before the `job-started.d` drop-ins, whatever `GARM_JOB_HOOKS` says. Both read
-  the gate's settings only from that file, never from the environment, and a missing or malformed file fails the
+  starts, and refuses to start when it cannot. The job-started dispatcher runs `dep-cache.sh` in two stages, the
+  gate and the pre-check, each under its own timeout, after `slot-trust.sh` and before the `job-started.d` drop-ins,
+  whatever `GARM_JOB_HOOKS` says. Both read
+  the gate's settings only from that file, never from the environment, and a missing or malformed file refuses the
   job (reason `config`). Its first part is the trust gate: on a trusted-tier pool with
   `[dep_cache].untrusted = "fail"`, a job whose event, actor or pull-request head repository is not trusted, whose
   pull request event carries no pull request, or whose payload cannot be read, makes it exit 20 with
   `Dependency cache: untrusted <reason>`. While the gate is active the dispatcher runs the job only on exit 0;
   every other outcome, a missing `dep-cache.sh` included, prints one fixed `Dependency cache trust gate` error
-  annotation with a reason from a fixed set (or `check_failed`) and exits 1 before any drop-in. Its second part,
+  annotation with a reason from a fixed set (or `check_failed`) and ends the job before any drop-in: it kills the
+  runner's `Runner.Worker`, because a hook that only exits 1 does not keep `if: always()` steps from running
+  (ADR-008, Trust gate). Its second part,
   the pre-check, is the only hook code allowed to write `$GITHUB_ENV`, and only `GOMODCACHE` and `GOCACHE`, each
   set to a directory under `$RUNNER_TEMP` with no newline; the dispatcher turns its first output line into one
   fixed warning annotation. Every drop-in now runs under `env -u GITHUB_ENV -u GITHUB_PATH`. The drop-in

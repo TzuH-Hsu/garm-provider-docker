@@ -355,7 +355,7 @@ func resolveCacheTier(v string) spec.CacheTier {
 }
 
 // depCacheTrustNote is what every dep_cache rejection repeats (ADR-008, Trust gate).
-const depCacheTrustNote = `on a trusted-tier dep_cache pool the runner image's trust gate fails fork pull requests, pull_request_target, issue_comment, dependency bots and every event not in [dep_cache].trusted_events at "Set up runner", unless the provider config sets [dep_cache].untrusted = "allow"; route those jobs to a pool with cache_tier = "untrusted" or without dep_cache`
+const depCacheTrustNote = `on a trusted-tier dep_cache pool the runner image's trust gate fails fork pull requests, pull_request_target, issue_comment, dependency bots and every event not in [dep_cache].trusted_events before their first step, unless the provider config sets [dep_cache].untrusted = "allow"; route those jobs to a pool with cache_tier = "untrusted" or without dep_cache`
 
 // CheckDepCache rejects extra_specs.dep_cache unless the operator ceiling is on and
 // every tool is in [dep_cache].allowed_tools, and on an untrusted-tier pool rejects pip

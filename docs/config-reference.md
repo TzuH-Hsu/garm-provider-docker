@@ -994,23 +994,30 @@ its triggering actor is in `untrusted_actors`, and its event payload is
 readable; a `pull_request`, `pull_request_review` or
 `pull_request_review_comment` payload must carry the pull request, and
 whenever a payload carries one, its head repository must be the repository
-itself. Anything else fails "Set up runner" with one annotation, and no step
-runs, `actions/checkout` included:
+itself. Any other job is refused: the hook kills the runner's `Runner.Worker`,
+the process that would run the job's steps, and returns only once it is dead.
+So no step runs, whatever its condition: not `actions/checkout`, not a step
+with `if: always()`, not the `pre:` script of an action. GitHub shows the job as
+failed within seconds, with this annotation and without step logs, and GARM
+removes the runner as after any job:
 
 ```text
-::error title=Dependency cache trust gate::This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted (<reason>), so it is stopped before its first step. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.
+Dependency cache trust gate: This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted (<reason>), so the runner ends it before its first step, whatever the steps' conditions are. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.
 ```
 
 `<reason>` is `event`, `actor`, `fork` or `payload`, or `check_failed` when the
 gate itself failed (a timeout, a crash, a missing `dep-cache.sh` in an image
 that still carries the capability label). Untrusted-tier pools are not gated.
+If the hook cannot find the runner's processes, which a changed runner in a
+custom image could cause, it holds the job before its first step until the job
+is cancelled or times out, and the job's live log says so.
 
 The gate takes its settings (the mount point, the tier, `untrusted` and the two
 lists) from `/etc/garm/dep-cache.conf`, which the runner image's entrypoint
 writes as root before the runner starts, root-owned and read-only, and never
 from the environment, so no workflow can switch it off. A missing, unreadable
-or malformed file fails every job on the runner, with or without a dependency
-cache, with an annotation that names the file; use the stock entrypoint, as
+or malformed file ends every job on the runner in the same way, with or without
+a dependency cache, with an annotation that names the file; use the stock entrypoint, as
 root.
 A workflow that accepts fork or dependency-bot pull requests picks the pool
 with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache-experimental).
