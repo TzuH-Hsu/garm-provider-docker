@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	// hostGCProbeTimeout bounds the probe helper, two `stat -f` calls.
+	// hostGCProbeTimeout bounds the probe helper, which only runs `stat -f` and `mkdir`.
 	hostGCProbeTimeout = time.Minute
 	// hostGCProbeOutputLimit caps the probe output read from the helper's stdout.
 	hostGCProbeOutputLimit = 4 << 10
@@ -131,10 +131,10 @@ func (r *hostGCRound) probe(ctx context.Context, last lastProbe) {
 		prev = last.level
 	}
 	labels := map[string]string{}
-	root, vol, err := r.runProbe(ctx)
+	reading, err := r.runProbe(ctx)
 	var level hostgc.Level
 	if err == nil {
-		pr := hostgc.EvaluatePressure(r.p.cfg.HostGC, root, vol, r.jobReserve(ctx, last), prev)
+		pr := hostgc.EvaluatePressure(r.p.cfg.HostGC, reading, r.jobReserve(ctx, last), prev)
 		level = pr.Level
 		r.sum.Set("probe", "fresh")
 		r.recordFilesystems(ctx, pr, labels)
@@ -187,18 +187,18 @@ func (r *hostGCRound) failedProbeLevel(ctx context.Context, last lastProbe, prev
 }
 
 // runProbe runs the probe helper and parses its output.
-func (r *hostGCRound) runProbe(ctx context.Context) (root, vol hostgc.FSReading, err error) {
+func (r *hostGCRound) runProbe(ctx context.Context) (hostgc.Probe, error) {
 	p := r.p
 	volName := hostgc.ProbeVolumeName(p.controllerID)
-	_, err = p.cli.VolumeCreate(ctx, volume.CreateOptions{Name: volName, Labels: map[string]string{
+	_, err := p.cli.VolumeCreate(ctx, volume.CreateOptions{Name: volName, Labels: map[string]string{
 		spec.LabelManaged: "true", spec.LabelControllerID: p.controllerID, spec.LabelResource: hostgc.ResourceProbe,
 	}})
 	if err != nil {
-		return root, vol, withNoSpace("creating the probe volume", err)
+		return hostgc.Probe{}, withNoSpace("creating the probe volume", err)
 	}
 	nonce, err := newCreateNonce()
 	if err != nil {
-		return root, vol, err
+		return hostgc.Probe{}, err
 	}
 	cfg := &container.Config{
 		Image: r.o.image, Labels: p.helperLabels(),
@@ -220,10 +220,10 @@ func (r *hostGCRound) runProbe(ctx context.Context) (root, vol hostgc.FSReading,
 			return rerr
 		})
 	if err != nil {
-		return root, vol, withNoSpace("running the probe helper", err)
+		return hostgc.Probe{}, withNoSpace("running the probe helper", err)
 	}
 	if code != 0 {
-		return root, vol, fmt.Errorf("the probe helper exited %d", code)
+		return hostgc.Probe{}, fmt.Errorf("the probe helper exited %d", code)
 	}
 	return hostgc.ParseProbe(out)
 }

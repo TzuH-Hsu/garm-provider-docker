@@ -72,6 +72,10 @@ toolcache_path = "/opt/hostedtoolcache"
 pnpm_store_path = "/opt/pnpm-store"
 diagnostic_log_retention_days = 7
 stale_cache_eviction_days = 30
+
+# Run the housekeeping inside the call, where this test looks for its effects.
+[host_gc]
+mode = "off"
 `, image))
 
 	srv := newMetadataServer(t)
@@ -114,7 +118,7 @@ stale_cache_eviction_days = 30
 	// Node must run through the read-only externals mount in the live runner. That
 	// shows the volume was fully seeded before the runner started, since a
 	// half-populated mount would have no node binary (cp -a keeps permissions).
-	nodeVer, err := dockerTry("exec", "seed-job-a1", "/actions-runner/externals/node20/bin/node", "--version")
+	nodeVer, err := dockerTry("exec", "seed-job-a1", spec.RunnerExternalsDir+"/"+runnerNodeDir+"/bin/node", "--version")
 	if err != nil {
 		t.Errorf("(seed) the running runner could NOT execute node through the RO externals mount (a half-populated tree?): %v\n%s", err, nodeVer)
 	} else {
@@ -122,7 +126,7 @@ stale_cache_eviction_days = 30
 	}
 	// The marker + node dirs are present in the seeded volume.
 	seeded := dockerOut(t, "run", "--rm", "-v", extVol+":/x:ro", "alpine:3.20", "ls", "-A", "/x")
-	if !strings.Contains(seeded, ".garm-seeded") || !strings.Contains(seeded, "node20") {
+	if !strings.Contains(seeded, ".garm-seeded") || !strings.Contains(seeded, runnerNodeDir) {
 		t.Errorf("(seed) externals volume not fully seeded: %s", seeded)
 	}
 	// The marker's mtime (epoch seconds) shows whether the volume was re-seeded: the

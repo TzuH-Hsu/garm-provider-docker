@@ -54,6 +54,13 @@ var riskyPatterns = []*regexp.Regexp{
 	// A URL with userinfo or a query string.
 	regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s/@]+@`),
 	regexp.MustCompile(`(?i)https?://\S*\?\S*=`),
+	// Basic credentials: base64 mixes its cases and digits or ends in padding, which a
+	// plain word after "basic" does not.
+	regexp.MustCompile(`(?i:\bbasic)\s+[A-Za-z0-9+/]*(?:[a-z][A-Z0-9][A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{4}={1,2}(?:[\s"',;]|$))`),
+	// A "pwd" value. One that starts with a slash is a working directory.
+	regexp.MustCompile(`(?i)pwd["']?\s*[=:]\s*["']?[^\s"'/]`),
+	// docker login's short password flag.
+	regexp.MustCompile(`(?i:\blogin\b).*\s-p[\s=]*\S`),
 }
 
 // credentialRunLen is the length at which a run of credential-alphabet characters
@@ -119,13 +126,13 @@ func lineIsRisky(line, lower string) bool {
 	return bareBlob.MatchString(trimmed) && strings.ContainsAny(trimmed, "0123456789+/=")
 }
 
-// Printable replaces control characters and invalid UTF-8, and cuts s to at most
-// maxBytes bytes on a rune boundary, marking a cut with an ellipsis. It does not screen
-// for credentials.
+// Printable replaces control characters, invisible format characters such as bidi
+// overrides, Unicode line breaks and invalid UTF-8, and cuts s to at most maxBytes bytes
+// on a rune boundary, marking a cut with an ellipsis. It does not screen for credentials.
 func Printable(s string, maxBytes int) string {
 	s = strings.ToValidUTF8(s, "�")
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return ' '
 		}
 		return r

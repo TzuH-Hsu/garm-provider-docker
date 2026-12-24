@@ -407,8 +407,29 @@ readable log driver. The provider never changes the container's log driver.
 A readiness signal is confirmed against the container's state before `idle` is
 reported: a stopped container's logs still replay a `Listening for Jobs` line
 it printed before exiting, so a runner that is no longer running is reported
-`installing` with "runner container stopped before it was ready for jobs"
-instead.
+as an exit instead (below).
+
+**Runner exits.** A runner that stops before it was reported `idle` is reported
+`installing` again with a message such as `runner exited with code 1 before it
+was listening for jobs, at <time>; last output: ...`. It has the exit code, "out
+of memory" when Docker's OOM flag is set, how far the runner got, and up to 1000
+bytes of the runner's last output, screened like the
+[exited-runner line](#logging-persistent-log-file). Read it with
+`garm-cli runner show` within a few minutes: the provider removes an exited
+runner 2 minutes or more after its exit, GARM then deletes its own record of the
+runner, and the message goes with it, roughly 2 to 10 minutes after the exit. The
+lasting record is the provider's log, so set
+[`[logging] file`](#logging-persistent-log-file) to keep it. A runner that missed `timeout_seconds` is still watched
+for its exit until 10 minutes after the watcher started, because the image's
+entrypoint gives up on the Docker daemon only after 120 seconds. A runner that was
+deleted, or that finished its job, is not reported. The status stays `installing`:
+`failed` would make a scale set replace the runner within seconds, again and
+again if the image is broken. In a pool, an exit report postpones the removal of
+the dead runner by up to 5 minutes.
+
+An exit after `idle` is not reported to GARM: GARM (v0.2.1 and v0.2.2) refuses the
+instance token once the runner is `idle`. Look for the exited-runner line in the
+provider's log instead.
 
 If the runner is not listening in time, it is left `installing`, so GARM's
 `runner_bootstrap_timeout` still reaps it if it never comes up. `idle` is never
@@ -416,8 +437,8 @@ reported early for that reason. Both reports are best-effort: a callback error
 never affects `CreateInstance`. If the watcher cannot be started, `CreateInstance`
 logs a warning (token redacted) and still succeeds. If the `installing` report
 fails, the watcher does not wait for the runner. A watcher that gives up
-(timeout, or the runner container stopped) reports `installing` once more with
-a message saying why, so the outcome is visible in GARM's instance events
+on `idle` (timeout, or the runner container stopped) reports `installing` once more
+with a message saying why, so the outcome is visible in GARM's instance events
 (`garm-cli runner show`). The watcher's stdout and stderr are `/dev/null`, so it
 never holds GARM's pipes open. Its warnings (a failed status report, for
 example) go to the [`[logging]` file](#logging-persistent-log-file) when one is
@@ -433,8 +454,8 @@ GARM kills the provider binary and marks the create failed. Because only the
 watcher handoff runs inside `CreateInstance`, neither the callback's latency
 nor `timeout_seconds` counts against either limit, and no coordination with
 them is needed. The watcher
-holds the instance token in memory for at most `timeout_seconds` plus about 25
-seconds for its final report, then exits; it receives the token over a private
+holds the instance token in memory until the runner is `idle` or has exited, and for
+at most 10 minutes plus about 30 seconds for its final report, then exits; it receives the token over a private
 stdin pipe, never through its command line or environment. The provider's
 proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, either case) travel the
 same way, so the watcher's requests to GARM and to a `tcp://` Docker host take
@@ -463,7 +484,7 @@ watcher only when PID 1 is a known init (`systemd`, `docker-init`, `tini`,
 `dumb-init`, `catatonit`, `s6-svscan`, and similar). Otherwise it logs a
 warning and runs the watcher inside `CreateInstance` instead, so
 `CreateInstance` then takes up to `timeout_seconds` (plus the two reports)
-longer. GARM v0.2.1 does not bound `CreateInstance`; on GARM versions that do
+longer. That watcher does not wait for an exit past `timeout_seconds`. GARM v0.2.1 does not bound `CreateInstance`; on GARM versions that do
 (`exec_timeout_seconds`, `runner_bootstrap_timeout`), keep `timeout_seconds`
 plus about a minute below that bound, or run GARM with an init.
 
@@ -732,7 +753,11 @@ evict_current_caches = "never"  # only "never" in this release
 **Disk probe.** When due, the round runs one short helper from the runner
 image with no network. It mounts a probe volume (`garm-gc-probe-*`) read-only,
 reads `stat -f` for `/` and for that volume, and stores the reading on a
-`garm-gcprobe-*` container. Free space is compared with each threshold plus the
+`garm-gcprobe-*` container. It also makes a few empty directories in its own
+writable layer, to see whether both readings change together: if they do, image
+layers and volumes share a filesystem and it is reported once, as `both`.
+Otherwise it is reported as `volumes` and `layers`. That can also happen with one
+filesystem: on btrfs, on a full disk, or while other writers are very busy. Free space is compared with each threshold plus the
 job reserve; a level ends only when free space is 5% of the filesystem above its
 threshold, so it does not flap. A helper that cannot be created because the
 daemon reports no space left is hard pressure; any other failure keeps the
@@ -1070,7 +1095,8 @@ still counts, and only the phase's name reaches the log.
 
 The tail is the runner's own output, so it is screened before it is logged: any
 line that might carry a credential (a token, JIT config or `.credentials`
-content, an authorization header, a metadata or callback URL, a URL with
+content, an authorization header or `Basic` credentials, a `pwd=` value, the
+password flag of `docker login`, a metadata or callback URL, a URL with
 userinfo or a query string, key material, or 20 or more letters, digits or
 `+/=_-` in a row) is replaced whole by
 `[line withheld: it may carry a credential]`, and `log_tail_withheld` counts

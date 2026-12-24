@@ -18,6 +18,16 @@ that steer the runner's shell and interpreters (see Security).
 - `CreateInstance` and `GetVersion` log one warning that names the provider
   config keys this version does not know, such as a misspelled `runner_memry`.
   They are still ignored.
+- A runner that exits before it is listening for jobs is reported to GARM with
+  its exit code, whether it ran out of memory, and its last output, screened for
+  credentials; `garm-cli runner show` prints the message until GARM removes the
+  runner, roughly 2 to 10 minutes after the exit. The provider's log keeps it
+  if `[logging] file` is set. Before, GARM was told only that the container had
+  stopped, and nothing at all when that happened after
+  `[status_report] timeout_seconds`. The status watcher now waits for such an
+  exit until 10 minutes after it started, instead of ending at the timeout.
+  The runner's status stays `installing`. GARM accepts no report once a runner is
+  `idle`, so later exits are still only in the provider's log.
 
 ### Changed
 
@@ -32,6 +42,13 @@ that steer the runner's shell and interpreters (see Security).
 - The DinD slot trust check of a delete gives up after 10 seconds, so a slow
   Docker daemon does not hold up the teardown. The slot is then wiped before its
   next job.
+- The screen for runner output in the provider's log, and now in GARM's
+  messages, also withholds a line with `Basic` credentials, a `pwd=` value or
+  the password flag of `docker login`, and replaces invisible Unicode characters
+  such as bidi overrides.
+- The runner image's entrypoint words two of its timeout errors, for the
+  credentials and for the externals cache, so that this screen no longer
+  withholds them. This needs the new runner image.
 
 ### Fixed
 
@@ -40,6 +57,15 @@ that steer the runner's shell and interpreters (see Security).
   prints nothing for that long, the job passed but its log could be missing on
   GitHub. Files in the runner's `pages` and `blocks` directories now stay for
   at least 6 days; a job can run for 5.
+- The host GC disk probe now reports one filesystem, `both`, when image layers
+  and volumes share one. Overlay gives each mount a filesystem ID of its own on
+  current kernels, so the probe listed such a disk twice, as `volumes` and
+  `layers`, and called the second reading advisory. The probe helper now also
+  makes a few empty directories in its own writable layer and checks that both
+  readings change together. When that is not shown (on btrfs, on a full disk, or
+  under very busy writers), the disk is still listed twice, as before. The
+  pressure level does not change
+  ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)).
 
 ### Security
 

@@ -642,7 +642,8 @@ harmless.
   - `ignore`: not read.
 
   Overlay may report its own `f_fsid` rather than the upper filesystem's; then the two never compare equal, which
-  `advisory` tolerates. Phase 1 records what each tested driver reports.
+  `advisory` tolerates. Phase 1 records what each tested driver reports. (Amended 2026-12-21, under
+  [Rollout](#rollout): the probe no longer relies on `f_fsid` alone.)
 - **A failed create is a reading.** If the probe helper cannot be created because the daemon reports no space
   left on the device, the level is hard. Any other failure is `unknown`.
 - **A disk with no space for the claim gets no round.** The claim is a container too, and it comes first. When the
@@ -864,6 +865,37 @@ overlay mount whose ID differs per mount, with that of the probe volume. The pre
 the phase 1 checks above, rounds under pressure, on a slow disk and across a runner image upgrade and a flavor change are still
 to be observed on real hosts. Phase 2 is proposed in pull request
 [#111](https://github.com/TzuH-Hsu/garm-provider-docker/pull/111).
+
+**2026-12-21:** Amends [Disk probe and pressure](#disk-probe-and-pressure): how the probe decides that `/` and the
+probe volume share a filesystem ([#128](https://github.com/TzuH-Hsu/garm-provider-docker/issues/128)). Equal,
+non-zero `f_fsid` values still count. When the IDs differ, the helper now also shows whether the two readings move
+together. It makes eight empty directories in its own writable layer and reads both paths again after each, with one
+`stat` process. The two are one filesystem (`both`) when block size, total and available blocks, and total and free
+inodes were equal at two moments between which they changed. Everything else about the probe stands: a `/` reading
+not shown to be on the volumes' filesystem is treated per `layer_filesystem`, as before.
+
+What each signal returned for `/` inside a helper, on Docker Engine 29.10 and Linux 7.0 with loopback ext4, XFS and
+btrfs, on the overlay2 graph driver and the containerd image store, with one disk and with two:
+
+| Signal | Result |
+|---|---|
+| `f_fsid` | on overlay, an ID of its own that differs per mount, with one disk or two. By their sources, kernels before 6.6 pass the upper filesystem's ID through, and from 6.6 overlay's default `uuid=auto` gives a new overlay its own. Equal only on the vfs driver, where `/` is not an overlay |
+| `st_dev`, and the device in `/proc/self/mountinfo` | an anonymous device of the overlay mount |
+| `upperdir` in `/proc/self/mountinfo` | a path in the daemon's mount namespace, with no device. A mount between the data root and that path is not visible from the helper |
+| device of the bind-mounted `/etc/hostname` | the data root's device, which is not where the containerd image store keeps layers |
+| block and inode counts of `statfs` | those of the filesystem under the overlay: equal to the volume's with one disk, different with two |
+
+Rejected: a bind mount of the daemon's data root into the helper. It shows every volume and container directory of
+the host to an image that today sees none of them, and it still says nothing about layers under a separate
+containerd root. A bind mount of only the helper's own upper directory would show the device, but it needs a second
+container whose host path comes from the first one's output. The chosen check needs no mount, capability or host
+path. Equal counts at a single moment were not enough, since two disks with the same content would match; a write
+that reaches only one of them tells them apart.
+
+It gives no answer, and so reports two filesystems as before, when the helper cannot write (a full disk), when
+other writers change the counts between the two readings in nearly every pair, and on btrfs, whose counts follow a
+write only after a commit. Not measured: XFS with a per-container `size` quota, whose `/` reports the quota's
+total and so does not match; and kernels before 6.6.
 
 ## Open questions
 
