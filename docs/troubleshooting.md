@@ -13,6 +13,7 @@ For the live gate's own failures, see the troubleshooting table in
 - [Every call fails: Docker socket permission](#every-call-fails-docker-socket-permission)
 - [Every call fails: image not pinned by digest](#every-call-fails-image-not-pinned-by-digest)
 - [Every call fails: another config error](#every-call-fails-another-config-error)
+- [Creates fail: `metadata-url` uses cleartext http](#creates-fail-metadata-url-uses-cleartext-http)
 - [Creates fail: no free network address pool](#creates-fail-no-free-network-address-pool)
 - [Creates fail: `extra_specs` rejected](#creates-fail-extra_specs-rejected)
 - [Creates fail: `sysbox-runc` runtime missing](#creates-fail-sysbox-runc-runtime-missing)
@@ -100,6 +101,31 @@ GARM with the [version check](install.md#check-the-installed-version), which
 loads and validates it as a GARM call does. The loader ignores keys it does
 not know, so a misspelled key is not an error: it silently keeps its default.
 Compare your file with [`examples/config.full.toml`](../examples/config.full.toml).
+
+## Creates fail: `metadata-url` uses cleartext http
+
+**Symptom.** `CreateInstance` fails with
+`metadata-url "http://garm.example.com/api/v1/metadata" uses cleartext http to a non-loopback host; https is required to protect the instance token`.
+
+**Cause.** The provider fetches the runner's credentials from GARM with a
+bearer token, and sends that token only over `https`, or over `http` to a
+loopback address. `garm-cli init --url http://...`, as in GARM's quickstarts,
+sets `http` URLs. The callback URL, used to report runner status, has the same
+rule.
+
+**Fix.** Serve GARM over `https`. If this is the controller's only provider,
+loopback URLs work too, because the provider runs where GARM runs and the
+runner containers never call GARM. Use the port of GARM's `[apiserver]`:
+
+```sh
+garm-cli controller update \
+  --metadata-url http://127.0.0.1:<port>/api/v1/metadata \
+  --callback-url http://127.0.0.1:<port>/api/v1/callbacks
+```
+
+These URLs apply to the whole controller. Do not point them at loopback when
+it also has providers whose runners call GARM themselves, such as VM-based
+ones. Check the result with `garm-cli controller show`.
 
 ## Creates fail: no free network address pool
 

@@ -95,8 +95,14 @@ operating a hypervisor or a cluster.
 
 You need a running [GARM](https://github.com/cloudbase/garm) with
 [credentials](https://github.com/cloudbase/garm/blob/main/doc/credentials.md)
-set up, and Docker on the same machine. GARM's user must be able to reach the
-Docker socket.
+set up and your repository [added](https://github.com/cloudbase/garm/blob/main/doc/first-steps.md#3-add-a-repository),
+and Docker Engine on the same Linux machine. GARM's user must be able to reach
+the Docker socket, usually by [being in the `docker` group](docs/hosts.md#docker-daemon).
+
+GARM's metadata and callback URLs must use `https`, or `http` to a loopback
+address. The `http://garm.example.com` setup in GARM's own quickstarts makes
+every create fail; see
+[how to change the URLs](docs/troubleshooting.md#creates-fail-metadata-url-uses-cleartext-http).
 
 **1. Install the binary.** Pick a version from the
 [releases page](https://github.com/TzuH-Hsu/garm-provider-docker/releases).
