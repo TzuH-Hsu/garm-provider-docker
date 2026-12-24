@@ -16,11 +16,13 @@ package jobhooks
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -93,10 +95,11 @@ exit 100
 
 // simOptions changes the simulated runner.
 type simOptions struct {
-	listener string        // the Listener's process name; default Runner.Listener
-	wrapper  bool          // put another process between the Worker and the hook
-	realProc bool          // let the hook walk the machine's /proc (Linux only)
-	hold     time.Duration // expect the hook to hold the job; look after this long
+	listener string // the Listener's process name; default Runner.Listener
+	worker   string // the Worker's process name; default Runner.Worker
+	wrapper  bool   // put another process between the Worker and the hook
+	realProc bool   // let the hook walk the machine's /proc (Linux only)
+	cancelAt string // stop the hook as a cancelled step once this file is in the hook's directory
 }
 
 // simRun is what a job on the simulated runner left behind.
@@ -105,7 +108,7 @@ type simRun struct {
 	steps  []string // the steps the Worker ran
 	reason string   // what reached the Listener on the Worker's stderr
 	killed bool     // the Worker died of SIGKILL
-	held   bool     // the hook was still holding the job after simOptions.hold
+	gone   bool     // the Listener died of SIGKILL
 }
 
 // procDirFor is where a patched copy of the dispatcher looks for processes.
@@ -158,6 +161,9 @@ func runJobWith(t *testing.T, script string, env map[string]string, opt simOptio
 	if opt.listener == "" {
 		opt.listener = listenerName
 	}
+	if opt.worker == "" {
+		opt.worker = workerName
+	}
 	dir := t.TempDir()
 	mustWrite(t, filepath.Join(dir, "listener.sh"), simListener)
 	mustWrite(t, filepath.Join(dir, "worker.sh"), simWorker)
@@ -171,7 +177,7 @@ func runJobWith(t *testing.T, script string, env map[string]string, opt simOptio
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "LC_ALL=C",
 		"SIM_DIR=" + dir, "SIM_HOOK=" + script, "SIM_PROC=" + procDirFor(script),
 		"SIM_REAL_PROC=" + flag[opt.realProc], "SIM_WRAPPER=" + flag[opt.wrapper],
-		"SIM_LISTENER_NAME=" + opt.listener, "SIM_WORKER_NAME=" + workerName,
+		"SIM_LISTENER_NAME=" + opt.listener, "SIM_WORKER_NAME=" + opt.worker,
 	}
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -189,20 +195,21 @@ func runJobWith(t *testing.T, script string, env map[string]string, opt simOptio
 	stop := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	defer stop()
 
-	limit := 60 * time.Second
-	if opt.hold > 0 {
-		limit = opt.hold
+	if opt.cancelAt != "" {
+		cancelHook(t, dir, filepath.Join(filepath.Dir(script), opt.cancelAt))
 	}
 	var run simRun
 	select {
 	case err := <-done:
-		if err != nil {
+		run.gone = diedOf(err, syscall.SIGKILL)
+		if err != nil && !run.gone {
 			t.Fatalf("the simulated Listener failed: %v\n%s%s", err, listenerOut.String(), readSim(t, dir, "hook-out"))
 		}
-	case <-time.After(limit):
-		run.held = true
-		if opt.hold == 0 {
-			t.Errorf("the hook still held the job after %s", limit)
+	case <-time.After(simPatience):
+		t.Errorf("the job did not end within %s", simPatience)
+		stop()
+		if err := <-done; !diedOf(err, syscall.SIGKILL) {
+			t.Errorf("the simulated Listener ended by itself: %v", err)
 		}
 	}
 	run.out, run.reason = readSim(t, dir, "hook-out"), readSim(t, dir, "worker-stderr")
@@ -215,13 +222,56 @@ func runJobWith(t *testing.T, script string, env map[string]string, opt simOptio
 	case "1\n":
 		run.code = 1
 	}
-	if run.held {
-		stop()
-		if err := <-done; err == nil {
-			t.Error("the simulated runner ended on its own while the hook held the job")
+	return run
+}
+
+// simPatience is how long a simulated job, or a hook that is told to stop, may take on
+// a loaded machine.
+const simPatience = 60 * time.Second
+
+// cancelHook stops the hook the way the runner stops a step it cancels: SIGINT, then
+// SIGTERM, then SIGKILL for a hook that did not end (ProcessInvoker.cs). It starts once
+// the file at exists. The simulated Worker, like the real one, then goes on to the steps.
+func cancelHook(t *testing.T, dir, at string) {
+	t.Helper()
+	var pid int
+	waitFor(t, "the hook to reach "+filepath.Base(at), func() bool {
+		if _, err := os.Stat(at); err != nil {
+			return false
+		}
+		var err error
+		pid, err = strconv.Atoi(strings.TrimSpace(readSim(t, dir, "hook-pid")))
+		return err == nil && pid > 1
+	})
+	alive := func() bool { return syscall.Kill(pid, 0) == nil }
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		_ = syscall.Kill(pid, sig)
+		for end := time.Now().Add(simCancelWait); alive() && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	return run
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+// simCancelWait is what the runner waits after SIGINT, rounded up.
+const simCancelWait = 8 * time.Second
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(simPatience); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+func diedOf(err error, sig syscall.Signal) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	ws, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == sig
 }
 
 // readSim reads a file the simulated runner wrote, or "" when it did not write it.
@@ -241,6 +291,9 @@ func (r simRun) mustBeRefused(t *testing.T, annotation string) {
 	t.Helper()
 	if len(r.steps) != 0 {
 		t.Errorf("steps ran after the gate refused the job: %v", r.steps)
+	}
+	if r.gone {
+		t.Error("the Listener was killed, so nothing is left to report the job")
 	}
 	if r.code != -1 || !r.killed {
 		t.Errorf("the hook returned %d to the Worker (killed: %v), want the Worker killed first", r.code, r.killed)
@@ -295,18 +348,52 @@ func TestTheGateKillsAWrapperToo(t *testing.T) {
 	runJobWith(t, d, rest, simOptions{wrapper: true}).mustBeRefused(t, depGateAnnotation("fork"))
 }
 
-// Without a Runner.Listener among its ancestors the hook kills nothing and never
-// returns, so the job is held before its first step.
-func TestTheGateHoldsTheJobWhenItCannotEndIt(t *testing.T) {
+// refuseWith runs an untrusted job on a simulated runner with these options.
+// The gate takes a moment and says in the file "deciding" when it starts.
+func refuseWith(t *testing.T, opt simOptions) simRun {
+	t.Helper()
 	_, env := gateEnv(t)
-	d, _ := stageDepCache(t, "echo 'Dependency cache: untrusted fork'\nexit 20\n")
+	d, _ := stageDepCache(t, "touch \"${BASH_SOURCE[0]%/*}/deciding\"\nsleep 0.5\necho 'Dependency cache: untrusted fork'\nexit 20\n")
 	conf, rest := splitDepInputs(env)
 	writeConfFile(t, confPathFor(d), confBody(conf))
-	r := runJobWith(t, d, rest, simOptions{listener: "something-else", hold: 3 * time.Second})
-	if !r.held || len(r.steps) != 0 || r.killed {
-		t.Fatalf("held %v, steps %v, killed %v; want the job held with no step run\n%s", r.held, r.steps, r.killed, r.out)
+	return runJobWith(t, d, rest, opt)
+}
+
+// Without a Runner.Listener above it, the hook goes by the Worker's name. Whatever
+// started the Worker stays and can report the job.
+func TestTheGateKillsTheWorkerWithoutAKnownListener(t *testing.T) {
+	refuseWith(t, simOptions{listener: "something-else"}).mustBeRefused(t, depGateAnnotation("fork"))
+	refuseWith(t, simOptions{listener: "something-else", wrapper: true}).mustBeRefused(t, depGateAnnotation("fork"))
+}
+
+// With neither name known, the hook kills every ancestor but PID 1, which ends the
+// runner and with it the container. No process may stay that could start a step.
+func TestTheGateKillsEveryAncestorWhenItKnowsNone(t *testing.T) {
+	for _, wrapper := range []bool{false, true} {
+		r := refuseWith(t, simOptions{listener: "something-else", worker: "another", wrapper: wrapper})
+		if len(r.steps) != 0 || !r.gone {
+			t.Errorf("wrapper %v: steps %v, Listener killed %v; want no step and nothing left alive\n%s", wrapper, r.steps, r.gone, r.out)
+		}
+		r.mustHave(t, depGateAnnotation("fork"))
 	}
-	r.mustHave(t, depGateAnnotation("fork"), "the job is held here")
+}
+
+// A runner that stops the hook, as it stops a cancelled step, must find no Worker left
+// to go on with: neither while the gate decides nor once it has refused the job.
+func TestCancellingTheHookRunsNoStep(t *testing.T) {
+	for name, opt := range map[string]simOptions{
+		"while the gate decides":     {},
+		"without a known Listener":   {listener: "something-else"},
+		"without any known ancestor": {listener: "something-else", worker: "another"},
+		"with a process in between":  {wrapper: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opt.cancelAt = "deciding"
+			if r := refuseWith(t, opt); len(r.steps) != 0 {
+				t.Errorf("steps ran after the hook was stopped: %v\n%s", r.steps, r.out)
+			}
+		})
+	}
 }
 
 // An error or a signal inside the dispatcher before the gate has decided must not end

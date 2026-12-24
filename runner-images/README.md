@@ -292,7 +292,8 @@ looks up its ancestors in `/proc`, kills everything between itself and `Runner.L
 which would run the steps), and exits only when they are dead. `Runner.Listener` then reports the job as failed, with
 the annotation's text, which the dispatcher also wrote to the Worker's stderr, and exits as after any job. An image
 that starts the runner another way must keep these two process names and run the hook as the runner's own user:
-without a `Runner.Listener` above it the dispatcher kills nothing and holds the job until it is cancelled.
+without a `Runner.Listener` above it the dispatcher kills the topmost `Runner.Worker` above it, and without either
+every ancestor but PID 1, so that the container ends and GitHub shows a runner that lost contact instead of the reason.
 
 Then the pre-check. For Go it creates `go/mod` and `go/build` under the mount; if one is a symlink, not a directory,
 not owned by the runner user, not readable, writable and searchable by it, or holds another user's entries where Go

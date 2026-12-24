@@ -1009,9 +1009,10 @@ Dependency cache trust gate: This pool shares a persistent dependency cache with
 `<reason>` is `event`, `actor`, `fork` or `payload`, or `check_failed` when the
 gate itself failed (a timeout, a crash, a missing `dep-cache.sh` in an image
 that still carries the capability label). Untrusted-tier pools are not gated.
-If the hook cannot find the runner's processes, which a changed runner in a
-custom image could cause, it holds the job before its first step until the job
-is cancelled or times out, and the job's live log says so.
+If the hook does not find the runner's processes by name, which a changed
+runner in a custom image could cause, it kills every process above it but
+PID 1. That ends the container, and GitHub shows a runner that lost contact
+instead of the reason.
 
 The gate takes its settings (the mount point, the tier, `untrusted` and the two
 lists) from `/etc/garm/dep-cache.conf`, which the runner image's entrypoint

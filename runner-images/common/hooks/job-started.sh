@@ -56,7 +56,8 @@ readonly DEP_CACHE_TIMEOUT_SECONDS=10
 readonly DEP_GATE_EXIT=20
 readonly PROC_DIR=/proc
 readonly RUNNER_LISTENER=Runner.Listener
-readonly MAX_ANCESTORS=16
+readonly RUNNER_WORKER=Runner.Worker
+readonly MAX_ANCESTORS=64
 readonly JOB_END_GRACE_SECONDS=2
 
 hooks_dir="${BASH_SOURCE[0]%/*}"
@@ -216,9 +217,13 @@ proc_field() {
 }
 
 # is_dead PID: the process can run no more code. It is gone, or a zombie its parent
-# has not collected yet.
+# has not collected yet. A process this user may not signal is not dead.
 is_dead() {
-  kill -0 "$1" 2>/dev/null || return 0
+  local err
+  err=$(LC_ALL=C; kill -0 "$1" 2>&1)
+  case "$err" in
+    *"No such process"*) return 0 ;;
+  esac
   proc_field "$1" State
   case "$field" in
     Z | X) return 0 ;;
@@ -240,27 +245,34 @@ is_dead() {
 # hook prints dies with the Worker, except in a log someone is watching live, which
 # gets JOB_END_GRACE_SECONDS to receive it.
 #
-# Without a Listener among the ancestors there is nothing that is safe to kill, so
-# the script never returns: the job hangs here, before its first step, until it is
-# cancelled or times out. It also waits forever for a process that does not die.
+# Without a Listener above this script, the Worker is found by its own name, and
+# whatever started it stays. Without a Worker either, every ancestor below PID 1 is
+# killed: in the runner images PID 1 is run.sh, which exits when its child dies, and
+# the container with it. GitHub then only sees the runner disappear. That is still
+# better than to wait here with the Worker alive: what it does once this hook is
+# stopped, after a cancellation for example, would be up to the runner. The script
+# waits forever only for a process that it told to die and that did not.
 end_job() {
-  local pid=$PPID name="" depth=0
-  local -a chain=()
+  local pid=$PPID listener=0 depth=0
+  local -a chain=() worker_chain=()
   while [ "$depth" -lt "$MAX_ANCESTORS" ]; do
     proc_field "$pid" Name
-    name=$field
-    [ "$name" != "$RUNNER_LISTENER" ] || break
+    # The process that waits for this script goes in any case, whatever its name.
+    if [ "$field" = "$RUNNER_LISTENER" ] && [ "$depth" -gt 0 ]; then
+      listener=1
+      break
+    fi
     chain=("$pid" ${chain[@]+"${chain[@]}"})
+    [ "$field" != "$RUNNER_WORKER" ] || worker_chain=("${chain[@]}")
     proc_field "$pid" PPid
     pid=$field
     case "$pid" in
-      "" | 0 | *[!0-9]*) break ;;
+      "" | 0 | 1 | *[!0-9]*) break ;;
     esac
     depth=$((depth + 1))
   done
-  if [ "$name" != "$RUNNER_LISTENER" ] || [ "${#chain[@]}" -eq 0 ]; then
-    printf '%s\n' "The runner process that would start this job's steps was not found, so the job is held here. Cancel it."
-    while :; do sleep 3600; done
+  if [ "$listener" -eq 0 ] && [ "${#worker_chain[@]}" -gt 0 ]; then
+    chain=("${worker_chain[@]}")
   fi
   # <> because opening a pipe this way never blocks.
   { printf '%s\n' "$1" 1<>"$PROC_DIR/${chain[0]}/fd/2"; } 2>/dev/null

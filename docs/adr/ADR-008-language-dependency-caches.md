@@ -627,10 +627,19 @@ because the provider mounts it before GitHub assigns the job, but nothing of the
   to the Worker and to anything between the Worker and itself, and returns only when they are dead.
   - **The guarantee:** when the hook returns, no process is left that could start a step of the job, so no step, no
     `pre:` or `post:` script and no container of the job runs, whatever its condition is. This does not depend on how
-    the runner treats a failed hook, a condition or a cancellation. There is no window: until the hook returns, the
-    Worker waits for it. It depends on one thing, that the hook finds the Worker below a process named
-    `Runner.Listener`. If it does not, or if a process does not die, the hook never returns, and the job hangs before
-    its first step until it is cancelled or times out. What remains is a hook that something on the host kills with
+    the runner treats a failed hook or a condition.
+  - **When the names are not the expected ones:** without a `Runner.Listener` above it, the hook kills the topmost
+    `Runner.Worker` above it and everything below that, and whatever started the Worker stays. Without either, it
+    kills every ancestor but PID 1, which in the runner images is `run.sh`, so the container ends; GitHub then only
+    sees the runner disappear. The hook never waits while a process that could start a step is alive, except for one
+    it has already sent `SIGKILL`.
+  - **While the gate decides,** the Worker is alive and waits for the hook, for well under a second as a rule. A user
+    who cancels the job in that time does not open a gap: the runner stops a running step only when the step's own
+    condition no longer holds, and the hook's is `always()`
+    ([`StepsRunner.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/StepsRunner.cs#L146-L186)),
+    so the hook goes on, and if it took longer than the cancellation timeout, the Listener would kill the Worker. When
+    the runner itself is shut down, it does stop the hook, with `SIGINT`, `SIGTERM` and then `SIGKILL`, but it then
+    runs no further step. The hook ignores the first two. What remains is a hook that something else kills with
     `SIGKILL` before it has decided, for example the kernel when memory runs out; the job has no part in that.
   - **What GitHub shows:** the Listener stays alive, sees the Worker exit with a status that is no job result, and
     completes the job as failed within seconds, with what the Worker wrote to stderr as an annotation of the job
@@ -1335,5 +1344,8 @@ as untrusted either way.
   - *Mount it read-only, or not at all, where untrusted triggers can arrive.* That is what the untrusted tier and a
     pool without `dep_cache` are for. The provider cannot know which triggers reach a pool, so this cannot replace a
     check of the job itself, and a trusted tier that cannot write its cache has none.
+  - *Hold the job when the Worker cannot be found.* That leaves the process alive that runs the steps, and it is then
+    up to the runner that it starts none when the held hook is stopped.
   - *End the whole runner, the Listener included.* The guarantee is the same, but nothing is left to report the job:
-    GitHub shows it as running until it gives up on the runner, with no reason.
+    GitHub shows it as running until it gives up on the runner, with no reason. This is only the last resort, for a
+    runner whose processes have other names.
