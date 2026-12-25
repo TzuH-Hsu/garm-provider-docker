@@ -176,7 +176,12 @@ func (p *Provider) startStatusWatcher(ctx context.Context, req statusWatchReques
 			"instance", req.Instance, "pid1", pid1)
 		return p.runInProcessWatcher(ctx, req)
 	}
-	return detachWatcher(ctx, req)
+	if err := detachWatcher(ctx, req); err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "CreateInstance: started the runner status watcher; it reports installing, then idle once the runner is listening for jobs",
+		"instance", req.Instance, "timeout", p.cfg.StatusReport.Timeout())
+	return nil
 }
 
 // knownReapers are PID 1 process names (as /proc/1/comm shows them, at most

@@ -93,10 +93,7 @@ func (p *Provider) reportRunnerStatus(ctx context.Context, b params.BootstrapIns
 	if err := p.spawnStatusWatcher(ctx, req); err != nil {
 		slog.WarnContext(ctx, "CreateInstance: could not start the runner status watcher; the runner stays pending (continuing)",
 			"instance", b.Name, "error", logging.Redact(err.Error(), b.InstanceToken))
-		return
 	}
-	slog.InfoContext(ctx, "CreateInstance: started the runner status watcher; it reports installing, then idle once the runner is listening for jobs",
-		"instance", b.Name, "timeout", sr.Timeout())
 }
 
 // postStatus sends one status report under its own bounded context.
