@@ -162,9 +162,10 @@ func (m *Manager) sweepInstance(ctx context.Context, instanceName string) (bool,
 // teardownJudged tears down the generation of instanceName that the sweep judged: nonce,
 // or, if the sweep saw no claim network, every leftover that no live claim covers.
 // TeardownAllocation would read the claim nonce again, and a create that claimed the name
-// after the sweep's decision would lose its resources (ADR-004, Teardown scope).
+// after the sweep's decision would lose its resources (ADR-004, Teardown scope). If the
+// judged generation's runner has started since the sweep listed it, nothing is removed.
 func (m *Manager) teardownJudged(ctx context.Context, instanceName, nonce string, claimed bool) (bool, error) {
-	scope := &teardownScope{m: m, mode: teardownModeGeneration}
+	scope := &teardownScope{m: m, mode: teardownModeGeneration, spareActiveRunner: true}
 	if claimed {
 		scope.captured = map[string]string{instanceName: nonce}
 	}

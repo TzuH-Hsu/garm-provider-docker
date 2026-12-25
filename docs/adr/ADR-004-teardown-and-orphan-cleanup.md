@@ -82,10 +82,20 @@ The marker closes both races:
 
 Any error after the marker exists runs a **creation guard**: a best-effort teardown of this attempt's resources,
 selected by the nonce, under a context detached from the caller's with a 30 second limit. It never touches a
-concurrent peer's resources, and a rollback failure is logged and joined to the original error. If the allocation
-was torn down while the create still ran, the daemon recreates the missing volumes without labels for the runner, so
-the guard also removes an unlabelled volume that has the exact name of one of this attempt's volumes, nonce included.
-It is the only teardown removal that goes by name instead of labels.
+concurrent peer's resources, and a rollback failure is logged and joined to the original error.
+
+An allocation can be torn down while its create still runs. When that create then makes a container that mounts one
+of the removed volumes, the daemon recreates the volume, with no labels but those the mount asks for. So every mount
+of a per-job volume (workspace, socket, `dind-state`), in the runner and in the sidecar, carries the labels that the
+volume's own creation gives it, nonce included. The creation guard, the sweep and `RemoveAllInstances` then find a
+recreated volume like any other, even when the create was killed before its guard ran. Mounts of volumes that outlive
+the job, which are the caches and a DinD slot, carry no labels. A recreated one must not pass for a validated cache
+([ADR-003](ADR-003-cache-keying-and-lifecycle.md)), and a job's labels on it would make teardown remove it.
+
+A create checks that its claim network still exists after it created the runner and before it starts it, and fails if
+not. One limit remains: the runner joins its network by name, which Docker resolves at the start. If a delete and a
+new create of the same name both happen in the moment between that check and the start, the runner can still start on
+the newer allocation's network.
 
 Volume names embed the attempt's nonce (`<instance>-<nonce>-workspace`, `-socket`, `-dind-state`). The
 network keeps the stable name `<instance>-net`, since that is what makes the 409 work. Teardown finds volumes
@@ -119,6 +129,12 @@ generation it judged abandoned instead, so a create that claims the name after t
 no claim network exists at the start, there is no generation to key to and what remains is a leftover to reap. Even
 then, the live claim nonce is read again immediately before each removal, so a generation that claimed the name
 after the resource list was taken keeps its resources. The creation guard removes only its own attempt's nonce.
+
+A create can also start its runner after the sweep listed the allocation without one. So the sweep's teardown looks
+at its own, newer container list first, and removes nothing of the allocation if that list shows an active runner of
+the generation it judged, or if the list cannot be read. Only a runner that starts in the moment between that list
+and the first removal is still removed. `DeleteInstance` and `RemoveAllInstances` have no such check, since removing
+a running runner is their job.
 
 `RemoveAllInstances` is not scoped to a generation. It removes everything that matches the predicate, live or
 not. A scoped rescue removes only the generation a claim network names, so while a newer generation holds the name,

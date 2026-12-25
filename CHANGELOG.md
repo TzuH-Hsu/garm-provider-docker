@@ -14,9 +14,12 @@ Earlier versions are described on the
 
 - A create whose allocation is removed while it still runs, for example because
   its image pull takes more than 20 minutes, no longer leaves a volume without
-  labels behind, which no later cleanup would find. Earlier releases may have
-  left some: they are named `<instance>-<32 hex>-workspace`, `-socket` or
-  `-dind-state` and have no labels.
+  labels behind, which no later cleanup would find. A volume that Docker
+  recreates for a job's container now gets the job's labels, so the create's
+  rollback, the orphan sweep and `RemoveAllInstances` find it, even if the
+  create was killed before its rollback. Earlier releases may have left some:
+  they are named `<instance>-<32 hex>-workspace`, `-socket` or `-dind-state` and
+  have no labels.
 - With `[cache].enabled = false` a create now also fails when it takes more than
   20 minutes from its claim network to its created runner, as it already did with
   the cache on, and GARM retries it. Before, such a create could start its runner
@@ -24,10 +27,15 @@ Earlier versions are described on the
   could not remove the result.
 - `DeleteInstance` no longer fails with `removal of container ... is already in
   progress` when an orphan sweep is removing the same container. It waits up to 15
-  seconds for that removal to finish.
+  seconds for that removal to finish. The sweep inside `CreateInstance` and
+  `ListInstances` waits the same way, so these calls can take that much longer
+  for each such container.
 - The orphan sweep no longer removes the network and volumes of a create that
   took over the instance name just after the sweep found the old allocation
   abandoned. It removes only the allocation it looked at.
+- The orphan sweep no longer removes a runner that a slow create started just
+  after the sweep listed its allocation. It checks again before it removes
+  anything, and leaves the whole allocation alone if its runner is now active.
 
 ## [0.3.0] - 2026-12-25
 

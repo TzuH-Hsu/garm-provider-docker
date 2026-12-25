@@ -95,20 +95,23 @@ func ContainerNetworkMode(containerID string) container.NetworkMode {
 }
 
 // SocketVolumeMount returns the socket mount, the same in the sidecar and the runner.
-func SocketVolumeMount(name string) mount.Mount {
+func SocketVolumeMount(name string, labels map[string]string) mount.Mount {
 	return mount.Mount{
-		Type:   mount.TypeVolume,
-		Source: name,
-		Target: DindSocketDir,
+		Type:          mount.TypeVolume,
+		Source:        name,
+		Target:        DindSocketDir,
+		VolumeOptions: recreatedVolumeOptions(labels),
 	}
 }
 
-// DindStateMount returns the mount of dockerd's per-allocation data root.
-func DindStateMount(name string) mount.Mount {
+// DindStateMount returns the mount of dockerd's data root: a per-job volume with its
+// labels, or a DinD slot without any (DindContainerSpec.DindStateVolumeLabels).
+func DindStateMount(name string, labels map[string]string) mount.Mount {
 	return mount.Mount{
-		Type:   mount.TypeVolume,
-		Source: name,
-		Target: DindStateDir,
+		Type:          mount.TypeVolume,
+		Source:        name,
+		Target:        DindStateDir,
+		VolumeOptions: recreatedVolumeOptions(labels),
 	}
 }
 
@@ -126,11 +129,11 @@ func BuildDindContainer(s DindContainerSpec) (*container.Config, *container.Host
 	}
 
 	mounts := []mount.Mount{
-		SocketVolumeMount(s.SocketVolumeName),
-		DindStateMount(s.DindStateVolumeName),
+		SocketVolumeMount(s.SocketVolumeName, s.SocketVolumeLabels),
+		DindStateMount(s.DindStateVolumeName, s.DindStateVolumeLabels),
 	}
 	if s.WorkspaceVolumeName != "" {
-		mounts = append(mounts, NamedWorkspaceMount(s.WorkspaceVolumeName))
+		mounts = append(mounts, NamedWorkspaceMount(s.WorkspaceVolumeName, s.WorkspaceVolumeLabels))
 	}
 	if s.ExternalsVolumeName != "" {
 		mounts = append(mounts, ExternalsROMount(s.ExternalsVolumeName))

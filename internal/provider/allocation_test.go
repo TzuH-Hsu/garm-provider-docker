@@ -300,8 +300,8 @@ func forCacheOnAndOff(t *testing.T, test func(t *testing.T, p *Provider, fake *d
 	}
 }
 
-// TestCreateTornDownMidwayLeavesNoVolume: the daemon recreates the workspace volume
-// without labels for the runner's create, and no label-scoped cleanup finds it later.
+// TestCreateTornDownMidwayLeavesNoVolume: the daemon recreates the workspace volume for
+// the runner's create, and the rollback must find it by the labels of the mount.
 func TestCreateTornDownMidwayLeavesNoVolume(t *testing.T) {
 	forCacheOnAndOff(t, func(t *testing.T, p *Provider, fake *docker.FakeClient) {
 		if err := createTornDownDuringPull(t, p, fake, nil); err == nil {

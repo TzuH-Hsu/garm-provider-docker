@@ -210,7 +210,8 @@ Before turning on `act`:
   [Requirements of `act`](config-reference.md#what-act-deletes).
 - **Keep each pool's `runner_bootstrap_timeout` at most 20 minutes.** The wipe
   protocol assumes a create pins its caches within 20 minutes of its start; a
-  slower create fails closed and GARM retries it. GARM does not pass the value
+  slower create fails closed and GARM retries it. The limit applies to every
+  create, also with host GC and the cache off. GARM does not pass the value
   to providers, so the provider cannot check it.
 - **Runner image tools.** The wipe helper runs from the runner image and needs
   `sh`, `timeout`, `mv`, `rm`, `mkdir` and, for externals volumes, `flock`. The

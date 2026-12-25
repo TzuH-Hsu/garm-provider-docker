@@ -43,16 +43,6 @@ func DindStateVolumeName(instanceName, nonce string) string {
 	return volumeName(instanceName, nonce, "dind-state")
 }
 
-// AllocationVolumeNames returns the name of every volume one CreateInstance attempt may
-// create, whatever its DinD mode.
-func AllocationVolumeNames(instanceName, nonce string) []string {
-	return []string{
-		WorkspaceVolumeName(instanceName, nonce),
-		SocketVolumeName(instanceName, nonce),
-		DindStateVolumeName(instanceName, nonce),
-	}
-}
-
 func volumeName(instanceName, nonce, suffix string) string {
 	return RunnerContainerName(instanceName) + "-" + nonce + "-" + suffix
 }
