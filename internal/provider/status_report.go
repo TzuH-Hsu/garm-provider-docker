@@ -183,10 +183,16 @@ func (p *Provider) waitRunnerListening(ctx context.Context, containerID string, 
 // restart, it tries again until ctx ends: only an answer from the daemon says whether the
 // logs can be read.
 func (p *Provider) followRunnerLogs(ctx context.Context, containerID string) (io.ReadCloser, error) {
-	for backoff := exitWaitBackoff; ; backoff = min(2*backoff, exitWaitBackoffMax) {
+	warned := false
+	for backoff := exitWaitBackoff; ; backoff = min(2*backoff, readinessBackoffMax) {
 		rc, err := p.cli.ContainerLogs(ctx, containerID, container.LogsOptions{ShowStdout: true, Follow: true})
 		if err == nil || !docker.IsConnectionFailed(err) {
 			return rc, err
+		}
+		if !warned {
+			warned = true
+			slog.WarnContext(ctx, "cannot open the runner's logs: the Docker daemon does not answer; retrying until the status-report timeout",
+				"container_id", containerID, "error", err)
 		}
 		select {
 		case <-ctx.Done():

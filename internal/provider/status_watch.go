@@ -275,14 +275,10 @@ func runStatusWatch(ctx context.Context, p *Provider, req statusWatchRequest, ex
 
 	detached := !exitUntil.IsZero()
 	settle := time.Duration(0)
-	var ok, viaProcess, exited bool
-	var waitErr error
 	if detached {
 		settle = runnerExitSettle
-		ok, viaProcess, exited, waitErr = p.waitThroughRestarts(ctx, reporter, req)
-	} else {
-		ok, viaProcess, waitErr = p.waitRunnerListening(ctx, req.ContainerID, time.Until(req.Deadline))
 	}
+	ok, viaProcess, exited, waitErr := p.waitThroughRestarts(ctx, reporter, req, settle)
 	if exited {
 		return
 	}
@@ -290,7 +286,7 @@ func runStatusWatch(ctx context.Context, p *Provider, req statusWatchRequest, ex
 	switch {
 	case ok && viaProcess:
 		message = statusMessageIdleViaProcess
-	case !ok && (errors.Is(waitErr, errRunnerStopped) || errors.Is(waitErr, errLogStreamEnded)):
+	case !ok && errors.Is(waitErr, errRunnerStopped):
 		if p.reportRunnerExit(ctx, reporter, req, settle, true) {
 			return
 		}

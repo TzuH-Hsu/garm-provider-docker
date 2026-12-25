@@ -33,6 +33,10 @@ var exitWaitBackoff = time.Second
 
 const exitWaitBackoffMax = 30 * time.Second
 
+// readinessBackoffMax is the longest pause while the runner may still come up: a longer
+// one could use up what is left of timeout_seconds after the daemon is back.
+const readinessBackoffMax = 5 * time.Second
+
 // statusWatchBounds returns when a detached watcher started at now stops waiting for
 // the runner's exit, and when it must have ended whatever is still in flight.
 func statusWatchBounds(now, deadline time.Time) (exitUntil, hardStop time.Time) {
@@ -91,18 +95,18 @@ func (p *Provider) reportRunnerExit(ctx context.Context, r *metadata.StatusRepor
 	return true
 }
 
-// waitThroughRestarts is waitRunnerListening for a detached watcher. A log stream ends
-// when the runner stops, but also when the daemon restarts, which the runner outlives
-// under live-restore. So when a stream ends and the runner is still up, or the daemon
-// does not answer, it waits again until the deadline; the logs are read from their start
-// each time. exited is true when the runner did stop, and that is then reported.
-func (p *Provider) waitThroughRestarts(ctx context.Context, r *metadata.StatusReporter, req statusWatchRequest) (ok, viaProcess, exited bool, err error) {
-	for backoff := exitWaitBackoff; ; backoff = min(2*backoff, exitWaitBackoffMax) {
+// waitThroughRestarts repeats waitRunnerListening as needed. A log stream ends when the
+// runner stops, but also when the daemon restarts, which the runner outlives under
+// live-restore. So when a stream ends and the runner is still up, or the daemon does not
+// answer, it waits again until the deadline; the logs are read from their start each
+// time. exited is true when the runner did stop, and that is then reported.
+func (p *Provider) waitThroughRestarts(ctx context.Context, r *metadata.StatusReporter, req statusWatchRequest, settle time.Duration) (ok, viaProcess, exited bool, err error) {
+	for backoff := exitWaitBackoff; ; backoff = min(2*backoff, readinessBackoffMax) {
 		ok, viaProcess, err = p.waitRunnerListening(ctx, req.ContainerID, time.Until(req.Deadline))
 		if !errors.Is(err, errLogStreamEnded) && !errors.Is(err, errRunnerStateUnread) {
 			return ok, viaProcess, false, err
 		}
-		if p.reportRunnerExit(ctx, r, req, runnerExitSettle, false) {
+		if p.reportRunnerExit(ctx, r, req, settle, false) {
 			return false, viaProcess, true, err
 		}
 		left := time.Until(req.Deadline)
