@@ -30,10 +30,15 @@ See the README's [quick start](../README.md#quick-start).
 The provider image cannot run as a container. GARM executes a filesystem path
 and has no way to run an image, and the image's non-root user could not open
 the host's Docker socket. The image is only a way to get the binary without a
-Go toolchain:
+Go toolchain. A tag can be moved, so look up the digest of the release's tag
+and copy from that digest. Run the commands as a user who may write to GARM's
+provider directory, usually root:
 
 ```sh
-cid="$(docker create ghcr.io/tzuh-hsu/garm-provider-docker:<tag>)"
+docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-provider-docker:<tag> \
+  --format '{{.Manifest.Digest}}'
+mkdir -p /opt/garm/providers.d
+cid="$(docker create ghcr.io/tzuh-hsu/garm-provider-docker@sha256:<digest>)"
 docker cp "${cid}:/garm-provider-docker" /opt/garm/providers.d/garm-provider-docker
 docker rm "${cid}"
 chmod +x /opt/garm/providers.d/garm-provider-docker
@@ -42,9 +47,14 @@ chmod +x /opt/garm/providers.d/garm-provider-docker
 If you build your own GARM image:
 
 ```dockerfile
-COPY --from=ghcr.io/tzuh-hsu/garm-provider-docker:<tag> \
+COPY --from=ghcr.io/tzuh-hsu/garm-provider-docker@sha256:<digest> \
      /garm-provider-docker /opt/garm/providers.d/garm-provider-docker
 ```
+
+The digest fixes which file you get, but it does not prove who built it, because
+the images are [not signed](#inspecting-image-provenance-and-sboms). For a binary
+with signed build provenance, install the release binary as in the README's
+[quick start](../README.md#quick-start).
 
 ## From source
 
