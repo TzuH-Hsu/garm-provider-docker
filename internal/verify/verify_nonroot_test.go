@@ -299,23 +299,20 @@ func TestVerifyNonRootDindAllocation(t *testing.T) {
 	} else {
 		t.Logf("[isolation] nested workload invisible to the host daemon (isolated in the sidecar)")
 	}
-	runnerMounts := dockerOut(t, "inspect", runnerName, "-f", "{{json .Mounts}}")
-	if strings.Contains(runnerMounts, "/var/run/docker.sock") {
-		t.Errorf("[isolation] runner has a host docker.sock bind: %s", runnerMounts)
-	}
-	dindMounts := dockerOut(t, "inspect", nrDindName(), "-f", "{{json .Mounts}}")
-	if strings.Contains(dindMounts, "/var/run/docker.sock") {
-		t.Errorf("[isolation] sidecar has a host docker.sock bind: %s", dindMounts)
-	}
+	assertOnlyVolumeMounts(t, runnerName)
+	assertOnlyVolumeMounts(t, nrDindName())
 	env := dockerOut(t, "inspect", runnerName, "-f", "{{range .Config.Env}}{{println .}}{{end}}")
-	if strings.Contains(env, instanceToken) || strings.Contains(env, srv.URL) {
-		t.Errorf("[isolation] runner env leaks the instance token or metadata URL")
+	if strings.Contains(env, srv.URL) {
+		t.Errorf("[isolation] runner env leaks the metadata URL")
 	}
-	// Credentials are on the tmpfs, not the writable layer.
-	if _, err := execRunner(runnerName, "test", "-e", spec.CredentialDir+"/.delivered"); err != nil {
-		t.Errorf("[isolation] credential delivery marker missing under %s", spec.CredentialDir)
+	assertNoCredentialsInInspect(t, runnerName)
+	assertNoCredentialsInInspect(t, nrDindName())
+	// Credentials are on the tmpfs, not the writable layer, and the runner user can
+	// reach them.
+	assertCredentialsDelivered(t, runnerName)
+	if _, err := execRunner(runnerName, "test", "-r", spec.CredentialDir+"/"+spec.ReadyMarker); err != nil {
+		t.Errorf("[isolation] the runner user cannot read the credential delivery marker under %s", spec.CredentialDir)
 	}
-	t.Logf("[isolation] no host socket on runner/sidecar; no token/metadata in env; creds present on the tmpfs")
 
 	// Shared network namespace (ADR-001): as the non-root runner user, a port the
 	// inner daemon publishes is reachable on 127.0.0.1 and localhost. This is the
