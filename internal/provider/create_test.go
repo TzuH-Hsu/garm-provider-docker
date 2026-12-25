@@ -314,10 +314,21 @@ func TestCreateInstancePullFailureLeavesNoLeftovers(t *testing.T) {
 type pullStreamClient struct {
 	*docker.FakeClient
 	stream string
+	closed bool
 }
 
 func (c *pullStreamClient) ImagePull(context.Context, string, image.PullOptions) (io.ReadCloser, error) {
-	return io.NopCloser(strings.NewReader(c.stream)), nil
+	return &pullStream{Reader: strings.NewReader(c.stream), closed: &c.closed}, nil
+}
+
+type pullStream struct {
+	io.Reader
+	closed *bool
+}
+
+func (s *pullStream) Close() error {
+	*s.closed = true
+	return nil
 }
 
 // TestEnsureImageReadsPullStream: once a pull has sent progress, the daemon can report
@@ -338,6 +349,8 @@ func TestEnsureImageReadsPullStream(t *testing.T) {
 		{"failure in errorDetail only", progress + `{"errorDetail":{"code":1,"message":"` + reason + `"}}`, reason},
 		{"failure in error only", progress + `{"error":"` + reason + `"}`, reason},
 		{"progress after the failure", `{"error":"` + reason + `"}` + progress, reason},
+		{"failure without a reason", progress + `{"errorDetail":{"code":401}}`, "no reason"},
+		{"null failure fields", `{"status":"Downloading","error":"","errorDetail":null}`, ""},
 		{"stream cut inside a message", progress + `{"status":"Downl`, "unexpected EOF"},
 		{"not JSON", "<html>bad gateway</html>", "invalid character"},
 		{"progress only", progress + progress + `{"status":"Digest: sha256:deadbeef"}` + "\r\n", ""},
@@ -345,9 +358,13 @@ func TestEnsureImageReadsPullStream(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p, fake := newTestProvider(t)
-			p.cli = &pullStreamClient{FakeClient: fake, stream: tt.stream}
+			cli := &pullStreamClient{FakeClient: fake, stream: tt.stream}
+			p.cli = cli
 
 			err := p.ensureImage(context.Background(), ref)
+			if !cli.closed {
+				t.Error("the pull stream was not closed")
+			}
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("ensureImage = %v, want success", err)
@@ -358,6 +375,29 @@ func TestEnsureImageReadsPullStream(t *testing.T) {
 				t.Fatalf("ensureImage = %v, want an error naming %q and %q", err, ref, tt.wantErr)
 			}
 		})
+	}
+}
+
+// TestEnsureImageHidesSignedURLs: a registry redirects a layer download to a signed URL,
+// and Docker quotes that URL when the download fails. The error ends up in GARM's log, so
+// it must not carry the signature.
+func TestEnsureImageHidesSignedURLs(t *testing.T) {
+	p, fake := newTestProvider(t)
+	p.cli = &pullStreamClient{FakeClient: fake, stream: `{"error":"Get \"https://blobs.example.com/a?se=1&sig=SECRET1\": dial tcp: i/o timeout; retried https://blobs.example.com/b?sig=SECRET2 twice"}`}
+
+	err := p.ensureImage(context.Background(), "ghcr.io/example/runner@sha256:deadbeef")
+	if err == nil {
+		t.Fatal("ensureImage succeeded, want an error")
+	}
+	for _, secret := range []string{"SECRET", "sig=", "se=1"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("the error carries %q: %v", secret, err)
+		}
+	}
+	for _, want := range []string{"https://blobs.example.com/a", "https://blobs.example.com/b", "dial tcp: i/o timeout", "twice"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error lacks %q: %v", want, err)
+		}
 	}
 }
 

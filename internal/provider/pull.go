@@ -4,23 +4,39 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 )
 
 // pullMessage is the part of a pull progress message that reports a failure. The daemon
 // fills both fields; error is the older one.
 type pullMessage struct {
 	Error       string `json:"error"`
-	ErrorDetail struct {
+	ErrorDetail *struct {
 		Message string `json:"message"`
 	} `json:"errorDetail"`
 }
 
 // failure returns the reason the message reports, or "" for a progress message.
 func (m pullMessage) failure() string {
-	if m.ErrorDetail.Message != "" {
+	switch {
+	case m.ErrorDetail == nil:
+		return m.Error
+	case m.ErrorDetail.Message != "":
 		return m.ErrorDetail.Message
+	case m.Error != "":
+		return m.Error
+	default:
+		return "the Docker daemon gave no reason"
 	}
-	return m.Error
+}
+
+// urlQuery matches an http(s) URL that has a query, up to the next space or quote.
+var urlQuery = regexp.MustCompile(`(https?://[^\s"'?]+)\?[^\s"']*`)
+
+// hideURLQueries removes the queries of the URLs in s. Registries redirect layer
+// downloads to signed URLs, and the daemon quotes the URL when a download fails.
+func hideURLQueries(s string) string {
+	return urlQuery.ReplaceAllString(s, "${1}?...")
 }
 
 // waitForPull reads a pull's progress stream to its end, which is when the pull is done,
@@ -40,7 +56,7 @@ func waitForPull(stream io.Reader) error {
 			return err
 		}
 		if reason := msg.failure(); reason != "" {
-			return errors.New(reason)
+			return errors.New(hideURLQueries(reason))
 		}
 	}
 }
