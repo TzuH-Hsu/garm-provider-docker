@@ -65,8 +65,17 @@ Docker daemon. Run it on a machine you can spare, not on a host that serves
 production jobs:
 
 ```sh
-go test -tags dockerverify -v -timeout 25m ./internal/verify/...
+go test -tags dockerverify -v -count=1 -timeout 5m -run '^TestLive' ./internal/provider/
+go test -tags dockerverify -v -count=1 -timeout 25m ./internal/verify/...
 ```
+
+Run the two commands one after the other: some tests in `internal/verify` fail
+if other containers come and go meanwhile. Name a live test in
+`internal/provider` `TestLive...`, or the first command skips it.
+
+The [Live tests workflow](.github/workflows/live-tests.yml) runs both on `main`
+once a week, and a maintainer can start it by hand. It does not run on pull
+requests, so if you change what a live test covers, run that test yourself.
 
 [`docs/live-gate.md`](docs/live-gate.md) describes the end-to-end run against a
 real GARM and GitHub. If your change affects the runner lifecycle, say whether
@@ -88,7 +97,7 @@ you ran it.
 | `internal/hostgc` | Host GC decisions (ADR-007): resource names, protection records, disk pressure, notices; no Docker calls |
 | `internal/timing` | Time windows that several packages derive from one constant |
 | `internal/logging` | Logging and safe handling of runner log lines |
-| `internal/verify` | Live tests, behind the `dockerverify` build tag |
+| `internal/verify` | Live tests of the built provider, behind the `dockerverify` build tag |
 | `internal/entrypoint` | Tests of the runner image's entrypoint script (no production code) |
 | `internal/jobhooks` | Tests of the runner image's job-started hook scripts (no production code) |
 | `internal/releasecheck` | Tests of `scripts/check-tag-on-main.sh` (no production code) |
