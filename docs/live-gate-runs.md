@@ -10,6 +10,8 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
 | [v0.3.0 changes on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), `v0.3.0-rc.1` release asset, also with `--exit-report`; most cases were run by hand, with local provider builds | 2026-12-25 | Ubuntu 24.04 and 26.04, `v0.3.0-rc.1` images, digest-pinned; by hand 24.04 `v0.2.19` with a newer entrypoint | 29 PASS on each | 54 PASS on 24.04, 55 PASS on 26.04, without mirror | 30 PASS | all PASS | d774572 |
+| [`v0.2.19-rc.1`](#release-candidate-v0219-rc1-2026-12-24) release assets | 2026-12-24 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | a1b661a |
+| [`v0.2.18-rc.1`](#release-candidate-v0218-rc1-2026-12-23) release assets; the full-disk and downgrade cases were run by hand | 2026-12-23 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | 6a304e5 |
 | [Host GC, act mode (ADR-007)](#host-gc-act-mode-adr-007-2026-12-22), local provider build of #111 at 4a05368; the host GC cases were run by hand | 2026-12-22 | Ubuntu 26.04, `v0.2.17` image, digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 4a05368 |
 | [Host GC, log mode (ADR-007)](#host-gc-log-mode-adr-007-2026-12-08-to-2026-12-09), local provider build of #110 at 2930558 with Go 1.27.4; the host GC cases were run by hand | 2026-12-08 to 2026-12-09 | Ubuntu 26.04, `v0.2.14` image, digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 2930558 |
 | [DinD image cache (ADR-006)](#dind-image-cache-adr-006-2026-12-06-to-2026-12-07), local provider builds of `feat/dind-slot-trust` from 7c99dfd to 2d0a498 and runner image built from 7c99dfd; the cache cases were dispatched by hand | 2026-12-06 to 2026-12-07 | Ubuntu 26.04, not digest-pinned | not run | 59 PASS, with mirror, without the cache | not run | all PASS | 7c99dfd |
@@ -69,7 +71,10 @@ compare only between runs of the same revision:
 - The arm64 run is the first with the disk probe check, one PASS more in `none`.
   In two of the runs on 24.04, `--dind` and `--pool --non-jit`, that check was
   skipped, because the newest probe result was older than the binary.
-- The Ubuntu 24.04 image was not gated between `v0.2.3` and `v0.3.0-rc.1`.
+- `v0.2.18-rc.1` and `v0.2.19-rc.1` ran as the draft assets and images of the
+  release candidates. The final releases were built again from the same commits,
+  so their files and image digests differ. `v0.2.18-rc.1` is also the first gate
+  of the Ubuntu 24.04 image since `v0.2.3`.
 
 After the records come the [known upstream issue](#known-upstream-issue) they
 refer to and [what is still unverified](#still-unverified).
@@ -168,6 +173,94 @@ the repository's pnpm cache volume:
 - **Not run.** The registry mirror check of the script, DinD under
   Sysbox, webhooks, and the disk probe while a job writes heavily: that job ran
   out of the test daemon's 3 GB of memory.
+
+## Release candidate `v0.2.19-rc.1`, 2026-12-24
+
+The [live gate](live-gate.md) has been run end to end against a live GARM with
+the draft release assets of `v0.2.19-rc.1`, on 2026-12-24. `v0.2.19` was
+tagged on the same commit, a1b661a. This run covers the repaired runner images
+([#145](https://github.com/TzuH-Hsu/garm-provider-docker/pull/145)): `npm` and
+`npx` in the runner's bundled Node. The provider's code is that of `v0.2.18`, so
+its full-disk and downgrade cases were not repeated.
+
+**Environment**
+
+- GARM v0.2.2 (scale-set dispatch, no webhook); provider `interface_version`
+  v0.1.0.
+- Docker Engine 29.10.2, amd64.
+- Provider: the candidate's `linux_amd64` release asset, sha256
+  `1a466784b8ef0eb738fac5ce64b831ddf4a82e17a3be51c3d7ce75486d311b4a`, with its
+  checksum and signature verified.
+- Runner images, digest-pinned, with actions/runner 2.339.1:
+  - `ghcr.io/tzuh-hsu/garm-runner-noble@sha256:16aff931b8699ec1ae52e168d6c14ba78093bfab515a4e71113470514695dcba`
+  - `ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:ddfca07a0265744bed77ed24d1dddb54905655bb5b63e91e61a6c76e380102f9`
+- DinD image `docker:dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c`
+  and a Docker Hub pull-through mirror.
+
+**Results**
+
+| Variant | `verify` | GitHub jobs | `postjob` |
+|---|---|---|---|
+| Ubuntu 24.04, `none` | 28 PASS, 0 FAIL | succeeded, with `actions/setup-node` and then `pnpm/action-setup` | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `none` | 28 PASS, 0 FAIL | succeeded, with `pnpm/action-setup` on the bundled `npm` | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--dind` + registry mirror | 59 PASS, 0 FAIL | the job and the container job succeeded, with `pnpm/action-setup` on the bundled `npm` | 2 PASS, 0 FAIL |
+
+- **Logs.** The provider log has no errors.
+- **Not run.** `--pool --non-jit`. Host GC was `off` in the gate entry's config.
+
+## Release candidate `v0.2.18-rc.1`, 2026-12-23
+
+The [live gate](live-gate.md) has been run end to end against a live GARM with
+the draft release assets of `v0.2.18-rc.1`, on 2026-12-23. `v0.2.18` was
+tagged on the same commit, 6a304e5. This run covers the new runner version,
+2.339.1 ([#142](https://github.com/TzuH-Hsu/garm-provider-docker/pull/142)), and
+the warning about a disk that is too full for host GC to run
+([#141](https://github.com/TzuH-Hsu/garm-provider-docker/pull/141)).
+
+**What this run missed.** The runner images of this candidate and of `v0.2.18`
+have no `npm` in the runner's bundled Node, so `pnpm/action-setup` fails there in
+a job that has not set up Node.js. No job of this gate used that action. `v0.2.19`
+repairs the images, and the gate's jobs have run the action since then.
+
+**Environment**
+
+- GARM v0.2.2 (scale-set dispatch, no webhook); provider `interface_version`
+  v0.1.0.
+- Docker Engine 29.10.2, amd64.
+- Provider: the candidate's `linux_amd64` release asset, sha256
+  `cfaa4406407e825b52f71479eda34cca9d87f9ce67d75efc2dc010d5495cac2e`, with its
+  checksum and signature verified.
+- Runner images, digest-pinned, with actions/runner 2.339.1:
+  - `ghcr.io/tzuh-hsu/garm-runner-noble@sha256:0da368ab8c57c35d3f54ac6cc7559fef87ab7363a92d972c8501370ec23c1466`
+  - `ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:7d5bcf0390f9af48823a7ad3adb6a34657c02cbc28875ce90c7c24dac18a8ace`
+- DinD image `docker:dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c`
+  and a Docker Hub pull-through mirror.
+- For the full disk: a second daemon with the classic image store and its data on
+  a 6 GiB XFS loop filesystem, as in the
+  [act mode run](#host-gc-act-mode-adr-007-2026-12-22).
+
+**Results**
+
+| Variant | `verify` | GitHub jobs | `postjob` |
+|---|---|---|---|
+| Ubuntu 24.04, `none` | 28 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `none` | 28 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--dind` + registry mirror | 59 PASS, 0 FAIL | the job and the container job succeeded | 2 PASS, 0 FAIL |
+
+The log of every job shows the job-started hook and runner 2.339.1.
+
+| Case, provider run by hand | Result |
+|---|---|
+| Completely full disk, `mode = "log"` and `mode = "act"` with `refuse` | `host-gc run` exits 3 with the warning and its advice, and a create gives the same warning. The create fails and leaves nothing, and `ListInstances` still exits 0 |
+| The same disk with space again | a new round runs and creates get past the disk check |
+| Downgrade to `v0.2.17` | with `mode = "log"`, the config and a DinD spec pass its validation, and `ListInstances` exits 0. A wipe's tombstone and the cache volumes stay |
+
+- **A wrong check.** The first full-disk pass ran in log mode, but one check
+  after it expected the `reclaim=tried` of an act round and failed. The pass in
+  act mode is the one that this check fits, and it passed.
+- **Logs.** The provider log of the GARM runs has no errors.
+- **Not run.** `--pool --non-jit`, and host GC act mode under real jobs: host GC
+  was `off` in the gate entry's config.
 
 ## Host GC, act mode (ADR-007), 2026-12-22
 
@@ -1273,15 +1366,11 @@ race and the stall entirely; it is in GARM v0.2.2.
 
 ## Still unverified
 
-- The Ubuntu 24.04 runner image with `v0.2.4` or `v0.2.5` (it was gated with
-  `v0.2.3`; both releases rebuilt it).
 - Published ports on the runner's `localhost` under `sysbox-runc`, whose
   sidecar keeps its own network namespace (ADR-001, 2026-10-12 amendment).
-- A published runner image that has the #85 entrypoint change. The `950607f`
-  run used an image built locally from the checkout.
 - The registry mirror check of `scripts/live-gate.sh` on an arm64 host.
-- A pnpm store damaged by a real pnpm run rather than a planted file, the hook
-  under the DinD modes, and a published runner image that carries the hook.
+- A pnpm store damaged by a real pnpm run rather than a planted file, and the
+  hook finding a damaged store under the DinD modes.
 - What a pool with an invalid `job_hooks` does when it creates a runner on
   GARM v0.2.1, which does not call `ValidatePoolInfo`.
 - Webhook-driven pool dispatch, and a pool on a JIT provider entry. The pool at
@@ -1298,9 +1387,6 @@ race and the stall entirely; it is in GARM v0.2.2.
   The act mode run used made-up controllers and invoked the binary by hand.
 - Disk pressure and a full disk with the containerd image store. The act mode
   run filled a daemon with the classic image store.
-- The warning about a full disk that stops host GC (#141) on a real full disk.
-- Runner images with actions/runner 2.339.1 (#142), including the job-started
-  hook.
 - Host GC rounds on a slow disk, across a runner image
   upgrade or a flavor change, and `host-gc run` from a timer as the user GARM
   runs as.

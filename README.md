@@ -212,17 +212,17 @@ provider for my own private repositories, on the first row's setup.
 
 | Setup | Status |
 |---|---|
-| GARM v0.2.2, scale sets, GitHub App, `interface_version` v0.1.0, amd64, Ubuntu 26.04 image, `none` and `privileged-sidecar` | Live-tested on a local build of the v0.2.13 code; last recorded release asset is v0.2.5 |
+| GARM v0.2.2, scale sets, GitHub App, `interface_version` v0.1.0, amd64, Ubuntu 26.04 image, `none` and `privileged-sidecar` | Live-tested with the assets and images of v0.2.19-rc.1, the commit of v0.2.19 |
 | GARM v0.2.1, same setup | Last live-tested on a local build of the v0.2.11 code |
-| Ubuntu 24.04 image | Last live-tested with v0.2.3 |
-| Container jobs in `privileged-sidecar` | Live-tested on a local build of the v0.2.13 code |
+| Ubuntu 24.04 image, `none` | Live-tested with v0.2.19-rc.1 |
+| Container jobs in `privileged-sidecar` | Live-tested with v0.2.19-rc.1 |
 | DinD image cache (`[dind_cache]`), `privileged-sidecar`, Ubuntu 26.04 image | Live-tested on local builds of the change before it was merged. Later changes to it are unit-tested only, and no published release or runner image with the cache was run. Not tested on a production pool |
 | Host GC rounds, `[host_gc] mode = "log"` (the default) | Live-tested on a local build of the change before it was merged, on the Ubuntu 26.04 image. No published release was run, and `host-gc run` from a timer is not tested |
-| Host GC rounds, `mode = "act"` (opt-in), and `hard_pressure_action = "refuse"` | Live-tested on a local build of the change before it was merged, with made-up controllers and the provider binary run by hand, including disk pressure and a full disk. Not tested for a controller that GARM knows, and no published release was run |
+| Host GC rounds, `mode = "act"` (opt-in), and `hard_pressure_action = "refuse"` | Live-tested on a local build of the change before it was merged, with made-up controllers and the provider binary run by hand, including disk pressure and a full disk. The full disk was tested again with v0.2.18-rc.1. Not tested for a controller that GARM knows |
 | `linux/arm64` | `v0.3.0-rc.1` passed the live gate with GARM v0.2.2 on both runner images, without DinD and with a privileged sidecar, and on a non-JIT pool with the Ubuntu 24.04 image |
 | `sysbox-runc` | Unit tests only |
-| Pool with non-JIT runners (`disable_jit_config`), no webhook | Live-tested on a local build of the v0.2.13 code and a locally built runner image; GARM lists the runner as `pending` for its whole life |
-| Job-started hook and `job_hooks` (`fail` and `warn` through `extra_specs`), Ubuntu 26.04 image, scale sets and a non-JIT pool | Live-tested on a local build of the change before the Go 1.27.4 update, with a locally built runner image |
+| Pool with non-JIT runners (`disable_jit_config`), no webhook | Live-tested on a local build of #111, which is part of v0.2.18, with the v0.2.17 runner image; GARM lists the runner as `pending` for its whole life |
+| Job-started hook and `job_hooks` (`fail` and `warn` through `extra_specs`), Ubuntu 26.04 image, scale sets and a non-JIT pool | Live-tested on a local build of the change before the Go 1.27.4 update, with a locally built runner image. The hook also ran in every job of the v0.2.18-rc.1 gate |
 | Pools with webhooks, `interface_version` v0.1.1 with GARM | Not tested end to end |
 
 ## Compatibility
