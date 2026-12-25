@@ -37,7 +37,6 @@ func TestResolveCPUs(t *testing.T) {
 		{name: "runner over the ceiling", cfg: cpuTestConfig(), raw: `{"runner_cpus": "4.01"}`, wantErr: "runner_cpus"},
 		{name: "sidecar over the ceiling", cfg: cpuTestConfig(), raw: `{"dind_cpus": "3"}`, wantErr: "dind_cpus"},
 		{name: "runner over a flavor's ceiling", cfg: cpuTestConfig(), raw: `{"flavor": "big", "runner_cpus": "9"}`, wantErr: "runner_cpus"},
-		{name: "more than nine decimals", cfg: cpuTestConfig(), raw: `{"runner_cpus": "1.0000000001"}`, wantErr: "runner_cpus"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,7 +68,7 @@ func TestResolveCPUs(t *testing.T) {
 // above all zero, which Docker reads as unlimited.
 func TestParseCPUPattern(t *testing.T) {
 	for _, field := range []string{"runner_cpus", "dind_cpus"} {
-		for _, bad := range []string{`"0"`, `"00"`, `"0.0"`, `"0.00"`, `"0.009"`, `"-1"`, `"+1"`, `""`, `"lots"`, `"1."`, `".5"`, `"1e3"`, `"2 "`, `"1,5"`, `2`, `1.5`} {
+		for _, bad := range []string{`"0"`, `"00"`, `"0.0"`, `"0.00"`, `"0.009"`, `"1.0000000001"`, `"0.0100000000"`, `"-1"`, `"+1"`, `""`, `"lots"`, `"1."`, `".5"`, `"1e3"`, `"2 "`, `"1,5"`, `2`, `1.5`} {
 			raw := `{"` + field + `": ` + bad + `}`
 			if _, err := Parse(json.RawMessage(raw)); err == nil {
 				t.Errorf("Parse(%s) = nil error, want a rejection", raw)
@@ -84,10 +83,12 @@ func TestParseCPUPattern(t *testing.T) {
 	}
 }
 
-func TestResolveRejectsZeroCPUsPastTheSchema(t *testing.T) {
-	for _, s := range []ExtraSpecs{{RunnerCPUs: "0"}, {DindCPUs: "0.0"}} {
+// TestResolveRejectsCPUsPastTheSchema: the parser rejects these on its own, should the
+// schema ever let them through.
+func TestResolveRejectsCPUsPastTheSchema(t *testing.T) {
+	for _, s := range []ExtraSpecs{{RunnerCPUs: "0"}, {DindCPUs: "0.0"}, {RunnerCPUs: "1.0000000001"}} {
 		if _, err := s.Resolve(cpuTestConfig()); err == nil {
-			t.Errorf("Resolve(%+v) = nil error; a zero would remove the operator's ceiling", s)
+			t.Errorf("Resolve(%+v) = nil error, want a rejection; a zero would remove the operator's ceiling", s)
 		}
 	}
 }

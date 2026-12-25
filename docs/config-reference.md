@@ -135,8 +135,8 @@ This is the exact schema the binary validates against (`internal/extraspecs/sche
     "dind_mode": { "type": "string", "enum": ["none", "privileged-sidecar", "sysbox-runc"] },
     "runner_memory": { "type": "string", "pattern": "^[1-9][0-9]*\\s*(?i:b|kb|mb|gb|kib|mib|gib)?$" },
     "dind_memory": { "type": "string", "pattern": "^[1-9][0-9]*\\s*(?i:b|kb|mb|gb|kib|mib|gib)?$" },
-    "runner_cpus": { "type": "string", "pattern": "^([1-9][0-9]*(\\.[0-9]+)?|0\\.(0[1-9]|[1-9])[0-9]*)$" },
-    "dind_cpus": { "type": "string", "pattern": "^([1-9][0-9]*(\\.[0-9]+)?|0\\.(0[1-9]|[1-9])[0-9]*)$" },
+    "runner_cpus": { "type": "string", "pattern": "^([1-9][0-9]*(\\.[0-9]{1,9})?|0\\.(0[1-9][0-9]{0,7}|[1-9][0-9]{0,8}))$" },
+    "dind_cpus": { "type": "string", "pattern": "^([1-9][0-9]*(\\.[0-9]{1,9})?|0\\.(0[1-9][0-9]{0,7}|[1-9][0-9]{0,8}))$" },
     "storage_driver": { "type": "string", "enum": ["overlay2", "vfs"] },
     "job_hooks": { "type": "string", "enum": ["fail", "warn", "off"] },
     "runner_labels": { "type": "array", "items": { "type": "string", "minLength": 1 } },
@@ -259,7 +259,7 @@ effect in a real config. Every `CreateInstance` logs one warning that names the 
 | `job_hooks` | `fail` | `fail`, `warn` or `off`. What the runner image's job-started hook does when a check finds damage. A pool can override it with `extra_specs.job_hooks`. See [Job hooks](#job-hooks-job_hooks). |
 | `registry_mirrors`, `insecure_registries` | empty | See the next section. |
 | `[resources]` `runner_memory`, `dind_memory` | unset (unlimited) | Byte sizes such as `8GiB` or `512MiB`: a whole number with an optional `B`, `KB`, `MB`, `GB` (decimal) or `KiB`, `MiB`, `GiB` (binary) suffix, in any case. `8GB` and `8GiB` are different sizes, and fractions such as `1.5GiB` are rejected. They are the ceilings for `extra_specs`. |
-| `[resources]` `runner_cpus`, `dind_cpus` | unset (unlimited) | A number of CPUs in quotes, such as `"2"` or `"1.5"`: at least `0.01`, at most nine decimals. A hard cap, like Docker's `--cpus`. They are the ceilings for `extra_specs`. See [CPU limits](#cpu-limits). There are no PID limits. |
+| `[resources]` `runner_cpus`, `dind_cpus` | unset (unlimited) | A number of CPUs in quotes, such as `"2"` or `"1.5"`: at least `0.01`, at most nine decimals. `"0"` means unlimited, and in a `[flavors.<name>]` table it lifts the `[resources]` cap for that flavor. A hard cap, like Docker's `--cpus`. They are the ceilings for `extra_specs`. See [CPU limits](#cpu-limits). There are no PID limits. |
 | `[network]` `internal` | `false` | Docker's `internal` flag on each job network. `true` leaves the job network without a route to other networks, but a job still reaches services on the Docker host that listen on all interfaces, through the network's gateway address. It is not a way to protect the host: see [traffic from jobs to the host](hosts.md#traffic-from-jobs-to-the-host) for a firewall rule and for what a runner needs with this setting. |
 | `[network]` `enable_job_network` | `true` | Reserved. The network is always created, and a warning is logged if this is `false`. |
 | `[cache]` `enabled` | `true` | Turns the persistent caches off, including the externals volume. JavaScript actions then cannot run in container jobs in DinD modes. |

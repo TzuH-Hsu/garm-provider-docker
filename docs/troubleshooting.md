@@ -16,6 +16,7 @@ For the live gate's own failures, see the troubleshooting table in
 - [Creates fail: `metadata-url` uses cleartext http](#creates-fail-metadata-url-uses-cleartext-http)
 - [Creates fail: no free network address pool](#creates-fail-no-free-network-address-pool)
 - [Creates fail: `extra_specs` rejected](#creates-fail-extra_specs-rejected)
+- [Creates fail: range of CPUs](#creates-fail-range-of-cpus)
 - [Creates fail: `sysbox-runc` runtime missing](#creates-fail-sysbox-runc-runtime-missing)
 - [DinD jobs fail: the sidecar's daemon never comes up](#dind-jobs-fail-the-sidecars-daemon-never-comes-up)
 - [A runner stays `pending` or `installing` in GARM](#a-runner-stays-pending-or-installing-in-garm)

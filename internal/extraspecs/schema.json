@@ -28,12 +28,12 @@
     },
     "runner_cpus": {
       "type": "string",
-      "pattern": "^([1-9][0-9]*(\\.[0-9]+)?|0\\.(0[1-9]|[1-9])[0-9]*)$",
+      "pattern": "^([1-9][0-9]*(\\.[0-9]{1,9})?|0\\.(0[1-9][0-9]{0,7}|[1-9][0-9]{0,8}))$",
       "description": "Runner container CPU limit as a decimal number of CPUs in a string (e.g. \"2\", \"1.5\"), at least 0.01 and at most nine decimals. Zero is rejected, because Docker treats it as UNSET, which would silently remove the operator's ceiling. Bounded by the effective configured runner_cpus: a request exceeding the operator's ceiling is rejected, not silently reduced."
     },
     "dind_cpus": {
       "type": "string",
-      "pattern": "^([1-9][0-9]*(\\.[0-9]+)?|0\\.(0[1-9]|[1-9])[0-9]*)$",
+      "pattern": "^([1-9][0-9]*(\\.[0-9]{1,9})?|0\\.(0[1-9][0-9]{0,7}|[1-9][0-9]{0,8}))$",
       "description": "DinD sidecar CPU limit, same form and rules as runner_cpus, shared by the containers a job starts in the sidecar. Bounded by the effective configured dind_cpus; unused when the effective dind_mode is \"none\"."
     },
     "storage_driver": {
