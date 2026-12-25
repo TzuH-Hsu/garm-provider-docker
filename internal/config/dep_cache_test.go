@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -264,5 +265,36 @@ func TestDepCacheTrustedEventsAllowlistParity(t *testing.T) {
 		if (loadErr == nil) != want || res.Valid() != want {
 			t.Errorf("%s: loader accepts = %v, schema accepts = %v, want %v", e, loadErr == nil, res.Valid(), want)
 		}
+	}
+}
+
+// TestActorSchemaPatternsMatchTheLoader fails when the actor format changes in the
+// loader but not in both tables of the published schema, or the other way round.
+func TestActorSchemaPatternsMatchTheLoader(t *testing.T) {
+	type array struct {
+		Items struct {
+			Pattern string `json:"pattern"`
+		} `json:"items"`
+	}
+	type table struct {
+		Properties struct {
+			UntrustedActors array `json:"untrusted_actors"`
+		} `json:"properties"`
+	}
+	var schema struct {
+		Properties struct {
+			DindCache table `json:"dind_cache"`
+			DepCache  table `json:"dep_cache"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(JSONSchema()), &schema); err != nil {
+		t.Fatalf("failed to decode the schema: %v", err)
+	}
+	want := dindCacheActorPattern.String()
+	if got := schema.Properties.DindCache.Properties.UntrustedActors.Items.Pattern; got != want {
+		t.Errorf("schema pattern of [dind_cache].untrusted_actors = %q, loader uses %q", got, want)
+	}
+	if got := schema.Properties.DepCache.Properties.UntrustedActors.Items.Pattern; got != want {
+		t.Errorf("schema pattern of [dep_cache].untrusted_actors = %q, loader uses %q", got, want)
 	}
 }
