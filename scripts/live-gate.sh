@@ -3341,8 +3341,9 @@ wait_for_credential_files() {
 # directory must be 0700 and everything must belong to the runner user. Files the
 # provider delivers are 0600 (internal/metadata/credentials.go, TarArchive; delivered
 # with `tar -x -p` as that user). Without JIT the runner's own config.sh creates
-# runner, credentials and credentials_rsaparams, and the provider does not set their
-# mode: there only write access for others fails, and the directory keeps them private.
+# runner, credentials and credentials_rsaparams, with a mode the provider does not set
+# and the runner user's primary group (121 in the published images): there only another
+# user or write access for others fails, and the directory keeps them private.
 verify_credential_file_modes() {
   local cid="$1" jit_enabled="$2" listing mode owner name wrong="" count=0
   if ! listing="$(credential_listing "${cid}")"; then
@@ -3355,12 +3356,10 @@ verify_credential_file_modes() {
       continue
     fi
     count=$(( count + 1 ))
-    if [[ "${owner}" == "${RUNNER_OWNER}" ]]; then
-      [[ "${mode}" != "-rw-------" ]] || continue
-      if [[ "${jit_enabled}" == "false" && "${mode}" == -rw-[r-]--[r-]-- ]] \
-        && [[ " ${CREDENTIAL_FILES[*]} " == *" ${name} "* ]]; then
-        continue
-      fi
+    [[ "${mode} ${owner}" != "-rw------- ${RUNNER_OWNER}" ]] || continue
+    if [[ "${jit_enabled}" == "false" && "${owner%%:*}" == "${RUNNER_OWNER%%:*}" && "${mode}" == -rw-[r-]--[r-]-- ]] \
+      && [[ " ${CREDENTIAL_FILES[*]} " == *" ${name} "* ]]; then
+      continue
     fi
     wrong="${wrong} ${name} (${mode} ${owner})"
   done <<<"${listing}"
@@ -3369,7 +3368,7 @@ verify_credential_file_modes() {
   elif (( count == 0 )); then
     bad "${RUNNER_CRED_DIR} is empty, so there is no file whose owner and mode could be checked"
   elif [[ "${jit_enabled}" == "false" ]]; then
-    ok "${RUNNER_CRED_DIR} is 0700, and its ${count} files belong to ${RUNNER_OWNER} and are writable by no one else (config.sh, not the provider, set the modes of the credential files)"
+    ok "${RUNNER_CRED_DIR} is 0700, and its ${count} files belong to user ${RUNNER_OWNER%%:*} and are writable by no one else (config.sh, not the provider, set the group and mode of the credential files)"
   else
     ok "${RUNNER_CRED_DIR} is 0700, and its ${count} files are 0600, all owned by ${RUNNER_OWNER}"
   fi
