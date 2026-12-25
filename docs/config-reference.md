@@ -308,6 +308,12 @@ keep some for other work:
 - **The provider's own helper containers are not capped.** They seed, clean and
   inspect volumes, mostly while a job starts or ends.
 
+**Downgrading.** Remove `runner_cpus` and `dind_cpus` from every pool's
+`extra_specs` first, then install a release without them: an older release
+rejects the unknown keys, and every create on that pool fails. It ignores the
+same keys in `[resources]` and `[flavors.<name>]`, so its containers have no CPU
+limit.
+
 ### Registry mirrors for the sidecar
 
 Two optional top-level keys, next to `dind_image` and `storage_driver`, configure
