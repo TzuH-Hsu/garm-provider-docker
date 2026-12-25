@@ -9,7 +9,7 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
-| [v0.3.0 changes on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), `v0.3.0-rc.1` release asset, also with `--exit-report`; most cases were run by hand, with local provider builds | 2026-12-25 | Ubuntu 24.04, `v0.3.0-rc.1` image, digest-pinned; by hand `v0.2.19` with a newer entrypoint | 29 PASS | 54 PASS, without mirror | 30 PASS | all PASS | d774572 |
+| [v0.3.0 changes on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), `v0.3.0-rc.1` release asset, also with `--exit-report`; most cases were run by hand, with local provider builds | 2026-12-25 | Ubuntu 24.04 and 26.04, `v0.3.0-rc.1` images, digest-pinned; by hand 24.04 `v0.2.19` with a newer entrypoint | 29 PASS on each | 54 PASS on 24.04, 55 PASS on 26.04, without mirror | 30 PASS | all PASS | d774572 |
 | [Host GC, act mode (ADR-007)](#host-gc-act-mode-adr-007-2026-12-22), local provider build of #111 at 4a05368; the host GC cases were run by hand | 2026-12-22 | Ubuntu 26.04, `v0.2.17` image, digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 4a05368 |
 | [Host GC, log mode (ADR-007)](#host-gc-log-mode-adr-007-2026-12-08-to-2026-12-09), local provider build of #110 at 2930558 with Go 1.27.4; the host GC cases were run by hand | 2026-12-08 to 2026-12-09 | Ubuntu 26.04, `v0.2.14` image, digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 2930558 |
 | [DinD image cache (ADR-006)](#dind-image-cache-adr-006-2026-12-06-to-2026-12-07), local provider builds of `feat/dind-slot-trust` from 7c99dfd to 2d0a498 and runner image built from 7c99dfd; the cache cases were dispatched by hand | 2026-12-06 to 2026-12-07 | Ubuntu 26.04, not digest-pinned | not run | 59 PASS, with mirror, without the cache | not run | all PASS | 7c99dfd |
@@ -67,8 +67,8 @@ compare only between runs of the same revision:
   merged as 45e74aa. No published release asset was run; the runner image was
   the published `v0.2.17` image.
 - The arm64 run is the first with the disk probe check, one PASS more in `none`.
-  In `--dind` and `--pool --non-jit` that check was skipped, because the newest
-  probe result was older than the binary.
+  In two of the runs on 24.04, `--dind` and `--pool --non-jit`, that check was
+  skipped, because the newest probe result was older than the binary.
 - The Ubuntu 24.04 image was not gated between `v0.2.3` and `v0.3.0-rc.1`.
 
 After the records come the [known upstream issue](#known-upstream-issue) they
@@ -89,7 +89,8 @@ The run had two parts:
 - **The script**, at d774572
   ([#163](https://github.com/TzuH-Hsu/garm-provider-docker/pull/163)): `none`,
   `--dind` and `--exit-report`, each on a scale set, and `--pool --non-jit` on a
-  temporary pool.
+  temporary pool, with the Ubuntu 24.04 image; `none` and `--dind` also with the
+  Ubuntu 26.04 image.
 - **Cases run by hand.** Each was a scale set or pool made by hand and, where it
   needed one, a job of a small workflow in the test repository.
 
@@ -101,8 +102,9 @@ The run had two parts:
   a privileged Docker container on Docker Desktop for Mac with 3 GB of memory.
 - The script ran in release mode with the published `v0.3.0-rc.1` files: the
   `linux_arm64` provider binary (`8b1283cf...`, given as `LOCAL_PROVIDER_BIN`
-  after its checksum was verified) and `garm-runner-noble`, pinned by digest
-  (`775f8564...`). The DinD image was `docker:dind` (`2e5afaf0...`).
+  after its checksum was verified) and the runner images, pinned by digest:
+  `garm-runner-noble` (`775f8564...`) and `garm-runner-resolute`
+  (`4912fae2...`). The DinD image was `docker:dind` (`2e5afaf0...`).
 - Provider, by hand: a local build of the three pull requests merged together, and
   for the last log retention case and later ones a build with the fix below. Apart
   from comments, its code is that of `main` at 771574d. The `job_hooks` cases used
@@ -112,14 +114,16 @@ The run had two parts:
 
 **Results of the script**
 
-| Variant | `verify` | Jobs | `postjob` |
-|---|---|---|---|
-| `none` | 29 PASS, with the disk probe reported as `both` | succeeded | 2 PASS |
-| `--dind`, without a registry mirror | 54 PASS; the disk probe check was skipped | both succeeded, including the container job | 2 PASS |
-| `--pool --non-jit` | 30 PASS; the disk probe check was skipped | succeeded | 2 PASS, after the pool was deleted |
-| `--exit-report` | 3 PASS: the exit code and last output in GARM, and the same exit in the provider's log | none needed | skipped by design |
+| Variant | Image | `verify` | Jobs | `postjob` |
+|---|---|---|---|---|
+| `none` | Ubuntu 24.04 | 29 PASS, with the disk probe reported as `both` | succeeded | 2 PASS |
+| `--dind`, without a registry mirror | Ubuntu 24.04 | 54 PASS; the disk probe check was skipped | both succeeded, including the container job | 2 PASS |
+| `none` | Ubuntu 26.04 | 29 PASS, with the disk probe reported as `both` | succeeded | 2 PASS |
+| `--dind`, without a registry mirror | Ubuntu 26.04 | 55 PASS, with the disk probe reported as `both` | both succeeded, including the container job | 2 PASS |
+| `--pool --non-jit` | Ubuntu 24.04 | 30 PASS; the disk probe check was skipped | succeeded | 2 PASS, after the pool was deleted |
+| `--exit-report` | Ubuntu 24.04 | 3 PASS: the exit code and last output in GARM, and the same exit in the provider's log | none needed | skipped by design |
 
-The first job on `none` failed in `pnpm/action-setup`: a case run by hand had left
+The first job on `none` with Ubuntu 24.04 failed in `pnpm/action-setup`: a case run by hand had left
 a directory of another user in the repository's pnpm cache volume. With its owner
 corrected, the job succeeded.
 
@@ -161,8 +165,9 @@ the repository's pnpm cache volume:
 - **GARM restarted in its container.** The status watcher ends with it, as
   [the config reference](config-reference.md) says, and the runner's status
   stayed `installing`.
-- **Not run.** The registry mirror check of the script, DinD under Sysbox, webhooks, the Ubuntu 26.04 image, and the disk probe while a
-  job writes heavily: that job ran out of the test daemon's 3 GB of memory.
+- **Not run.** The registry mirror check of the script, DinD under
+  Sysbox, webhooks, and the disk probe while a job writes heavily: that job ran
+  out of the test daemon's 3 GB of memory.
 
 ## Host GC, act mode (ADR-007), 2026-12-22
 
@@ -1274,8 +1279,7 @@ race and the stall entirely; it is in GARM v0.2.2.
   sidecar keeps its own network namespace (ADR-001, 2026-10-12 amendment).
 - A published runner image that has the #85 entrypoint change. The `950607f`
   run used an image built locally from the checkout.
-- On an arm64 host: the Ubuntu 26.04 image, and the registry mirror check of
-  `scripts/live-gate.sh`.
+- The registry mirror check of `scripts/live-gate.sh` on an arm64 host.
 - A pnpm store damaged by a real pnpm run rather than a planted file, the hook
   under the DinD modes, and a published runner image that carries the hook.
 - What a pool with an invalid `job_hooks` does when it creates a runner on
