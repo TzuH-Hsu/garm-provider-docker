@@ -649,3 +649,31 @@ func TestStripGarmReservedKeysDoesNotRewriteUntouchedPayloads(t *testing.T) {
 		t.Errorf("reserved key not stripped: %s", stripped)
 	}
 }
+
+// A value with a line break could add a line, and so another variable, to a file
+// that keeps one variable per line, such as the runner's .env.
+func TestParseRejectsLineBreaksInExtraEnvValues(t *testing.T) {
+	for _, value := range []string{"a\nB=c", "a\r\nB=c", "a\rb", "a\n", "a\x00b"} {
+		raw, err := json.Marshal(map[string]any{"extra_env": map[string]string{"MY_FLAG": value}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Parse(raw)
+		if err == nil || !strings.Contains(err.Error(), `"MY_FLAG"`) {
+			t.Errorf("Parse extra_env value %q: error %v, want a rejection that names the key", value, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "B=c") {
+			t.Errorf("the error shows the value: %v", err)
+		}
+	}
+	for _, value := range []string{"", "plain", "a b\tc", `{"json":"x"}`, "é"} {
+		raw, err := json.Marshal(map[string]any{"extra_env": map[string]string{"MY_FLAG": value}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Parse(raw); err != nil {
+			t.Errorf("Parse extra_env value %q: %v", value, err)
+		}
+	}
+}

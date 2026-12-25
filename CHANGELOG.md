@@ -10,6 +10,13 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Changed
+
+- `extra_env` values in a pool's `extra_specs` must be a single line. A value with
+  a line break or a NUL byte is now rejected, and every create on that pool fails
+  with the name of the variable. Encode a multi-line value, for example as base64,
+  before you upgrade.
+
 ## [0.3.0] - 2026-12-25
 
 **Before you upgrade:** check every pool and scale set whose `extra_specs` sets

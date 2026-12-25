@@ -156,8 +156,8 @@ func isGarmReservedKey(name string) bool {
 }
 
 // Parse validates raw against the embedded schema, fail-closed, and decodes it. It
-// also rejects malformed and hard-reserved extra_env names, but takes no config:
-// the allowlist and ceilings are Resolve's. An empty payload is treated as {}.
+// also rejects malformed and hard-reserved extra_env names and multi-line values, but
+// takes no config: the allowlist and ceilings are Resolve's. An empty payload is treated as {}.
 func Parse(raw json.RawMessage) (ExtraSpecs, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		raw = json.RawMessage("{}")
@@ -190,7 +190,7 @@ func Parse(raw json.RawMessage) (ExtraSpecs, error) {
 		return ExtraSpecs{}, fmt.Errorf("failed to decode extra_specs: %w", err)
 	}
 
-	for name := range s.ExtraEnv {
+	for name, value := range s.ExtraEnv {
 		// The charset check comes first so a malformed key is rejected on its shape.
 		if !validEnvName(name) {
 			return ExtraSpecs{}, fmt.Errorf(
@@ -202,6 +202,10 @@ func Parse(raw json.RawMessage) (ExtraSpecs, error) {
 			return ExtraSpecs{}, fmt.Errorf(
 				"extra_specs.extra_env may not set the hard-reserved variable %q: the provider hard-reserves %v and prefixes %v regardless of allowed_env; provider-injected environment always wins",
 				name, reservedEnvExact, reservedEnvPrefixes)
+		}
+		// The value is not shown: it may be a secret.
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return ExtraSpecs{}, fmt.Errorf("extra_specs.extra_env %q has a line break or a NUL byte in its value; values must be a single line", name)
 		}
 	}
 
