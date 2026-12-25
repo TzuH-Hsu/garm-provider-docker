@@ -117,9 +117,10 @@ real jobs for this version are those
   without a per-container size limit: the reading would be of that limit.
 - **Deviation.** The old version's round came 4 minutes after the last probe, inside
   the 5 minutes in which this config reuses a result. So it did not show a fresh
-  probe by the old version.
+  probe by the old version. The case was repeated with a longer wait
+  [on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), where it did.
 - **Not run.** Real jobs with the `linux_amd64` asset and the amd64 runner images,
-  and the round above with a longer wait.
+  and the round above with a longer wait on amd64.
 
 ## v0.3.0 changes on an arm64 host, 2026-12-25
 
@@ -158,6 +159,8 @@ The run had two parts:
   the `linux_arm64` release asset of `v0.3.0-rc.1`, with its checksum verified.
 - Runner image, by hand: `garm-runner-noble:v0.2.19` (Ubuntu 24.04, arm64) with
   the entrypoint of the changes under test. Its hook files are those of `main`.
+- Downgrade case: the `linux_arm64` release asset of `v0.3.0-rc.1` and a local
+  build of the `v0.2.19` tag, invoked by hand with a made-up controller ID.
 
 **Results of the script**
 
@@ -192,6 +195,7 @@ JIT runners. Removing the runner through GARM cleaned everything up.
 | Log retention during a job | with 7 days and, after the fix below, with 0 days: the job succeeded and its log on GitHub was complete |
 | Volumes and image layers on one disk | reported once, as `both`, in every round |
 | Volumes and image layers on two disks | reported as `volumes` and `layers`, in both rounds |
+| `v0.2.19` on the host GC records of `v0.3.0-rc.1`, without GARM | `host-gc status` and `ListInstances` work. Its next round, more than 9 minutes later, probed the disk again and ended with `pressure=none`. It reported the one disk as `volumes` and `layers`, which #137 changes to `both` |
 | DinD image cache | the second job reused the slot's images |
 
 `job_hooks` in the provider config, on scale sets, with a 0-byte `pnpm` placed in
