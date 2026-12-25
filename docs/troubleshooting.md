@@ -13,6 +13,7 @@ For the live gate's own failures, see the troubleshooting table in
 - [Every call fails: Docker socket permission](#every-call-fails-docker-socket-permission)
 - [Every call fails: image not pinned by digest](#every-call-fails-image-not-pinned-by-digest)
 - [Every call fails: another config error](#every-call-fails-another-config-error)
+- [Creates fail: `metadata-url` uses cleartext http](#creates-fail-metadata-url-uses-cleartext-http)
 - [Creates fail: no free network address pool](#creates-fail-no-free-network-address-pool)
 - [Creates fail: `extra_specs` rejected](#creates-fail-extra_specs-rejected)
 - [Creates fail: `sysbox-runc` runtime missing](#creates-fail-sysbox-runc-runtime-missing)
@@ -103,6 +104,31 @@ version check and every `CreateInstance` log
 `the provider config has keys this version does not know` with their names.
 Compare your file with [`examples/config.full.toml`](../examples/config.full.toml).
 
+## Creates fail: `metadata-url` uses cleartext http
+
+**Symptom.** `CreateInstance` fails with
+`metadata-url "http://garm.example.com/api/v1/metadata" uses cleartext http to a non-loopback host; https is required to protect the instance token`.
+
+**Cause.** The provider fetches the runner's credentials from GARM with a
+bearer token, and sends that token only over `https`, or over `http` to a
+loopback address. `garm-cli init --url http://...`, as in GARM's quickstarts,
+sets `http` URLs. The callback URL, used to report runner status, has the same
+rule.
+
+**Fix.** Serve GARM over `https`. If this is the controller's only provider,
+loopback URLs work too, because the provider runs where GARM runs and the
+runner containers never call GARM. Use the port of GARM's `[apiserver]`:
+
+```sh
+garm-cli controller update \
+  --metadata-url http://127.0.0.1:<port>/api/v1/metadata \
+  --callback-url http://127.0.0.1:<port>/api/v1/callbacks
+```
+
+These URLs apply to the whole controller. Do not point them at loopback when
+it also has providers whose runners call GARM themselves, such as VM-based
+ones. Check the result with `garm-cli controller show`.
+
 ## Creates fail: no free network address pool
 
 **Symptom.** `CreateInstance` fails with
@@ -159,6 +185,7 @@ Nothing is created: the check runs before any Docker call.
 even when allowlisted. Check a pool's `extra_specs` before you apply it with
 the `ValidatePoolInfo` command shown in
 [Emitting the schemas](config-reference.md#emitting-the-schemas-from-the-binary-v011).
+It does not report a missing `dind_image`; only `CreateInstance` does.
 
 ## Creates fail: range of CPUs
 
@@ -273,13 +300,15 @@ a known init but does not reap orphans.
 ## The disk fills up
 
 **Cause.** Cache volumes (toolcache, pnpm store, externals, diagnostic logs)
-are never deleted automatically. A new `generation` or `pnpm_major` starts new
+are never deleted automatically, and with the default `[host_gc] mode = "log"`
+they are not emptied either. A new `generation` or `pnpm_major` starts new
 toolcache or pnpm store volumes beside the old ones, and every new runner
 image gets its own externals volume. Images pulled on the host
 and the daemon's build cache also grow.
 
 **Fix.** See [How it works: caches](how-it-works.md#caches) for reclaiming
-cache volumes, and
+cache volumes by hand, [`[host_gc] mode = "act"`](hosts.md#host-gc-rounds) for
+emptying superseded ones and removing retired provider images automatically, and
 [Disk space and the build cache](hosts.md#disk-space-and-the-build-cache) for
 the daemon's own limits. `docker system df -v` shows what uses the space.
 
