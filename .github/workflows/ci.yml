@@ -7,8 +7,10 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Weekly, so a newly published Go or dependency advisory shows up without
-  # needing a pull request. Only the two govulncheck jobs run on this trigger.
+  # Weekly, so a newly published Go or dependency advisory, or a runner version
+  # that GitHub will soon retire, shows up without needing a pull request. Only
+  # the two govulncheck jobs and runner-version run on this trigger. GitHub
+  # notifies the last person to edit the cron line when a scheduled run fails.
   schedule:
     - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -121,6 +123,27 @@ jobs:
 
       - name: govulncheck (reachable, fixable advisories fail)
         run: scripts/govulncheck.sh
+
+  # Fails when GitHub will soon stop sending jobs to the actions/runner version
+  # in the pinned runner bases; see scripts/check-runner-version.sh. Not run for
+  # pull requests or pushes, because the date does not depend on the change.
+  runner-version:
+    name: runner version deadline
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Not ubuntu-slim: buildx needs a Docker daemon (actions/runner-images#13541).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The token only raises the API rate limit; the releases are public.
+      - name: Check the runner version of the pinned bases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/check-runner-version.sh
 
   # Keeps every advisory in the Security tab, including ones the gate above
   # only reports as a notice or does not list. Separate from `govulncheck` so

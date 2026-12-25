@@ -38,6 +38,15 @@ updates:
       - "/runner-images/resolute"
     schedule:
       interval: monthly
+    # Dependabot waits until an image is 3 days old, even without this key
+    # (https://github.blog/changelog/2026-07-14-dependabot-version-updates-introduce-default-package-cooldown/).
+    # The runner base tags are pushed again every night, so they never get that
+    # old and Dependabot would never propose them. `default-days` keeps the
+    # default for the other images.
+    cooldown:
+      default-days: 3
+      exclude:
+        - "myoung34/github-runner"
     commit-message:
       prefix: "build(deps)"
     groups:
