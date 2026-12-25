@@ -867,8 +867,9 @@ What changes compared with the default gate:
   `runner exited with code 1 before it was listening for jobs` and carry `mkdir`'s
   error as the last output. The provider log must then have the same exit for the
   same runner. That last check is skipped with a message if the log holds nothing
-  from GARM's calls or cannot be read: the user GARM runs as must be able to write
-  the file, and others cannot read it.
+  from GARM's calls or cannot be read, and the summary line then says so.
+  Preflight creates the file as the user that runs it. If GARM runs as another
+  user, give the file to that user (`sudo chown`) and wait for the next runner.
 - **Step 4(e)** does not apply and is skipped. The default gate covers teardown.
 
 **Teardown.** GARM deletes the runner that exited and creates another one until
@@ -944,7 +945,7 @@ It does **not** exercise:
 | `--non-jit` Step 4(c) reports `/run/garm/registration-token still present` | The runner image predates the entrypoint change that deletes the token after reading it, or the entrypoint stopped before reading it | Use a runner image built from the current checkout (`--from-source`) or a release that includes the change; read `docker logs <runner>`. |
 | `--non-jit` Step 2: no runner ever appears | The pool is disabled, the `min-idle-runners 1` setting was not applied, or GARM was not restarted after adding the provider entry | `garm-cli pool show <POOL_ID>` (enabled? min idle?), `garm-cli provider list`, and GARM's log for provider errors. |
 | `--non-jit` runner stays pending in GARM, or `postjob` logs the "known non-JIT limitation" line | GARM's status reporting is JIT-only | Not a failure. Run the teardown from Cleanup and check GitHub's runner list for leftovers. |
-| `--exit-report` Step 4 finds no exit message | No runner was created, the scale set lacks the printed `--extra-specs` or `--min-idle-runners 1`, or GARM refused the report | `garm-cli scaleset runner list <id>`; `docker logs <runner>` should end with `mkdir`'s error about `/dev/null`; look for `failed to report the runner's exit` in `$PROVIDER_CONFIG_DIR/provider.log`. |
+| `--exit-report` Step 4 finds no exit message | No runner was created, the scale set lacks the printed `--extra-specs` or `--min-idle-runners 1`, or GARM refused the report | `garm-cli scaleset runner list <id>`; `docker logs <runner>` should end with `mkdir`'s error (`Not a directory`); look for `failed to report the runner's exit` in `$PROVIDER_CONFIG_DIR/provider.log`. |
 | Step 4 reports `host GC probe lists one disk twice` | The probe did not recognize that image layers and volumes share a filesystem | `docker inspect <probe container>` shows both readings as `garm.docker/probe.*` labels. Compare them with `stat -f` on the host, and report the filesystem type. |
 | `--dind` Step 4(b) reports the sidecar missing or the runner cannot reach its daemon | `allowed_dind_modes`/`extra_specs` not applied, the sidecar failed to start, or `docker:dind` could not be pulled | `docker ps -a --filter label=garm.docker/role=dind`; `docker logs <sidecar>`; confirm the scale set was created with the printed `--extra-specs`. |
 | `--dind` Step 4(b) reports the sidecar not in the runner's network namespace, or a published port not reachable at `127.0.0.1` | A provider older than the 2026-10-12 shared network namespace change (ADR-001), or a runner image without `curl` | Check the provider version; `docker inspect -f '{{.HostConfig.NetworkMode}}' <sidecar>` must print `container:<runner id>`. |

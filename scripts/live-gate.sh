@@ -3267,8 +3267,10 @@ verify_host_gc_probe() {
     return 0
   fi
   # A result is reused for 15 minutes, so it can come from the binary used before.
+  # gate-modes is written right before preflight publishes; the binary's own time is
+  # that of its staging, which can be a whole image build earlier.
   created="$(docker inspect -f '{{.Created}}' "${probe}" 2>/dev/null)"
-  installed="$(date -u -r "${PROVIDER_BIN}" +%Y-%m-%dT%H:%M:%S 2>/dev/null)"
+  installed="$(date -u -r "$(modes_file)" +%Y-%m-%dT%H:%M:%S 2>/dev/null)"
   if [[ -z "${created}" || -z "${installed}" || "${created:0:19}" < "${installed}" ]]; then
     log "skipped the disk probe check: the newest probe result (${created:-unknown time}) is not known to come from the provider binary installed at ${installed:-an unknown time} UTC; the provider probes again after 15 minutes"
     return 0
@@ -3320,7 +3322,7 @@ step_verify_exit_report() {
   log "=== Step 4: a runner that exits before it listens is reported ==="
   VERIFY_FAILED=0
   local version names name shown="" found="" iterations=0
-  local want="runner exited with code 1 before it was listening for jobs" detail line
+  local want="runner exited with code 1 before it was listening for jobs" detail line log_skipped=""
   version="$(installed_provider_version)"
   if [[ -z "${version}" ]]; then
     bad "${PROVIDER_BIN} did not report its version; re-run preflight"
@@ -3331,6 +3333,10 @@ step_verify_exit_report() {
     return 0
   fi
 
+  # Checked here, because inside the loop's subshell it could not end the script.
+  if [[ -z "${GATE_INSTANCE}" && -z "${SCALESET_ID}" ]]; then
+    require_repo
+  fi
   log "Waiting for GARM to hold an exit message, every ${WATCH_INTERVAL_SECONDS}s, at most ${WATCH_MAX_ITERATIONS} times (0 = unbounded)..."
   while :; do
     if [[ -n "${GATE_INSTANCE}" ]]; then
@@ -3361,11 +3367,12 @@ step_verify_exit_report() {
   else
     bad "garm-cli runner show ${found} has an exit message, but not '${want}'"
   fi
-  # The entrypoint's last line is mkdir's complaint about the path below /dev/null.
-  if [[ "${detail}" == *lastoutput:*mkdir:*/dev/null* ]]; then
+  # The entrypoint's last line is mkdir's complaint about the path below /dev/null. GNU
+  # mkdir (24.04) names the path, the Rust one (26.04) prints only "mkdir: Not a directory".
+  if [[ "${detail}" == *lastoutput:*mkdir:* ]]; then
     ok "the message carries the runner's last output (mkdir's error)"
   else
-    bad "the message does not carry the runner's last output (expected mkdir's error about /dev/null); see 'garm-cli runner show ${found}'"
+    bad "the message does not carry the runner's last output (expected mkdir's error); see 'garm-cli runner show ${found}'"
   fi
 
   # The watcher logs right after GARM has accepted the report.
@@ -3373,10 +3380,11 @@ step_verify_exit_report() {
   if ! grep -qF 'command=CreateInstance' "${PROVIDER_LOG_FILE}" 2>/dev/null; then
     # Preflight's own provider calls may have created the file, so its existence
     # does not show that GARM's calls can write it.
-    log "skipped the provider log check: ${PROVIDER_LOG_FILE} holds nothing from GARM's provider calls, or $(id -un) cannot read it. The user GARM runs as must be able to write that file; check it as that user: grep \"reported the runner's exit\" ${PROVIDER_LOG_FILE}"
+    log_skipped=1
+    log "skipped the provider log check: ${PROVIDER_LOG_FILE} holds nothing from GARM's provider calls, or $(id -un) cannot read it. The user GARM runs as must be able to write that file, which preflight created as the user that ran it (sudo chown <garm user> ${PROVIDER_LOG_FILE}, then wait for the next runner); check it as that user: grep \"reported the runner's exit\" ${PROVIDER_LOG_FILE}"
   else
     line="$(grep -F "status watcher: reported the runner's exit" "${PROVIDER_LOG_FILE}" | grep -F "instance=${found} " | tail -n 1)"
-    if [[ "${line}" == *"${want}"*"last output: "*"mkdir: "*"/dev/null"* ]]; then
+    if [[ "${line}" == *"${want}"*"last output: "*"mkdir: "* ]]; then
       ok "the provider log has the same exit for ${found}"
     else
       bad "${PROVIDER_LOG_FILE} has no line that reports the exit of ${found} with its exit code and last output"
@@ -3385,7 +3393,7 @@ step_verify_exit_report() {
 
   echo
   if [[ "${VERIFY_FAILED}" -eq 0 ]]; then
-    log "All checks PASSED for runner ${found}."
+    log "All checks PASSED for runner ${found}${log_skipped:+, but the provider log check was skipped (see above)}."
   else
     log "One or more checks FAILED for runner ${found}. See docs/live-gate.md's troubleshooting table."
   fi
