@@ -65,8 +65,17 @@ Docker daemon. Run it on a machine you can spare, not on a host that serves
 production jobs:
 
 ```sh
-go test -tags dockerverify -v -timeout 25m ./internal/verify/...
+go test -tags dockerverify -v -count=1 -timeout 5m -run '^TestLive' ./internal/provider/
+go test -tags dockerverify -v -count=1 -timeout 25m ./internal/verify/...
 ```
+
+Run the two commands one after the other: some tests in `internal/verify` fail
+if other containers come and go meanwhile. Name a live test in
+`internal/provider` `TestLive...`, or the first command skips it.
+
+The [Live tests workflow](.github/workflows/live-tests.yml) runs both on `main`
+once a week, and a maintainer can start it by hand. It does not run on pull
+requests, so if you change what a live test covers, run that test yourself.
 
 [`docs/live-gate.md`](docs/live-gate.md) describes the end-to-end run against a
 real GARM and GitHub. If your change affects the runner lifecycle, say whether
@@ -88,12 +97,12 @@ you ran it.
 | `internal/hostgc` | Host GC decisions (ADR-007): resource names, protection records, disk pressure, notices; no Docker calls |
 | `internal/timing` | Time windows that several packages derive from one constant |
 | `internal/logging` | Logging and safe handling of runner log lines |
-| `internal/verify` | Live tests, behind the `dockerverify` build tag |
+| `internal/verify` | Live tests of the built provider, behind the `dockerverify` build tag |
 | `internal/jobhooks` | Tests of the runner image's job-started hook scripts (no production code) |
 | `internal/releasecheck` | Tests of `scripts/check-tag-on-main.sh` (no production code) |
 | `internal/version` | The version string that release builds stamp in |
 | `runner-images/` | Runner images, their entrypoint and job-started hook |
-| `scripts/` | CI checks (`check-go-version.sh`, `check-codenames.sh`, `govulncheck.sh`), the release tag check (`check-tag-on-main.sh`) and the live gate (`live-gate.sh`) |
+| `scripts/` | CI checks (`check-go-version.sh`, `check-codenames.sh`, `govulncheck.sh`, `check-runner-version.sh`), the release tag check (`check-tag-on-main.sh`) and the live gate (`live-gate.sh`) |
 | `examples/` | Example provider configs; a test loads both |
 | `docs/adr/` | Design decisions and their reasoning ([index](docs/adr/README.md)) |
 
@@ -110,6 +119,23 @@ If the bot is unavailable, bump by hand in one pull request:
    same release. Get the multi-arch index digest with
    `docker buildx imagetools inspect golang:<version> --format '{{.Manifest.Digest}}'`.
 3. Run `scripts/check-go-version.sh`.
+
+## Updating the runner
+
+GitHub stops sending jobs to a runner that is not updated within
+[63 days](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#runner-software-updates-on-self-hosted-runners)
+of a newer `actions/runner` version becoming available. The runner images get
+their version from the `myoung34/github-runner` base, and Dependabot proposes a
+new base digest once a month. CI runs `scripts/check-runner-version.sh` every
+week and fails when the pinned version has less than 28 days left. An update
+reaches users only with a release, so then:
+
+1. Merge the Dependabot pull request, or set the digest on the `FROM` line of
+   both `runner-images/*/Dockerfile` by hand. Get the multi-arch index digest
+   with `docker buildx imagetools inspect myoung34/github-runner:ubuntu-noble`
+   (and `:ubuntu-resolute`).
+2. Run `scripts/check-runner-version.sh`.
+3. [Cut a release](RELEASING.md) and tell users the date in the changelog.
 
 ## Branches and commits
 

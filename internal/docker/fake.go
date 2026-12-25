@@ -175,6 +175,10 @@ type FakeClient struct {
 	// BatchExitCode is the exit status ContainerWait reports.
 	BatchExitCode int
 
+	// WaitForExit makes ContainerWait block until the container stops, is removed, or
+	// the context ends, instead of running it to completion.
+	WaitForExit bool
+
 	// BatchWaitErr, when set, is sent on ContainerWait's error channel instead of a status.
 	BatchWaitErr error
 
@@ -936,10 +940,16 @@ func (c *fakeContainer) mountsAnyVolume(names []string) bool {
 // ContainerWait models a helper container running to completion: a created or
 // running container becomes exited, and BatchExitCode is sent on the response
 // channel. BatchWaitErr, or an unknown container, is sent on the error channel
-// instead. Both channels are buffered, so the call never blocks.
-func (f *FakeClient) ContainerWait(_ context.Context, containerID string, _ container.WaitCondition) (<-chan container.WaitResponse, <-chan error) {
+// instead. Both channels are buffered, so the call never blocks. With WaitForExit set
+// the container is left alone and the response comes when something else stops it.
+func (f *FakeClient) ContainerWait(ctx context.Context, containerID string, _ container.WaitCondition) (<-chan container.WaitResponse, <-chan error) {
 	statusCh := make(chan container.WaitResponse, 1)
 	errCh := make(chan error, 1)
+
+	if f.WaitForExit {
+		go f.waitForExit(ctx, containerID, statusCh, errCh)
+		return statusCh, errCh
+	}
 
 	exitCode, handled := f.runHelperResult(containerID)
 
@@ -968,6 +978,38 @@ func (f *FakeClient) ContainerWait(_ context.Context, containerID string, _ cont
 	}
 	statusCh <- container.WaitResponse{StatusCode: int64(code)}
 	return statusCh, errCh
+}
+
+// waitForExit sends the container's exit code once it is not running, as the daemon does
+// for the not-running condition: a container removed during the wait still yields one.
+func (f *FakeClient) waitForExit(ctx context.Context, containerID string, statusCh chan<- container.WaitResponse, errCh chan<- error) {
+	f.mu.Lock()
+	c := f.find(containerID)
+	f.mu.Unlock()
+	if c == nil {
+		errCh <- notFoundf("container %s not found", containerID)
+		return
+	}
+	for {
+		f.mu.Lock()
+		running := c.state == "running" && f.containers[c.id] == c
+		code := c.exitCode
+		if c.logNotify == nil {
+			c.logNotify = make(chan struct{})
+		}
+		changed := c.logNotify
+		f.mu.Unlock()
+		if !running {
+			statusCh <- container.WaitResponse{StatusCode: int64(code)}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			errCh <- ctx.Err()
+			return
+		case <-changed:
+		}
+	}
 }
 
 // runHelperResult asks HelperResultFunc how containerID ends and records its stdout as

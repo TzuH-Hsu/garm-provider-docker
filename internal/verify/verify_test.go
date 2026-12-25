@@ -33,6 +33,7 @@ import (
 
 	"github.com/cloudbase/garm-provider-common/params"
 
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/hostgc"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
@@ -544,29 +545,61 @@ func assertGone(t *testing.T, kind string, args ...string) {
 }
 
 // controllerResourceCount counts the managed containers, networks and volumes
-// labeled with controllerID, to assert nothing is left over.
+// labeled with controllerID, to assert nothing is left over. It logs what it counts.
 func controllerResourceCount(t *testing.T, controllerID string) int {
 	t.Helper()
+	// A detached host GC round can outlive the call that started it, and its helper
+	// container is gone when it ends. Wait for that one; a helper that stays is counted.
+	left, helpers := controllerLeftovers(t, controllerID)
+	for deadline := time.Now().Add(time.Minute); helpers > 0 && time.Now().Before(deadline); {
+		time.Sleep(500 * time.Millisecond)
+		left, helpers = controllerLeftovers(t, controllerID)
+	}
+	for _, l := range left {
+		t.Logf("[leftover] %s", l)
+	}
+	return len(left)
+}
+
+// controllerLeftovers lists the resources of controllerID that no allocation should
+// leave behind, and how many of them are helper containers.
+//
+// Two kinds of resources are kept on purpose and are not listed. The throttle stamps
+// are never-started containers that make the sweep, the GC and the diagnostics prune
+// run at most once per interval. Host GC keeps its stamps, results and protection
+// records as never-started containers, and its records and probe mount as volumes
+// (ADR-007).
+func controllerLeftovers(t *testing.T, controllerID string) (left []string, helpers int) {
+	t.Helper()
 	label := "label=garm.docker/controller-id=" + controllerID
-	count := func(out string) int {
-		out = strings.TrimSpace(out)
-		if out == "" {
-			return 0
-		}
-		return len(strings.Split(out, "\n"))
+	keptRoles := map[string]bool{
+		spec.RoleThrottleStamp: true, spec.RoleDiagPruneStamp: true,
+		hostgc.RoleRoundStamp: true, hostgc.RoleResult: true,
+		hostgc.RoleProbeResult: true, hostgc.RoleProtection: true,
 	}
-	// The throttle stamps are never-started containers kept on purpose so the
-	// sweep, the GC and the diagnostics prune run at most once per interval. They
-	// are not allocation resources and are not counted.
-	c := 0
-	for _, role := range lines(dockerOut(t, "ps", "-a", "--filter", label, "--format", `{{.Label "garm.docker/role"}}`)) {
-		if role != spec.RoleThrottleStamp && role != spec.RoleDiagPruneStamp {
-			c++
+	keptVolumes := map[string]bool{hostgc.ResourceRecord: true, hostgc.ResourceProbe: true}
+
+	for _, l := range lines(dockerOut(t, "ps", "-a", "--filter", label,
+		"--format", `{{.Label "garm.docker/role"}}|{{.State}}|{{.Names}}`)) {
+		role, rest, _ := strings.Cut(l, "|")
+		if keptRoles[role] && strings.HasPrefix(rest, "created|") {
+			continue
+		}
+		if role == spec.RoleCacheHelper {
+			helpers++
+		}
+		left = append(left, "container "+l)
+	}
+	for _, l := range lines(dockerOut(t, "network", "ls", "--filter", label, "--format", "{{.Name}}")) {
+		left = append(left, "network "+l)
+	}
+	for _, l := range lines(dockerOut(t, "volume", "ls", "--filter", label,
+		"--format", `{{.Label "garm.docker/resource"}}|{{.Name}}`)) {
+		if resource, _, _ := strings.Cut(l, "|"); !keptVolumes[resource] {
+			left = append(left, "volume "+l)
 		}
 	}
-	n := count(dockerOut(t, "network", "ls", "-q", "--filter", label))
-	v := count(dockerOut(t, "volume", "ls", "-q", "--filter", label))
-	return c + n + v
+	return left, helpers
 }
 
 // cleanupController removes every resource labeled with controllerID and nothing

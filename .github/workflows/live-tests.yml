@@ -1,0 +1,63 @@
+# The live test suite: every test behind the `dockerverify` build tag, run
+# against a real Docker daemon. It runs weekly, so that a test which a
+# behaviour change or a runner update made stale is noticed, and by hand.
+# It is not a pull request check: it takes over ten minutes and depends on
+# outside registries and package mirrors.
+#
+# Kept out of ci.yml because runs of that workflow on `main` share a
+# concurrency group. A push would wait for this suite there, and a second push
+# would cancel the waiting run, leaving a commit without the checks that a
+# release tag needs. A failure here also stays out of the CI badge.
+#
+# No alerting of its own: GitHub notifies the last person to edit the cron
+# line when a scheduled run fails.
+name: Live tests
+
+on:
+  schedule:
+    - cron: '47 5 * * 1'
+  workflow_dispatch:
+
+# Pinned explicitly: this workflow runs repository code.
+permissions:
+  contents: read
+
+jobs:
+  dockerverify:
+    name: dockerverify (live Docker daemon)
+    # Not ubuntu-slim: it has no Docker daemon (actions/runner-images#13541).
+    runs-on: ubuntu-latest
+    # Backstop above the test steps' own timeouts. The last manual run on this
+    # runner type (amd64, 2026-11-17) passed in 12 minutes, 11m44s of it in
+    # internal/verify; the internal/provider tests were not part of that run.
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify Docker is reachable
+        run: docker version
+
+      # The two packages run one after the other, not in one `go test` call,
+      # which would run them at the same time: several internal/verify tests
+      # fail if any other container appears on the daemon meanwhile.
+      # `-run` leaves out the unit tests, which ci.yml runs; if it matches no
+      # test, that is a warning, not a failure. `-count=1` because setup-go
+      # restores Go's cache, and a cached pass would skip the live run.
+      - name: go test -tags dockerverify (internal/provider)
+        run: go test -tags dockerverify -v -count=1 -timeout 5m -run '^TestLive' ./internal/provider/
+        timeout-minutes: 10
+
+      # Also after a failure above, so one run reports every stale test.
+      - name: go test -tags dockerverify (internal/verify)
+        if: ${{ !cancelled() }}
+        run: go test -tags dockerverify -v -count=1 -timeout 25m ./internal/verify/...
+        timeout-minutes: 30

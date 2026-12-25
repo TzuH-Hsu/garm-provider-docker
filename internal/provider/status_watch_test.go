@@ -202,7 +202,7 @@ func TestRunStatusWatchStopsAtDeadline(t *testing.T) {
 		Instance: "i", ContainerID: id, DockerHost: "unix:///unused",
 		CallbackURL: cb.URL + "/api/v1/callbacks", InstanceToken: testInstanceToken,
 		Deadline: time.Now().Add(300 * time.Millisecond),
-	})
+	}, time.Time{})
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("watcher ran %v past a 300ms deadline", d)
 	}
@@ -310,8 +310,8 @@ func TestCreateInstanceRunnerExitsAfterListening(t *testing.T) {
 	if _, err := p.CreateInstance(context.Background(), b); err != nil {
 		t.Fatalf("CreateInstance: %v", err)
 	}
-	if got := rec.seen(); strings.Join(got, ",") != "installing,installing" || rec.lastMessage() != statusMessageRunnerStopped {
-		t.Fatalf("reports = %v / %q, want [installing installing] with the stopped message", got, rec.lastMessage())
+	if got := rec.seen(); strings.Join(got, ",") != "installing,installing" || !strings.Contains(rec.lastMessage(), "after it was listening for jobs, before a job started") {
+		t.Fatalf("reports = %v / %q, want [installing installing] with the exit", got, rec.lastMessage())
 	}
 }
 

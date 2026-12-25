@@ -374,7 +374,8 @@ Decided during implementation. Each one is covered by unit tests.
     attestation, a verdict other than trusted, or a MAC that does not match this marker's key, this instance and
     this create also leave the mark. Only a valid attestation removes the marker, and only then, after the
     marker is gone, does the provider create the slot's trusted record (`garm-dind-trusted-<hash of the slot>`,
-    never started, labelled `role=dind-slot-trusted` with the slot).
+    never started, labelled `role=dind-slot-trusted` with the slot). The whole step has 10 seconds, so a slow
+    daemon cannot hold up the teardown; running out leaves no record.
   - *Record.* The decision fails closed: with the check on, a lease keeps the slot's state only when it finds
     the trusted record, owned by this controller and labelled for this slot, and no marker. Every lease removes
     the record by ID, whatever the setting, so each job must earn it again and turning the check off and on
