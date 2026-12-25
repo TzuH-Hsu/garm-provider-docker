@@ -106,6 +106,18 @@ func dockerTry(args ...string) (string, error) {
 	return buf.String(), err
 }
 
+// egressProbeURL is a public page without an API quota. api.github.com answers 403 once
+// the host's IP address has used up its unauthenticated requests, and GitHub-hosted
+// runners share their addresses.
+const egressProbeURL = "https://github.com/robots.txt"
+
+// reachesInternet reports whether container gets an HTTP answer from egressProbeURL, and
+// what wget printed. An error status is an answer too: the request got out.
+func reachesInternet(container string) (bool, string) {
+	out, err := dockerTry("exec", container, "wget", "-q", "-O", "/dev/null", "-T", "6", egressProbeURL)
+	return err == nil || strings.Contains(out, "HTTP/"), strings.TrimSpace(out)
+}
+
 // newMetadataServer serves the three JIT credential files over HTTPS, asserting
 // the Bearer instance token on every request.
 func newMetadataServer(t *testing.T) *httptest.Server {
@@ -305,11 +317,10 @@ enabled = false
 	// A runner needs real egress to register with GitHub, and DinD needs it for
 	// registry pulls, so check reachability, not just the flag. The wget timeout
 	// keeps it from hanging.
-	egressOut, egressErr := dockerTry("exec", containerID, "sh", "-c", "wget -qO- -T 5 https://api.github.com/zen")
-	if egressErr != nil {
-		t.Errorf("(f) runner could NOT reach the external network on an internal=false job network: %v\n%s", egressErr, egressOut)
+	if ok, out := reachesInternet(containerID); !ok {
+		t.Errorf("(f) runner could NOT reach the external network on an internal=false job network: %s", out)
 	} else {
-		t.Logf("[f] outbound egress works on the default internal=false network; api.github.com/zen replied: %q", strings.TrimSpace(egressOut))
+		t.Logf("[f] outbound egress works on the default internal=false network")
 	}
 
 	// (b) The workspace volume exists, is labeled, and is mounted at the runner
