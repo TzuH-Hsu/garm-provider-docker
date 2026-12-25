@@ -161,7 +161,7 @@ the repository's pnpm cache volume:
 - **Found and fixed.** With `retention_days = 0`, a cleanup during a job deleted
   log files that the runner had not uploaded yet, and the job's log was missing
   on GitHub. v0.2.19 does the same. The fix is part of #136: files in the
-  runner's upload folders are now kept for 5 days.
+  runner's upload folders are now kept for at least 6 days.
 - **GARM restarted in its container.** The status watcher ends with it, as
   [the config reference](config-reference.md) says, and the runner's status
   stayed `installing`.
@@ -1301,8 +1301,6 @@ race and the stall entirely; it is in GARM v0.2.2.
 - The warning about a full disk that stops host GC (#141) on a real full disk.
 - Runner images with actions/runner 2.339.1 (#142), including the job-started
   hook.
-- Host GC detecting image layers and volumes on one filesystem (`both`); see
-  the ADR-007 run's bugs.
 - Host GC rounds on a slow disk, across a runner image
   upgrade or a flavor change, and `host-gc run` from a timer as the user GARM
   runs as.
