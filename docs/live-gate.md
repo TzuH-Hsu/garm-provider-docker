@@ -353,12 +353,14 @@ workspace volume mounted at `/actions-runner/_work`) (a); in the `--dind`
 variant the sidecar must join the runner's network namespace (no network of
 its own), a port published by the sidecar's daemon must be reachable from
 the runner at `127.0.0.1` and `localhost`, and both containers must
-mount the labeled socket volume at `/run`; no forbidden env var name,
-bind mount or `Privileged` flag in `docker inspect`, plus the sidecar
-checks above in the `--dind` variant (b) — values are never printed,
-only variable names, and even the informational `Config.Env` dump redacts
-anything `TOKEN`/`METADATA_URL`/`CALLBACK_URL`-shaped as a defense-in-depth
-display safeguard; the credential tmpfs contents (c); and the install-dir
+mount the labeled socket volume at `/run`; no forbidden env var name, no
+env var value that holds the content of a credential file,
+no bind mount or `Privileged` flag in `docker inspect`, plus the sidecar
+checks above in the `--dind` variant (b) — the PASS/FAIL lines never print a
+value, only variable names, and the informational `Config.Env` dump redacts
+anything `TOKEN`/`METADATA_URL`/`CALLBACK_URL`-shaped and is left out when the
+value check did not pass; the credential tmpfs contents, with the owner and mode
+of every file (c); and the install-dir
 symlink plus a running-process check (d). It also logs, informationally
 only (not PASS/FAIL), how many persistent cache volumes exist — these
 persist across jobs by design (`ADR-003`). It also FAILs if any job-scoped
@@ -367,6 +369,12 @@ volume (one carrying a `garm.docker/instance-name` label) also carries
 combination would leak the volume. None of these ever print
 credential file *contents* — only filenames, permissions, and variable
 *names*.
+
+A `docker inspect`, `docker exec` or listing that fails is a FAIL of the check that
+needed it, never a PASS. A check that was skipped or proved nothing does not fail
+the step, but the summary line names it: `All other checks PASSED for container
+<id>. NOT checked (see above): disk probe.` Only `All checks PASSED` means that
+every check gave a result. Copy that line into a recorded result.
 
 Last, it reads the newest result of the host GC disk probe (since `v0.3.0`) for
 the gate's controller, from the labels of the `garm-gcprobe-*` container. Image
@@ -383,6 +391,8 @@ says nothing about the provider under test:
 - there is no probe result yet, the last probe failed, or the result is older
   than the installed provider binary. The provider probes at most every 15
   minutes, and the first probe needs the runner image on the host.
+
+If Docker cannot be asked for the result, the check is a FAIL.
 
 ### Step 4(e) — post-job
 
@@ -403,6 +413,14 @@ runner's teardown would go unchecked. To record both, let `watch` keep running
 until the second job's runner has started (or set `GATE_INSTANCE` to both
 names). With no instance known at all, `postjob` fails rather than checking
 the whole host.
+
+`postjob` FAILs when Docker does not answer one of its queries. An instance that
+`watch` or `verify` recorded is known to have existed, so finding nothing of it
+means that it was torn down. A name that only `GATE_INSTANCE` gives has no such
+evidence unless the host still has a container, network or volume of it: a
+mistyped name matches nothing too. `postjob` warns about such a name and leaves
+it out of its PASS lines, and FAILs if it has evidence for none of the names.
+
 Only persistent cache volumes (`garm.docker/cache=true`
 and no `garm.docker/instance-name`) are excluded by label and listed
 informationally; a volume with an instance-name is job-scoped and counts as a
@@ -686,10 +704,11 @@ What it changes and checks:
      `/v2/library/<image>/`; this is the authoritative check, and its absence
      fails the gate. Without it, the mirror's `/v2/_catalog` (read from inside
      the runner, the same network path dockerd uses) must list the repository
-     after the pull. That needs a distribution-based mirror, and if the
-     repository was already cached it only proves the mirror holds it; `verify`
-     says so, and if the catalog cannot be read it asks for the log container
-     instead.
+     after the pull and must not have listed it before. That needs a
+     distribution-based mirror. If the repository was already cached, or the
+     catalog could not be read before the pull, `verify` warns that nothing is
+     proven and names the check in its summary; if the catalog cannot be read
+     after the pull, it FAILs and asks for the log container instead.
 
 Run `verify` while the job holds (the same window as the other `verify`
 checks). The mirror must be reachable from the job network; with
@@ -884,8 +903,8 @@ before the next gate run.
 | # | Verification item | Maps to |
 |---|---|---|
 | (a) | The runner container, the per-job network, and the named workspace volume all carry the expected `garm.docker/*` ownership labels | `ADR-004`'s label schema (`ADR-001`'s per-job topology) |
-| (b) | `docker inspect` shows no `BEARER_TOKEN`/`METADATA_URL`/`CALLBACK_URL`-like env var, no bind mount (hence no host `docker.sock`) and no `Privileged` flag on the runner; in the `none` variant no DinD sidecar exists, in the `--dind` variant the `role=dind` sidecar has the expected labels, `Privileged=true`, no bind mounts, and the flavor's memory limits | The headline safety property above; `ADR-001` |
-| (c) | The credential files (plus the `.delivered` marker) actually land in `/run/garm` inside the running container. Without JIT, once the runner is up, `/run/garm/registration-token` must be absent | `ADR-002`'s **exec-tar-into-tmpfs** verification item — proves `docker exec`-streamed delivery works against a real Docker daemon, not just the fake client used in unit tests |
+| (b) | `docker inspect` shows no `BEARER_TOKEN`/`METADATA_URL`/`CALLBACK_URL`-like env var, and no env var value holds the content of a credential file; no bind mount (hence no host `docker.sock`) and no `Privileged` flag on the runner; in the `none` variant no DinD sidecar exists, in the `--dind` variant the `role=dind` sidecar has the expected labels, `Privileged=true`, no bind mounts, and the flavor's memory limits | The headline safety property above; `ADR-001` |
+| (c) | The credential files (plus the `.delivered` marker) actually land in `/run/garm` inside the running container, owned by the runner user (1001:1001) and with mode 0600. Without JIT `config.sh`, not the provider, sets the mode of the credential files, so there they only must not be writable by others. The directory is 0700. Without JIT, once the runner is up, `/run/garm/registration-token` must be absent | `ADR-002`'s **exec-tar-into-tmpfs** verification item — proves `docker exec`-streamed delivery works against a real Docker daemon, not just the fake client used in unit tests |
 | (d) | `/actions-runner/.runner` is a working symlink into `/run/garm`, and the runner process is actually running | `ADR-002`'s **actions/runner symlink-compat** verification item — proves the real `.NET` runner accepts a symlinked config file instead of falling back to a writable-layer copy |
 | (e) | After the job completes: the runner container (and DinD sidecar, socket and `dind-state` volumes in the `--dind` variant), its per-job network, and its named workspace volume are all gone; the runner is gone from GitHub; and no other `garm.docker/managed=true` resource is left over | The end of the runner lifecycle, for the variant that was run |
 
@@ -897,7 +916,7 @@ Step 4(a-d), and the message for a runner that exits early
 
 | Check | Mechanism | Why it can't be fully verified by unit tests alone |
 |---|---|---|
-| (c) exec-tar-into-tmpfs delivery | `docker exec <runner> test -e /run/garm/<file>` for each credential file plus `.delivered`; without JIT, after waiting up to 60 seconds for the runner to register, the same test must fail for `registration-token` | `internal/docker/fake.go`'s fake client cannot reproduce moby's real tmpfs/mount-namespace semantics that made the original `docker cp` design unbuildable (`ADR-002`'s amendment) — only a real daemon proves the `docker exec`-streamed tar actually lands in a real memory-backed tmpfs |
+| (c) exec-tar-into-tmpfs delivery | `docker exec <runner> test -e /run/garm/<file>` for each credential file plus `.delivered`; without JIT, after waiting up to 60 seconds for the runner to register, `registration-token` must be missing from a listing of the directory. `docker exec <runner> find /run/garm -printf ...` gives owner and mode | `internal/docker/fake.go`'s fake client cannot reproduce moby's real tmpfs/mount-namespace semantics that made the original `docker cp` design unbuildable (`ADR-002`'s amendment) — only a real daemon proves the `docker exec`-streamed tar actually lands in a real memory-backed tmpfs |
 | (d) actions/runner symlink-compat | `docker exec <runner> ls -la /actions-runner/.runner` shows `-> /run/garm/runner`, plus `docker top` shows the runner process running | Whether the real, unmodified `.NET` `actions/runner` binary accepts a symlinked `.runner`/`.credentials`/`.credentials_rsaparams` instead of requiring a real file is an external-binary behavior this repo's own tests cannot exercise (`ADR-002`'s open questions) |
 
 ## What this gate does not cover
@@ -952,6 +971,7 @@ It does **not** exercise:
 | Runner container never appears after `garm-cli scaleset add` / `pool add` | The provider failed silently from GARM's point of view, or the pool/provider isn't wired up correctly | Check GARM's own log output (`docker logs garm` if run via Docker, `journalctl -u garm` if run via systemd) for lines mentioning this provider's executable or name — GARM logs a provider subprocess's stderr on failure. Confirm `garm-cli provider list` shows the provider and `garm-cli pool show <POOL_ID>` shows it `enabled`. This provider logs structured key=value lines (`internal/logging`); look for `level=ERROR` entries. |
 | Step 4(a)'s job-network or workspace-volume check fails | A provider build older than the per-job network and named volume, or a config/topology bug | Confirm you are validating the intended `PROVIDER_VERSION`/build; check `docker network ls`/`docker volume ls --filter label=garm.docker/managed=true` directly for what actually exists. |
 | Step 4(c) times out or reports missing credential files | The provider's fetch-first `docker exec`-streamed tar delivery didn't complete before the entrypoint's `GARM_CRED_WAIT_SECONDS` (120s default) expired, or the exec itself failed | Check the provider's own stderr (surfaced via GARM's logs, see above) for a `failed to deliver credentials` error; check `docker logs <runner>` for the entrypoint's `waiting up to ...s for the delivery marker` message and whether it timed out. A slow/overloaded Docker daemon or a metadata-service fetch that ran close to the 60s aggregate deadline are the two likely causes (`ADR-002`). |
+| Step 4(b) reports that `Config.Env` could not be compared with the credential files | `docker exec` failed, a credential file is missing or empty, or the runner image has no `awk` or GNU `find` | `docker exec <runner> ls -la /run/garm`; in a custom image, `docker exec <runner> awk --version` and `find --version`. |
 | Step 4(d) reports `/actions-runner/.runner` is NOT a symlink with `ls: cannot access`, but the runner then starts and the job runs | `verify` ran while the runner was still `installing`, before the entrypoint had linked the credential files | Re-run the whole gate and start `verify` once the runner is `idle`; the link is in place a few seconds after the container starts. |
 | Step 4(d) reports `/actions-runner/.runner` is NOT a symlink, or the runner process never starts | `actions/runner`'s `run.sh` (or the JIT/non-JIT path in `myoung34/github-runner`) rejected the symlinked config file, or replaced it with a real file | This is exactly the open question `ADR-002` flags as a verification item. If confirmed, the documented fallback is a container-scoped writable-layer copy destroyed at teardown (never host-backed shared storage) — see `ADR-002`'s "symlink compatibility" note for the fallback design; this repo's entrypoint (`runner-images/common/entrypoint.sh`) would need updating to implement it before this gate could be considered passing. |
 | Step 4(e) times out waiting for the container to disappear | GARM hasn't yet noticed (via its own GitHub-runner-list polling) that the ephemeral runner finished, or `DeleteInstance` itself is failing | The provider reports runner status to GARM only while the runner starts: `installing`, then `idle` once it is listening for jobs (`[status_report]`, JIT runners only; see `ADR-002`). Nothing reports the end of a job, so GARM learns that a job finished from GitHub (polling, or the job-completed message for scale sets), and there is no fixed upper bound faster than GARM's own reap cycle. If it never resolves, check GARM's logs for a `DeleteInstance` error against this provider, and try `garm-cli runner list --repo <REPO>` to see GARM's own view of runner state. |
