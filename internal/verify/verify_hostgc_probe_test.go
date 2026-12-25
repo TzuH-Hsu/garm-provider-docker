@@ -22,12 +22,14 @@ const probeHelperImage = "ubuntu:24.04"
 
 // probeDaemonScript mounts a filesystem of type $FS as the daemon's data root and,
 // when $SECOND is set, another one on that directory below it, then starts dockerd.
+// The mount names its type: without one, busybox tries only the filesystems that the
+// host kernel has loaded, and a GitHub-hosted runner has not loaded xfs.
 const probeDaemonScript = `set -e
 apk add -q e2fsprogs xfsprogs
 img() {
   l=$(losetup -f); [ -e "$l" ] || mknod "$l" b 7 "${l#/dev/loop}"
   truncate -s 3G "/var/lib/docker/$1.img"; "mkfs.$FS" -q "/var/lib/docker/$1.img"
-  mkdir -p "$2"; mount -o loop "/var/lib/docker/$1.img" "$2"
+  mkdir -p "$2"; mount -t "$FS" -o loop "/var/lib/docker/$1.img" "$2"
 }
 img a /data
 [ -z "$SECOND" ] || img b "/data/docker/$SECOND"
