@@ -7,8 +7,10 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Weekly, so a newly published Go or dependency advisory shows up without
-  # needing a pull request. Only the two govulncheck jobs run on this trigger.
+  # Weekly, so a newly published Go or dependency advisory, or a runner version
+  # that GitHub will soon retire, shows up without needing a pull request. Only
+  # the two govulncheck jobs and runner-version run on this trigger. GitHub
+  # notifies the last person to edit the cron line when a scheduled run fails.
   schedule:
     - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -70,7 +72,7 @@ jobs:
       # Dependabot bumps the action; bump `version` by hand, here and in
       # CONTRIBUTING.md.
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.15.0
 
@@ -83,7 +85,8 @@ jobs:
             exit 1
           fi
 
-      # The `dockerverify`-tagged live-daemon suite is not built here.
+      # The `dockerverify`-tagged live-daemon suite is not built here; see
+      # live-tests.yml.
       - name: go test ./... -race (unit)
         run: go test ./... -race -count=1
 
@@ -120,6 +123,27 @@ jobs:
 
       - name: govulncheck (reachable, fixable advisories fail)
         run: scripts/govulncheck.sh
+
+  # Fails when GitHub will soon stop sending jobs to the actions/runner version
+  # in the pinned runner bases; see scripts/check-runner-version.sh. Not run for
+  # pull requests or pushes, because the date does not depend on the change.
+  runner-version:
+    name: runner version deadline
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Not ubuntu-slim: buildx needs a Docker daemon (actions/runner-images#13541).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The token only raises the API rate limit; the releases are public.
+      - name: Check the runner version of the pinned bases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/check-runner-version.sh
 
   # Keeps every advisory in the Security tab, including ones the gate above
   # only reports as a notice or does not list. Separate from `govulncheck` so
@@ -160,35 +184,7 @@ jobs:
 
       # `category` keeps these results apart from CodeQL's default setup.
       - name: Upload SARIF to code scanning
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/govulncheck.sarif
           category: govulncheck
-
-  # Manual only, not part of the required gate: scenarios wait out real
-  # timeouts (minutes), and it has not been validated on GitHub-hosted amd64.
-  dockerverify:
-    name: dockerverify (live-daemon integration suite; manual only)
-    if: github.event_name == 'workflow_dispatch'
-    # Not ubuntu-slim: it has no Docker daemon (actions/runner-images#13541).
-    runs-on: ubuntu-latest
-    # Backstop above the test step's own 30-minute timeout.
-    timeout-minutes: 35
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Verify Docker is reachable
-        run: docker version
-
-      - name: go test -tags dockerverify (live daemon)
-        run: go test -tags dockerverify -v -timeout 25m ./internal/verify/...
-        timeout-minutes: 30

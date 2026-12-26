@@ -125,7 +125,8 @@ type Client interface {
 	// VolumeInspect returns one volume by name, including its Labels. Callers use it to
 	// re-validate a cache volume's labels before a destructive step, and to confirm that a
 	// volume mounted into a container is still the labeled one: the daemon silently creates
-	// a missing named volume, unlabeled, when a container references it (ADR-003).
+	// a missing named volume when a container references it, with no labels but those in the
+	// mount's VolumeOptions (ADR-003).
 	VolumeInspect(ctx context.Context, volumeID string) (volume.Volume, error)
 
 	// VolumeRemove removes a volume by name. A volume referenced by any container, even a

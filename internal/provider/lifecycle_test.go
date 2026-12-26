@@ -8,8 +8,10 @@ import (
 	gErrors "github.com/cloudbase/garm-provider-common/errors"
 	execcommon "github.com/cloudbase/garm-provider-common/execution/common"
 	"github.com/cloudbase/garm-provider-common/params"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/errdefs"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
@@ -490,6 +492,36 @@ func TestDeleteInstanceRemoveErrorSurfaces(t *testing.T) {
 
 	if err := p.DeleteInstance(context.Background(), "runner-rmfail"); err == nil {
 		t.Fatal("expected DeleteInstance to surface the removal error, got nil")
+	}
+}
+
+// TestDeleteInstanceWaitsForAPeersRemoval: a sweep in another provider process is already
+// removing the runner, so the daemon answers this removal with 409, and the runner is
+// gone a moment later. The delete must succeed, not fail and count as an error in GARM.
+func TestDeleteInstanceWaitsForAPeersRemoval(t *testing.T) {
+	p, fake := newTestProvider(t)
+	id := seedRunner(t, fake, "runner-1", "p1", p.controllerID, "exited")
+	peerDone := make(chan error, 1)
+	conflicted := false // guarded by the fake's lock
+	fake.RemoveErrFunc = func(string) error {
+		if conflicted {
+			return nil
+		}
+		conflicted = true
+		go func() {
+			peerDone <- fake.ContainerRemove(context.Background(), id, container.RemoveOptions{Force: true})
+		}()
+		return errdefs.Conflict(errors.New("removal of container runner-1 is already in progress"))
+	}
+
+	if err := p.DeleteInstance(context.Background(), "runner-1"); err != nil {
+		t.Errorf("DeleteInstance = %v, want success while a peer removes the runner", err)
+	}
+	if err := <-peerDone; err != nil && !cerrdefs.IsNotFound(err) {
+		t.Errorf("the peer's removal: %v", err)
+	}
+	if n := listAll(t, p); n != 0 {
+		t.Errorf("%d container(s) left", n)
 	}
 }
 
