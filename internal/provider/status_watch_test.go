@@ -542,6 +542,7 @@ func TestStartStatusWatcherDetachesWhenOrphansAreReaped(t *testing.T) {
 	cb, rec := newStatusCallbackServer(t, nil)
 	p, _ := newTestProvider(t)
 	p.spawnStatusWatcher = p.startStatusWatcher
+	logs := captureLogs(t)
 
 	if _, err := p.CreateInstance(context.Background(), statusBootstrap(meta.URL, cb.URL)); err != nil {
 		t.Fatalf("CreateInstance: %v", err)
@@ -551,6 +552,9 @@ func TestStartStatusWatcherDetachesWhenOrphansAreReaped(t *testing.T) {
 	}
 	if s := rec.seen(); len(s) != 0 {
 		t.Errorf("CreateInstance reported %v itself, want nothing", s)
+	}
+	if out := logs.String(); !strings.Contains(out, "started the runner status watcher") || !strings.Contains(out, "timeout=") {
+		t.Errorf("want a line about the detached watcher and its timeout, logs:\n%s", out)
 	}
 }
 
@@ -584,5 +588,8 @@ func TestStartStatusWatcherRunsInProcessWithoutReaper(t *testing.T) {
 	}
 	if out := logs.String(); !strings.Contains(out, "docker run --init") || !strings.Contains(out, "pid1=garm") {
 		t.Errorf("want a warning naming PID 1 and recommending --init, logs:\n%s", out)
+	}
+	if out := logs.String(); strings.Contains(out, "started the runner status watcher") {
+		t.Errorf("the watch is over, but the logs say that it has just started:\n%s", out)
 	}
 }

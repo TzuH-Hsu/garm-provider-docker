@@ -45,6 +45,14 @@ Earlier versions are described on the
 - A create whose image pull fails partway, for example because the disk is full,
   now fails with the image's name and Docker's reason. Before, the provider took
   the pull for finished, and the create failed later with `No such image`.
+- When the Docker daemon restarted with `live-restore` while a new runner was
+  coming up, GARM was told that the runner had stopped, or could not be
+  confirmed, although it was still running. The runner was then never reported
+  `idle`, so GARM could remove it at its bootstrap timeout. The status watcher
+  now waits for the daemon and goes on until `[status_report] timeout_seconds`.
+- Where GARM's container has no init process, the log said that the runner status
+  watcher had started after that watch was already over, and the message about
+  PID 1 in the log and in `host-gc status` contained a line break.
 
 ## [0.3.0] - 2026-12-25
 

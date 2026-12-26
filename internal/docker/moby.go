@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/versions"
@@ -58,6 +59,13 @@ func withoutUserinfo(dockerHost string) string {
 }
 
 var _ Client = (*mobyClient)(nil)
+
+// IsConnectionFailed reports whether err means that no daemon answered, as while the
+// daemon restarts, rather than that the daemon refused the call. A proxy in front of the
+// daemon answers 503 then.
+func IsConnectionFailed(err error) bool {
+	return client.IsErrConnectionFailed(err) || cerrdefs.IsUnavailable(err)
+}
 
 // buildCacheTypeMinAPI is the first API version whose /system/df honours
 // type=build-cache. An older daemon ignores the filter and sizes every volume.
