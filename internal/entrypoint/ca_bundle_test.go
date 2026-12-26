@@ -29,8 +29,9 @@ func TestInstallCABundle(t *testing.T) {
 		{name: "no bundle", update: "exit 1", wantNode: "unset"},
 		{name: "two certificates", bundle: certA + "# a comment\n" + certB, update: "echo noise >&2", wantNode: "installed", wantLog: "installed 2 CA certificate(s)"},
 		{name: "keeps the image's own setting", bundle: certA, update: "exit 0", env: []string{"NODE_EXTRA_CA_CERTS=/mine.pem"}, wantNode: "/mine.pem", wantLog: "installed 1"},
-		{name: "a failing update does not stop the runner", bundle: certA, update: "echo broken >&2; exit 1", wantNode: "installed", wantLog: "set in GARM: broken\n"},
+		{name: "a failing update does not stop the runner", bundle: certA, update: "echo broken >&2; exit 1", wantNode: "installed", wantLog: "to the system store: broken\n"},
 		{name: "an image without the tool", bundle: certA, wantNode: "installed", wantLog: "WARNING"},
+		{name: "own setting and a failing update", bundle: certA, update: "exit 1", env: []string{"NODE_EXTRA_CA_CERTS=/mine.pem"}, wantNode: "/mine.pem", wantLog: "WARNING"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -43,6 +44,17 @@ func TestInstallCABundle(t *testing.T) {
 			if tt.update != "" {
 				writeExecutable(t, filepath.Join(binDir, "update-ca-certificates"), tt.update+"\n")
 			}
+			// Only the commands the step needs: the host's own update-ca-certificates must
+			// never run.
+			for _, tool := range []string{"bash", "mkdir", "install", "awk", "grep"} {
+				path, err := exec.LookPath(tool)
+				if err != nil {
+					t.Skipf("%s is not installed", tool)
+				}
+				if err := os.Symlink(path, filepath.Join(binDir, tool)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			script := relocatedEntrypoint(t, credDir, t.TempDir())
 			src := readFile(t, script)
 			const dirLine = `readonly CA_INSTALL_DIR="/usr/local/share/ca-certificates/garm"`
@@ -54,8 +66,8 @@ func TestInstallCABundle(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			cmd := exec.Command("bash", "-c", `source "$1"; install_ca_bundle; echo "node=${NODE_EXTRA_CA_CERTS-unset}"`, "test", script)
-			cmd.Env = append([]string{"PATH=" + binDir + ":/usr/bin:/bin"}, tt.env...)
+			cmd := exec.Command("bash", "-c", `source "$1"; umask 077; install_ca_bundle; umask; echo "node=${NODE_EXTRA_CA_CERTS-unset}"`, "test", script)
+			cmd.Env = append([]string{"PATH=" + binDir}, tt.env...)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("install_ca_bundle failed: %v\n%s", err, out)
@@ -77,6 +89,12 @@ func TestInstallCABundle(t *testing.T) {
 			if strings.Contains(string(out), "noise") {
 				t.Errorf("the output of a successful update is in the log:\n%s", out)
 			}
+			if !strings.Contains(string(out), "0077\n") {
+				t.Errorf("the step changed the umask:\n%s", out)
+			}
+			if strings.Contains(string(out), "Node") && wantNode == "/mine.pem" {
+				t.Errorf("the log says that Node.js trusts the bundle, but it does not read it:\n%s", out)
+			}
 			certs, err := filepath.Glob(filepath.Join(caDir, "*.crt"))
 			if err != nil {
 				t.Fatal(err)
@@ -84,7 +102,15 @@ func TestInstallCABundle(t *testing.T) {
 			if want := strings.Count(tt.bundle, "BEGIN CERTIFICATE"); len(certs) != want {
 				t.Fatalf("installed %v, want %d files", certs, want)
 			}
+			if len(certs) > 0 {
+				if info, err := os.Stat(caDir); err != nil || info.Mode().Perm() != 0o755 {
+					t.Errorf("%s: mode %v (error %v), want 0755", caDir, info.Mode(), err)
+				}
+			}
 			for i, want := range []string{certA, certB}[:len(certs)] {
+				if info, err := os.Stat(certs[i]); err != nil || info.Mode().Perm() != 0o644 {
+					t.Errorf("%s: mode %v (error %v), want 0644", certs[i], info.Mode(), err)
+				}
 				if got := readFile(t, certs[i]); got != want {
 					t.Errorf("%s = %q, want %q", certs[i], got, want)
 				}

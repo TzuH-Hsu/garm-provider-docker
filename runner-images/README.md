@@ -339,13 +339,17 @@ An image built from another base does not carry the hook until it copies `common
 ## A private certificate authority
 
 When GARM has a CA bundle, for the controller or for a set of credentials, the
-provider uses it for its own requests and hands it to the runner. The entrypoint
-installs it in the system's certificate store before the runner connects to
-GitHub, so jobs trust it too. It also sets `NODE_EXTRA_CA_CERTS`, because
-Node.js, which runs JavaScript actions, does not read the system store. A value
-that the image sets for that variable stays. If the bundle cannot be installed,
-the log has a warning and the runner starts without it. A tool that brings its
-own list of CAs, such as Python's `requests`, still needs its own setting.
+provider uses it for its own requests and hands it to the runner. The
+entrypoint installs it in the system's certificate store before the runner
+connects to GitHub, so jobs trust it too. It also sets `NODE_EXTRA_CA_CERTS`,
+because Node.js, which runs JavaScript actions, does not read the system store.
+A value that the image sets for that variable stays. If the bundle cannot be
+installed, the log has a warning and the runner starts without it.
+
+Only certificates are handed over, up to 1 MiB: every job can read them, so
+anything else in the bundle, such as a private key, stays with the provider. A
+tool that brings its own list of CAs, such as Python's `requests`, still needs
+its own setting.
 
 This needs a runner image that is newer than v0.3.0. With an older one, or to
 trust a CA that GARM does not know, build an image that has it:

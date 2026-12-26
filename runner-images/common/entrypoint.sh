@@ -174,32 +174,37 @@ wait_for_credentials() {
     || fail "timed out waiting for the delivery marker ${CRED_DIR}/${READY_MARKER}"
 }
 
+# store_ca_bundle writes the bundle $1, whole and as one file per certificate, and adds
+# them to the system store. OpenSSL's directory lookup skips a file that holds several.
+# Run it in a subshell: it sets a umask that lets the runner user read the files.
+store_ca_bundle() {
+  umask 022
+  mkdir -p "${CA_INSTALL_DIR}" \
+    && install -m 0644 "$1" "${CA_INSTALL_DIR}/bundle.pem" \
+    && awk -v dir="${CA_INSTALL_DIR}" '
+      /-----BEGIN CERTIFICATE-----/ { file = sprintf("%s/garm-%03d.crt", dir, ++n) }
+      file != "" { print > file }
+      /-----END CERTIFICATE-----/ { close(file); file = "" }' "$1" \
+    && update-ca-certificates
+}
+
 # install_ca_bundle makes the runner and its jobs trust the CA bundle that GARM has set,
 # as GARM's cloud-init based providers do. No-op without a bundle. A failure only warns:
 # the bundle may matter to the provider alone, and then the runner works without it.
 install_ca_bundle() {
   local bundle="${CRED_DIR}/${CA_BUNDLE_FILE}"
-  local count output
+  local output
   [[ -s "${bundle}" ]] || return 0
 
-  if ! mkdir -p "${CA_INSTALL_DIR}" || ! install -m 0644 "${bundle}" "${CA_INSTALL_DIR}/bundle.pem"; then
-    log "WARNING: could not write ${CA_INSTALL_DIR}; jobs do not trust the CA bundle set in GARM"
-    return 0
+  if output="$(store_ca_bundle "${bundle}" 2>&1)"; then
+    log "installed $(grep -c -e '-----BEGIN CERTIFICATE-----' "${bundle}") CA certificate(s) set in GARM"
+  else
+    log "WARNING: could not add the CA bundle set in GARM to the system store: ${output:-no output}"
   fi
   # Node.js does not read the system store. A value set in the image wins.
-  export NODE_EXTRA_CA_CERTS="${NODE_EXTRA_CA_CERTS:-${CA_INSTALL_DIR}/bundle.pem}"
-
-  # One file per certificate: OpenSSL's directory lookup skips a file that holds several.
-  if ! count="$(awk -v dir="${CA_INSTALL_DIR}" '
-      /-----BEGIN CERTIFICATE-----/ { n++; file = sprintf("%s/garm-%03d.crt", dir, n) }
-      file != "" { print > file }
-      /-----END CERTIFICATE-----/ { close(file); file = "" }
-      END { print n + 0 }' "${bundle}")" \
-    || ! output="$(update-ca-certificates 2>&1)"; then
-    log "WARNING: update-ca-certificates failed; only Node.js trusts the CA bundle set in GARM: ${output:-no output}"
-    return 0
+  if [[ -z "${NODE_EXTRA_CA_CERTS:-}" && -s "${CA_INSTALL_DIR}/bundle.pem" ]]; then
+    export NODE_EXTRA_CA_CERTS="${CA_INSTALL_DIR}/bundle.pem"
   fi
-  log "installed ${count} CA certificate(s) set in GARM"
 }
 
 # Step 2: Docker readiness, DinD modes only. Independent of, and run
