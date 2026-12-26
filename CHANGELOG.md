@@ -36,6 +36,9 @@ Earlier versions are described on the
 - The orphan sweep no longer removes a runner that a slow create started just
   after the sweep listed its allocation. It checks again before it removes
   anything, and leaves the whole allocation alone if its runner is now active.
+- A create whose image pull fails partway, for example because the disk is full,
+  now fails with the image's name and Docker's reason. Before, the provider took
+  the pull for finished, and the create failed later with `No such image`.
 
 ## [0.3.0] - 2026-12-25
 

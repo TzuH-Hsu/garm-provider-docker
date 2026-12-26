@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/url"
@@ -415,8 +414,7 @@ func (p *Provider) ensureImage(ctx context.Context, imageRef string) error {
 		return fmt.Errorf("failed to pull image %q: %w", imageRef, err)
 	}
 	defer rc.Close()
-	// The pull only finishes once its progress stream is fully drained.
-	if _, err := io.Copy(io.Discard, rc); err != nil {
+	if err := waitForPull(rc); err != nil {
 		return fmt.Errorf("failed to complete pull of image %q: %w", imageRef, err)
 	}
 	p.publishAfterPull(ctx)
