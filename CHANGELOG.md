@@ -10,7 +10,7 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-26
+## [0.4.0] - 2026-12-27
 
 **Before you upgrade:** check that `[cache] toolcache_path` and
 `pnpm_store_path` are not at, inside or around `/opt/garm` or `/etc/garm`.
@@ -18,6 +18,9 @@ Such a config no longer loads; the default paths are fine. Update the runner
 images together with the provider if you have pools with `disable_jit_config`,
 the DinD image cache or the new dependency cache. If several providers share one
 Docker daemon, upgrade all of them before a pool sets `cache_tier`.
+
+A proxy or a CA bundle that is already set in GARM takes effect in new runners
+after the upgrade; before, the runner did not get either.
 
 ### Security
 
