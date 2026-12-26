@@ -433,7 +433,9 @@ provider's log instead.
 
 If the runner is not listening in time, it is left `installing`, so GARM's
 `runner_bootstrap_timeout` still reaps it if it never comes up. `idle` is never
-reported early for that reason. Both reports are best-effort: a callback error
+reported early for that reason. A Docker daemon that restarts in the meantime
+with `live-restore` ends neither the runner nor the wait: the watcher asks again
+until `timeout_seconds`. Both reports are best-effort: a callback error
 never affects `CreateInstance`. If the watcher cannot be started, `CreateInstance`
 logs a warning (token redacted) and still succeeds. If the `installing` report
 fails, the watcher does not wait for the runner. A watcher that gives up
@@ -799,9 +801,11 @@ as eligible.
 - **A create that runs too long fails closed.** When a runner create's post-pin
   check (after its cache pin and tombstone checks) runs more than 20 minutes (the
   in-flight create deadline) after its allocation's claim network, by the
-  daemon's clock, the create fails closed and GARM retries. **Keep each pool's
-  `runner_bootstrap_timeout` at most 20 minutes**: GARM does not pass it to
-  providers, and the wipe protocol's windows assume it. When the orphan sweep
+  daemon's clock, the create fails closed and GARM retries. The limit applies to
+  every create, also with `[host_gc]` and `[cache]` off, because past it the
+  orphan sweep may remove an allocation whose runner has not started. **Keep each
+  pool's `runner_bootstrap_timeout` at most 20 minutes**: GARM does not pass it
+  to providers, and the wipe protocol's windows assume it. When the orphan sweep
   tears down an allocation whose runner was created but never started, its
   warning names `runner_bootstrap_timeout`.
 - **Images are removed by reference, never forced.** An eligible image (one

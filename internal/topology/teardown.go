@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 
@@ -32,10 +33,11 @@ func filtersForNonce(controllerID, nonce string) filters.Args {
 // Teardown order). If a claim network exists, resources carrying another create-nonce
 // are left alone, so a same-name create that claims a new generation mid-teardown
 // survives. If none exists, everything under the name is a leftover to reap, except what
-// carries the nonce of a claim made since (ADR-004, Teardown scope). NotFound is tolerated at every step, and a failed removal does not
-// stop the rest: errors are joined. found reports whether anything existed to remove,
-// so DeleteInstance can return exit 30 when the instance is already gone. Cache and
-// diagnostic volumes are never matched.
+// carries the nonce of a claim made since (ADR-004, Teardown scope). NotFound is
+// tolerated at every step, and a failed removal does not stop the rest: errors are
+// joined. found reports whether anything existed to remove, so DeleteInstance can return
+// exit 30 when the instance is already gone. Cache and diagnostic volumes are never
+// matched.
 func (m *Manager) TeardownAllocation(ctx context.Context, instanceName string) (found bool, err error) {
 	return m.teardownGeneration(ctx, m.instanceScopedFilter(instanceName), false)
 }
@@ -86,16 +88,32 @@ func (m *Manager) teardownGeneration(ctx context.Context, f filters.Args, report
 }
 
 // runTeardown removes what f matches and scope allows, in the order ADR-004 requires
-// (Teardown order). scope re-checks the labels in hand before each removal.
+// (Teardown order). scope re-checks the labels in hand before each removal. With
+// scope.spareActiveRunner it removes nothing if a runner scope allows is active, or if
+// that cannot be read.
 func (m *Manager) runTeardown(ctx context.Context, f filters.Args, scope *teardownScope) (bool, error) {
 	var (
 		found bool
 		errs  []error
 	)
 
+	list, err := m.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: f})
+	if err != nil {
+		errs = append(errs, fmt.Errorf("failed to list containers for teardown: %w", err))
+		list = nil // the SDK can return part of a list it could not decode
+	}
+	if scope.spareActiveRunner {
+		if err != nil {
+			return false, errors.Join(errs...)
+		}
+		if active, err := scope.hasActiveRunner(ctx, list); err != nil || active {
+			return false, err
+		}
+	}
+
 	// Containers first: the daemon rejects removing a network with active endpoints or
 	// a volume a container references.
-	cFound, cErr := m.removeContainers(ctx, f, scope)
+	cFound, cErr := m.removeContainers(ctx, list, scope)
 	found = found || cFound
 	if cErr != nil {
 		errs = append(errs, cErr)
@@ -118,14 +136,9 @@ func (m *Manager) runTeardown(ctx context.Context, f filters.Args, scope *teardo
 	return found, errors.Join(errs...)
 }
 
-// removeContainers stops then force-removes the containers f matches. Removal reaps a
-// container's anonymous volumes; named ones are left for removeVolumes.
-func (m *Manager) removeContainers(ctx context.Context, f filters.Args, scope *teardownScope) (bool, error) {
-	list, err := m.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: f})
-	if err != nil {
-		return false, fmt.Errorf("failed to list containers for teardown: %w", err)
-	}
-
+// removeContainers stops then force-removes the containers of list that scope allows.
+// Removal reaps a container's anonymous volumes; named ones are left for removeVolumes.
+func (m *Manager) removeContainers(ctx context.Context, list []container.Summary, scope *teardownScope) (bool, error) {
 	// Runner before sidecar, DinD slot leases last (ADR-004, Teardown order).
 	sort.SliceStable(list, func(i, j int) bool {
 		return roleRank(list[i].Labels) < roleRank(list[j].Labels)
@@ -176,10 +189,54 @@ func (m *Manager) removeContainers(ctx context.Context, f filters.Args, scope *t
 // container regardless.
 func (m *Manager) stopAndRemove(ctx context.Context, id string) error {
 	_ = m.cli.ContainerStop(ctx, id, container.StopOptions{})
-	if err := m.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := m.removeContainer(ctx, id); err != nil {
 		return fmt.Errorf("failed to remove container %s: %w", id, err)
 	}
 	return nil
+}
+
+// removeContainer force-removes a container and returns nil only once it is gone. The
+// daemon answers 409 while another process, such as a sweep in a concurrent create, is
+// removing the same container. That is not yet a removal: a sidecar's daemon may still
+// run, and the caller releases its slot lease next. So a 409 is retried, for at most
+// peerRemovalWait. The retry also takes over if the other removal fails, and that limit
+// ends it too if it hangs.
+func (m *Manager) removeContainer(ctx context.Context, id string) error {
+	err := m.forceRemove(ctx, id)
+	if !cerrdefs.IsConflict(err) {
+		return err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, m.peerRemovalWait)
+	defer cancel()
+	poll := time.NewTicker(peerRemovalPoll)
+	defer poll.Stop()
+	for {
+		select {
+		case <-waitCtx.Done():
+			if ctx.Err() != nil {
+				return errors.Join(err, ctx.Err())
+			}
+			return fmt.Errorf("still not removed after %s: %w", m.peerRemovalWait, err)
+		case <-poll.C:
+		}
+		retryErr := m.forceRemove(waitCtx, id)
+		if retryErr != nil && waitCtx.Err() != nil {
+			continue // cut off by the limit: report the daemon's last answer
+		}
+		if !cerrdefs.IsConflict(retryErr) {
+			return retryErr
+		}
+		err = retryErr
+	}
+}
+
+// forceRemove asks the daemon once to remove a container. One that is gone is a success.
+func (m *Manager) forceRemove(ctx context.Context, id string) error {
+	err := m.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true})
+	if cerrdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // runsSlotDaemon reports whether a job-scoped container can run a dockerd on a DinD
@@ -255,7 +312,7 @@ const (
 	// teardownModeExact removes only resources carrying one create-nonce (Rollback).
 	teardownModeExact teardownMode = iota
 	// teardownModeGeneration removes each instance's generation as of teardown start or,
-	// if it had no claim network then, its leftovers (TeardownAllocation).
+	// if it had no claim network then, its leftovers (TeardownAllocation, SweepOrphans).
 	teardownModeGeneration
 	// teardownModeAll ignores the create-nonce (TeardownAll).
 	teardownModeAll
@@ -272,13 +329,31 @@ type teardownScope struct {
 	exact string
 
 	// captured maps instance name to the create-nonce its claim network held at
-	// teardown start, in teardownModeGeneration. It is fixed then, so a later claim
-	// under a new nonce is never authorized for removal.
+	// teardown start, or that the sweep judged, in teardownModeGeneration. It is fixed
+	// then, so a later claim under a new nonce is never authorized for removal.
 	captured map[string]string
 
 	// reportOnDelete asks removeContainers to log stopped runners' exits and DinD
 	// sidecars' IO first. Only TeardownAllocationReportingIO sets it.
 	reportOnDelete bool
+
+	// spareActiveRunner makes runTeardown remove nothing if a runner it may remove is
+	// active in its own container list. Only the sweep sets it: a create can start its
+	// runner after the sweep listed the allocation.
+	spareActiveRunner bool
+}
+
+// hasActiveRunner reports whether list holds an active runner that s may remove.
+func (s *teardownScope) hasActiveRunner(ctx context.Context, list []container.Summary) (bool, error) {
+	for _, c := range list {
+		if c.Labels[spec.LabelRole] != spec.RoleRunner || !isActiveRunnerState(c.State) {
+			continue
+		}
+		if ok, err := s.mayRemove(ctx, c.Labels); err != nil || ok {
+			return ok, err
+		}
+	}
+	return false, nil
 }
 
 // mayRemove reports whether a teardown may remove a resource with these labels: the
@@ -350,12 +425,19 @@ func (m *Manager) liveClaimNonce(ctx context.Context, instanceName string) (stri
 	if err != nil {
 		return "", false, fmt.Errorf("failed to read live claim nonce for %q: %w", instanceName, err)
 	}
-	for _, n := range list {
+	nonce, live := m.claimNonceIn(list)
+	return nonce, live, nil
+}
+
+// claimNonceIn returns the create-nonce of the claim network in one instance's networks.
+// The bool reports whether there is one.
+func (m *Manager) claimNonceIn(networks []network.Summary) (string, bool) {
+	for _, n := range networks {
 		if spec.MatchesPredicate(n.Labels, m.controllerID) && n.Labels[spec.LabelResource] == spec.ResourceJobNetwork {
-			return n.Labels[spec.LabelCreateNonce], true, nil
+			return n.Labels[spec.LabelCreateNonce], true
 		}
 	}
-	return "", false, nil
+	return "", false
 }
 
 // roleRank orders containers for teardown: runner, DinD sidecar, anything else, and a

@@ -2,7 +2,10 @@
 
 package provider
 
-import "os"
+import (
+	"os"
+	"strings"
+)
 
 // readPID1Comm returns the name of PID 1 in this process's PID namespace.
 var readPID1Comm = func() (string, error) {
@@ -17,5 +20,5 @@ var readPID1Comm = func() (string, error) {
 // also reap; this check errs towards running in-process.
 func orphansAreReaped() (bool, string) {
 	comm, err := readPID1Comm()
-	return reaperVerdict(comm, err), comm
+	return reaperVerdict(comm, err), strings.TrimSpace(comm)
 }
