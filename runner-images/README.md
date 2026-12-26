@@ -75,6 +75,7 @@ Always set by the provider:
 | `GARM_DIAG_DIR` | Set when a diagnostic-logs volume is mounted, so the entrypoint owns that directory before dropping privileges. |
 | `GARM_EXTERNALS_SEEDED_MARKER` | Set only when the shared externals volume is mounted. The entrypoint waits for this marker before it starts the runner. |
 | `GARM_JOB_HOOKS` | Always set: `fail`, `warn` or `off`, from the `job_hooks` setting. Read by the [job-started hook](#job-started-hook), not by the entrypoint. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, and the same in lower case | Set when the pool or scale set has a proxy in GARM. The DinD sidecar gets them too. See [A proxy for the runners](../docs/config-reference.md#a-proxy-for-the-runners). |
 
 With npm 11, the `npm_config_` names make every npm or npx call print a harmless "Unknown env config" warning.
 
@@ -333,6 +334,31 @@ also gets no [dependency cache](../docs/config-reference.md#dep_cache-dependency
 hook calls the dispatcher, because the provider cannot see that the trust gate still runs. To add a check and keep
 the cache, use a drop-in.
 An image built from another base does not carry the hook until it copies `common/hooks/` and sets the variable.
+
+## A private certificate authority
+
+The CA bundle set in GARM (for the controller or for a set of credentials) is
+used by the provider itself, for its requests to GARM's metadata and callback
+URLs. It is not installed in the runner or in the DinD sidecar. If jobs have to
+trust a private CA, for example because a proxy inspects their HTTPS traffic,
+build an image that has it:
+
+```dockerfile
+FROM ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:...
+COPY my-ca.crt /usr/local/share/ca-certificates/my-ca.crt
+RUN update-ca-certificates
+ENV NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/my-ca.crt
+```
+
+The file must be PEM and its name must end in `.crt`. Node.js, which runs
+JavaScript actions, does not read the system's certificates, so it needs the
+variable. Push the image to a registry the Docker host can pull from and set it
+as `runner_image`, pinned by digest. A container job uses its own image, which
+needs the CA too.
+
+For pulls inside DinD, add the CA to a copy of the `dind_image` in the same way
+(`docker:dind` is Alpine and has `update-ca-certificates`), or, for one
+registry, put it at `/etc/docker/certs.d/<host>/ca.crt` in that image.
 
 ## Build
 

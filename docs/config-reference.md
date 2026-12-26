@@ -225,7 +225,7 @@ Two rules of GARM's apply, checked in the source of GARM v0.2.1 and v0.2.2 on
 | Variable | Effect |
 |---|---|
 | `GARM_PROVIDER_DOCKER_LOG_LEVEL` | Log level for stderr and the [`[logging]` file](#logging-persistent-log-file): `debug`, `info`, `warn` or `warning`, `error`, in any case. When set to one of these it overrides [`[logging] level`](#logging-persistent-log-file); unset, blank or any other value leaves the configured level, which defaults to `info`. The detached status watcher logs at the level of the call that started it. Because the name starts with `GARM`, GARM's `environment_variables` cannot pass it; it takes effect when you run the binary yourself, or through a wrapper script (below). |
-| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (either case) | Go's standard proxy settings. They apply to the provider's requests to GARM's metadata and callback URLs, and to a `tcp://` `docker_host`; a `unix://` socket never goes through a proxy. They are passed on to the status watcher (see [`[status_report]`](#status_report-runner-status-reported-to-garm)). They do not reach runner containers. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (either case) | Go's standard proxy settings. They apply to the provider's requests to GARM's metadata and callback URLs, and to a `tcp://` `docker_host`; a `unix://` socket never goes through a proxy. They are passed on to the status watcher (see [`[status_report]`](#status_report-runner-status-reported-to-garm)). They do not reach runner containers; see [a proxy for the runners](#a-proxy-for-the-runners). |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | Go's system root CA locations on Linux, used to check GARM's metadata and callback URLs over HTTPS together with the `ca-cert-bundle` GARM sends. Passed on to the status watcher. |
 | `GODEBUG` | Go runtime settings. Passed on to the status watcher. |
 
@@ -243,6 +243,32 @@ The Docker client does not read `DOCKER_HOST`, `DOCKER_CERT_PATH` or any other
 never inherit the provider's environment; what they get is set by the provider
 and, within the [`allowed_env`](#extra_specs-the-extra_env-allowlist) allowlist, by
 `extra_specs.extra_env`.
+
+### A proxy for the runners
+
+When a pool or scale set has a proxy in GARM (v0.2.2 or later), the runner and
+its DinD sidecar get it as `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, each also
+in lower case. These win over the same names in `extra_specs.extra_env`. The
+provider adds `localhost` and `127.0.0.1` to `NO_PROXY`, so that a job still
+reaches the services it starts itself.
+
+- The runner uses the proxy to reach GitHub, and passes it on to container jobs
+  and container actions. The sidecar's `dockerd` pulls through it. If you set
+  `registry_mirrors` to a host on your network, list that host in the proxy's
+  `no_proxy`.
+- A proxy that inspects HTTPS traffic also needs its CA in the images; see
+  [A private certificate authority](../runner-images/README.md#a-private-certificate-authority).
+- Every job can read these variables, and so can anyone who can inspect
+  containers on the host, including a password in the proxy's URL. The provider
+  does not log them. If the host's Docker daemon uses a log driver with the
+  option `env` or `env-regex`, make sure it does not match these names, or the
+  password ends up in the log records.
+- `sudo` drops them, so `sudo apt-get` in a job does not use the proxy unless
+  the workflow passes them on, for example with
+  `sudo --preserve-env=http_proxy,https_proxy,no_proxy`.
+- Images that the host's own Docker daemon pulls, such as the runner image, do
+  not use this proxy. Set that up in
+  [the daemon](https://docs.docker.com/engine/daemon/proxy/).
 
 ## Provider config (TOML)
 

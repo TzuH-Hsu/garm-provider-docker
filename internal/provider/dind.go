@@ -19,8 +19,8 @@ import (
 // keeps its own namespace on the job network (ADR-001). storageDriver, dindMemoryBytes
 // and dindNanoCPUs are the values resolved from extra_specs. externalsVolume may be
 // empty. root is the data root prepareDindDataRoot chose: a leased slot or a per-job
-// dind-state volume (ADR-006).
-func (p *Provider) startDindSidecar(ctx context.Context, identity spec.AllocationIdentity, nonce, dindMode, storageDriver string, dindMemoryBytes, dindNanoCPUs int64, createdAt time.Time, runnerID, externalsVolume string, root dindDataRoot) (string, error) {
+// dind-state volume (ADR-006). proxyEnv makes its daemon pull through GARM's proxy.
+func (p *Provider) startDindSidecar(ctx context.Context, identity spec.AllocationIdentity, nonce, dindMode, storageDriver string, dindMemoryBytes, dindNanoCPUs int64, createdAt time.Time, runnerID, externalsVolume string, root dindDataRoot, proxyEnv []string) (string, error) {
 	instanceName := identity.InstanceName
 
 	privileged, runtime, err := spec.DindRuntimeSelection(dindMode)
@@ -44,6 +44,7 @@ func (p *Provider) startDindSidecar(ctx context.Context, identity spec.Allocatio
 	dindSpec := spec.DindContainerSpec{
 		// Config-only: neither extra_specs nor a flavor can choose the sidecar's image.
 		Image:         p.cfg.DindImage,
+		Env:           proxyEnv,
 		Labels:        labels,
 		MemoryBytes:   dindMemoryBytes,
 		NanoCPUs:      dindNanoCPUs,
