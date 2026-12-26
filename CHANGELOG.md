@@ -58,6 +58,10 @@ Earlier versions are described on the
   default entries are not affected. This needs the new runner image.
 - `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
   such as `mona-cat_octo`. Before, the underscore made the config fail to load.
+- A repository URL with an empty name, such as `https://github.com/acme/.git`, is
+  rejected. Before, it counted as a repository without a name.
+- A disk reading whose size does not fit in 64 bits is rejected. Before, it could
+  count as negative free space in host GC.
 
 ## [0.3.0] - 2026-12-25
 

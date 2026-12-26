@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
@@ -34,34 +35,36 @@ func (c *stalledTakeoverClient) ContainerRemove(ctx context.Context, id string, 
 }
 
 func TestRemovalWaitBoundsAStalledRetry(t *testing.T) {
-	m, fake := newManager(t)
-	m.peerRemovalWait = 300 * time.Millisecond
-	seedSlotAllocation(t, fake, "job-1")
-	name := spec.DindContainerName("job-1")
-	peerRemoving(fake, name, -1)
-	info, err := fake.ContainerInspect(context.Background(), name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cli := &stalledTakeoverClient{FakeClient: fake, id: info.ID}
-	m.cli = cli
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		m, fake := newManager(t)
+		m.peerRemovalWait = 300 * time.Millisecond
+		seedSlotAllocation(t, fake, "job-1")
+		name := spec.DindContainerName("job-1")
+		peerRemoving(fake, name, -1)
+		info, err := fake.ContainerInspect(context.Background(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cli := &stalledTakeoverClient{FakeClient: fake, id: info.ID}
+		m.cli = cli
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 
-	_, err = m.TeardownAllocation(ctx, "job-1")
+		_, err = m.TeardownAllocation(ctx, "job-1")
 
-	if ctx.Err() != nil {
-		t.Fatal("the teardown waited for the caller's deadline, not for its own")
-	}
-	if cli.calls < 2 {
-		t.Fatalf("the removal was tried %d time(s), so no retry stalled", cli.calls)
-	}
-	if err == nil || !strings.Contains(err.Error(), "still not removed after") || !strings.Contains(err.Error(), "already in progress") {
-		t.Errorf("TeardownAllocation = %v, want the daemon's 409 and the wait", err)
-	}
-	if !leaseExists(t, fake) {
-		t.Error("the slot lease was released although the sidecar was not removed")
-	}
+		if ctx.Err() != nil {
+			t.Fatal("the teardown waited for the caller's deadline, not for its own")
+		}
+		if cli.calls < 2 {
+			t.Fatalf("the removal was tried %d time(s), so no retry stalled", cli.calls)
+		}
+		if err == nil || !strings.Contains(err.Error(), "still not removed after") || !strings.Contains(err.Error(), "already in progress") {
+			t.Errorf("TeardownAllocation = %v, want the daemon's 409 and the wait", err)
+		}
+		if !leaseExists(t, fake) {
+			t.Error("the slot lease was released although the sidecar was not removed")
+		}
+	})
 }
 
 // partialListClient returns the containers together with an error, as the Docker SDK does
