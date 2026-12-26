@@ -312,7 +312,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	// serves the job.
 	var dindID string
 	if dindEnabled {
-		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, resolved.DindNanoCPUs, createdAt, runnerID, plan.externalsVolume, dindRoot)
+		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, resolved.DindNanoCPUs, createdAt, runnerID, plan.externalsVolume, dindRoot, runnerProxyEnv(bootstrap.ProxyConfig))
 		if derr != nil {
 			return guarded(derr)
 		}
@@ -532,8 +532,9 @@ func (p *Provider) dockerHostArch(ctx context.Context) (params.OSArch, error) {
 // dockerHost, toolCacheDir, pnpmStoreDir, diagDir, externalsSeededMarker or jobHooks omits
 // its variable. extraRunnerLabels only feed RUNNER_LABELS, which is emitted without JIT:
 // with JIT, GARM bakes the labels into the runner configuration. depCacheEnv is the
-// dependency cache's variables, which a pool cannot point elsewhere (ADR-008). extraEnv
-// is merged last, and provider-injected values win a collision.
+// dependency cache's variables, which a pool cannot point elsewhere (ADR-008). The proxy
+// set in GARM follows. extraEnv is merged last, and provider-injected values win a
+// collision.
 func buildRunnerEnv(b params.BootstrapInstance, dockerHost, toolCacheDir, pnpmStoreDir, diagDir, externalsSeededMarker, jobHooks string, extraRunnerLabels, depCacheEnv []string, extraEnv map[string]string) ([]string, error) {
 	labels := b.Labels
 	if len(extraRunnerLabels) > 0 {
@@ -570,7 +571,29 @@ func buildRunnerEnv(b params.BootstrapInstance, dockerHost, toolCacheDir, pnpmSt
 		env = append(env, spec.RunnerJobHooksEnv+"="+jobHooks)
 	}
 	env = append(env, depCacheEnv...)
+	env = append(env, runnerProxyEnv(b.ProxyConfig)...)
 	return mergeExtraEnv(env, extraEnv), nil
+}
+
+// runnerProxyEnv returns the variables of the proxy that GARM has set on the pool or
+// scale set, in both cases, as GARM's own Linux template exports them: programs differ
+// in the case they read. The URLs can hold a password, so they must not be logged.
+// no_proxy alone means no proxy.
+func runnerProxyEnv(c params.ProxyConfig) []string {
+	if !c.HasProxy() {
+		return nil
+	}
+	var env []string
+	for _, v := range []struct{ name, value string }{
+		{"HTTP_PROXY", c.HTTPProxy},
+		{"HTTPS_PROXY", c.HTTPSProxy},
+		{"NO_PROXY", c.NoProxy},
+	} {
+		if v.value != "" {
+			env = append(env, v.name+"="+v.value, strings.ToLower(v.name)+"="+v.value)
+		}
+	}
+	return env
 }
 
 // mergeExtraEnv appends extra to env in sorted key order, dropping and logging any key
