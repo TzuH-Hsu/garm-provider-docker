@@ -14,7 +14,7 @@ Earlier versions are described on the
 
 - `[dind_cache].untrusted_actors` matches a login whatever its case, as GitHub
   does. Before, an entry written as `Some-Bot` did not match `some-bot`. The
-  default entries are not affected. This needs the new runner image.
+  default list is unchanged. This needs the new runner image.
 - `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
   such as `mona-cat_octo`. Before, the underscore made the config fail to load.
 
