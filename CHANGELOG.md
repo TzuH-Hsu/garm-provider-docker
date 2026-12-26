@@ -13,8 +13,8 @@ Earlier versions are described on the
 ### Changed
 
 - A create whose GARM metadata URL breaks the provider's rule (`https`, or
-  `http` to a loopback address) now fails at once. Before, it failed only after
-  the image pulls.
+  `http` to a loopback address) now fails before any image pull. Before, it
+  failed only after the pulls.
 
 ## [0.3.0] - 2026-12-25
 

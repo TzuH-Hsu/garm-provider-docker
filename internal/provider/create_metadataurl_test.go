@@ -2,11 +2,14 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	gErrors "github.com/cloudbase/garm-provider-common/errors"
 )
 
-func TestCreateInstanceRejectsUnusableMetadataURLBeforeAnyDockerWork(t *testing.T) {
+func TestCreateInstanceRejectsUnusableMetadataURLBeforeAnyPull(t *testing.T) {
 	tests := []struct {
 		name string
 		url  string
@@ -29,5 +32,18 @@ func TestCreateInstanceRejectsUnusableMetadataURLBeforeAnyDockerWork(t *testing.
 			}
 			assertNoLeftovers(t, fake)
 		})
+	}
+}
+
+// A name that is already claimed is a duplicate (exit 31) whatever the metadata URL is.
+func TestCreateInstanceReportsDuplicateBeforeAnUnusableMetadataURL(t *testing.T) {
+	p, fake := newTestProvider(t)
+	b := jitBootstrap("http://garm.example.com/api/v1/metadata")
+	seedClaimNetwork(t, fake, b.Name, "peer-nonce")
+
+	_, err := p.CreateInstance(context.Background(), b)
+
+	if !errors.Is(err, gErrors.ErrDuplicateEntity) {
+		t.Errorf("CreateInstance err = %v, want a duplicate error", err)
 	}
 }

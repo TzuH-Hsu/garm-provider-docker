@@ -83,12 +83,6 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 			instanceName, dindMode)
 	}
 
-	// The credentials are fetched only after the image pulls. A URL that can never work
-	// must not cost a pull first.
-	if err := metadata.CheckMetadataURL(bootstrap.MetadataURL); err != nil {
-		return params.ProviderInstance{}, fmt.Errorf("cannot fetch credentials for %q from GARM: %w", instanceName, err)
-	}
-
 	// A stale allocation of this instance name must go first: its network would make
 	// this create a duplicate. A peer's create in progress is protected by the
 	// in-flight deadline (ADR-004, Orphan sweep).
@@ -154,6 +148,13 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 			retErr = errors.Join(retErr, fmt.Errorf("creation-guard rollback for %q failed: %w", instanceName, cerr))
 		}
 		return params.ProviderInstance{}, retErr
+	}
+
+	// The credentials are fetched only after the image pulls. A URL that can never work
+	// must not cost a pull first. The claim comes before this check, so a name that is
+	// already claimed is still reported as a duplicate.
+	if err := metadata.CheckMetadataURL(bootstrap.MetadataURL); err != nil {
+		return guarded(fmt.Errorf("cannot fetch credentials for %q from GARM: %w", instanceName, err))
 	}
 
 	if err := p.topo.CreateWorkspaceVolume(ctx, identity, nonce); err != nil {
