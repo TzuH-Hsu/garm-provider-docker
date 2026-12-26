@@ -15,11 +15,16 @@ predicate is unchanged. The [Amendments](#amendments) section records what chang
 implementation; where it and the sections above disagree, the Amendments section wins.
 
 The decision is per tool. Go gets a provider-managed cache volume, keyed by repository, OS release and trust tier,
-behind a fail-closed trust gate. pip defaults to a pull-through proxy, which needs no provider code. uv and npm
-are decided after a measurement: the proxy where downloads dominate, and the volume design only where local
-builds and extraction cost real time.
+behind a fail-closed trust gate. uv is proposed as the second tool on that volume, on the trusted tier only. pip and
+npm are proposed to get no volume: a pull-through proxy, which needs no provider code, saves the upstream downloads
+that a volume would, though not the wheels that pip builds from source in each job. [uv, npm and pip](#uv-npm-and-pip) has the measurements and the uv design.
 
 ### Revisions
+
+**2026-12-25.** Phase 0 was run for uv, npm and pip with public sample projects, and the per-tool choice it was meant
+to settle is proposed in [uv, npm and pip](#uv-npm-and-pip): uv joins the volume, npm and pip do not. The section also
+answers whether uv re-checks cached files (it does not), resolves open question 4, and adds the capability check that
+a second tool needs. Where the earlier text left uv, npm or pip open "after phase 0", that section wins.
 
 **2026-12-10.** After a review against how other CI systems scope caches by trust (What others do), the maintainer
 decided: the cache is keyed by trust tier as well as repository and OS release, with per-pool keying as an
@@ -362,20 +367,189 @@ Decide per tool, on measurements:
 - **Go: option (a)**, opt-in, keyed by repository, OS release and trust tier, behind the fail-closed trust gate,
   with a time-based rotation that ADR-007 reclaims through its existing superseded-volume path. Go's build cache
   is most of the gain and only (a) keeps it, and Go's module cache is documented for concurrent use.
-- **pip: option (e) by default.** pip installs a wheel it built earlier without re-checking it, on the strength of
-  a plain file in the cache (fact 9), so a shared pip cache hands any job that can write it a path into later
-  jobs. (a) is allowed for pip only on the trusted tier, behind the trust gate, and only if phase 0 shows that
-  source builds cost real time; an untrusted-tier pool cannot enable it.
-- **uv and npm: decided after phase 0.** Where downloads dominate a tool's step time, use (e): document the
-  proxies and the `allowed_env` entries in [`hosts.md`](../hosts.md), with no provider code. Where source builds
-  or extraction cost real time, add that tool to (a) with the layout below. uv is held to pip's rule (trusted
-  tier only) until its re-checking of cached entries is verified (Security). The layout is specified now so the
-  choice is only whether to turn it on.
+- **uv: option (a), on the trusted tier only** (proposed). It is the one of the three whose cache holds unpacked and
+  built packages, so a volume saves writes and builds and not only downloads.
+- **pip: option (e), no volume** (proposed). pip installs a wheel it built earlier without re-checking it, on the
+  strength of a plain file in the cache (fact 9), so a shared pip cache hands any job that can write it a path into
+  later jobs, and pip still copies and unpacks every wheel on every job.
+- **npm: option (e), no volume for now** (proposed). Its cache holds compressed tarballs, so a volume saves the
+  download and leaves the extraction, which is most of what `npm ci` writes. The layout below stays specified.
+
+  The reasons, the numbers and the uv design are in [uv, npm and pip](#uv-npm-and-pip).
 - **Trust tiers and the gate.** Each pool declares a tier; the trusted tier's pre-check fails untrusted triggers
   before checkout (Trust gate), and the untrusted tier gets its own volumes and a shorter rotation.
 - **Reject (b)** as a built-in feature, and **(c)** for toolchains.
 
 The required workflow inputs are a workaround for a platform limit, described below.
+
+### uv, npm and pip
+
+*Proposed 2026-12-25. Not implemented: `allowed_tools` still accepts only `go`.*
+
+**What phase 0 measured.** Public sample projects, each installed with an empty cache and with a full one. npm: the
+lockfiles of
+[`actions/setup-node`](https://github.com/actions/setup-node/blob/ebcb37d84df9ac7f6d8499870d7b519060d3c7f1/package-lock.json)
+and [`github/docs`](https://github.com/github/docs/blob/4810584fb4e8cbac9a162cda0bdcad0b35de0dea/package-lock.json),
+`npm ci --ignore-scripts` for linux/x64. Python 3.14: a *web* set (FastAPI, SQLModel, boto3, mypy, ruff; 85 packages),
+a *data* set (NumPy, SciPy, pandas, scikit-learn, Matplotlib, PyArrow, Polars; 21 packages) and a *source build* set
+(regex, PyYAML, psutil, MarkupSafe, no binary wheels). uv 0.14.0, npm 11.20.0, pip 26.3.1.
+
+| Sample | Tool | Downloaded, empty cache | Stored: cache + installed | Seconds, empty cache | Seconds, full cache |
+|---|---|---|---|---|---|
+| `setup-node`, 477 packages | npm | 29 MB | 34 + 190 MB | 25, 33, 69 | 43, 39, 12 |
+| `github/docs`, about 1,170 packages | npm | 169 MB | 173 + 860 MB | 22, 12 | 38, 14 |
+| web | uv, copy | 65 MB | 198 + 205 MB | 35, 9, 11 | 4, 6, 11 |
+| web | uv, clone | | | | 0.4, 0.3, 0.4 |
+| web | pip | 76 MB | 75 + 269 MB | 62, 62, 69 | 31, 41, 31 |
+| data | uv, copy | 152 MB | 522 + 531 MB | 14, 14, 19 | 12, 22, 20 |
+| data | uv, clone | | | | 0.7, 0.7, 0.7 |
+| data | pip | 155 MB | 152 + 668 MB | 103, 57, 126 | 103, 59, 32 |
+| source build | uv, copy | 6 MB | 36 + 10 MB | 18, 25, 22 | 0.2, 0.2, 0.2 |
+| source build | pip | 7 MB | 8 + 11 MB | 44, 25, 23 | 1.3, 1.4, 1.3 |
+
+With a full cache every run downloaded nothing. For pip that includes the index only because the runs followed each
+other closely: PyPI lets a client reuse an index page for 10 minutes, and a later job asks again. The operating
+system's count of what the process wrote is higher than the stored size, and shows the same pattern for the Python
+tools. For the data set it was about 1,270 to 1,370 MB with an empty cache, 750 to 790 MB with a full cache and
+copying, and 20 MB with cloning. For pip it was 1,390 to 1,530 MB and 980 to 1,210 MB. For npm it varied more between
+two equal runs than between an empty and a full cache.
+
+How to read it:
+
+- **Downloaded** is counted on the wire by a local proxy, and carries over between machines, except that the Python
+  sets used macOS wheels. For Linux x86-64 the web set is about 59 MB and the data set about 212 MB, summed from the
+  sizes in `uv.lock`.
+- **Stored** is what the install leaves on disk (allocated size): the cache, and `node_modules` or the virtual
+  environment. It is the lower bound of what a job writes.
+- **Seconds** come from a development machine that was busy and short of memory, so they spread widely. Only large
+  differences mean anything, and none of them is a prediction for a runner.
+- Measured on macOS (APFS), not in a runner. Whether uv's clone works between a cache volume and the job's workspace
+  volume is a gate case below. For pnpm it does ([`package-store-installs.md`](../package-store-installs.md)).
+
+**What a warm volume would save, and what stays.**
+
+| | Saved on every job | Stays on every job |
+|---|---|---|
+| uv | the download, unpacking into the cache, source builds; on a reflink host also the copy into the virtual environment | on ext4, one copy of every package into the virtual environment |
+| npm | the download and the write of the compressed tarballs | extracting every tarball into `node_modules`, install scripts |
+| pip | the download, the cache write, source builds | index requests (once a page is older than 10 minutes), a temporary copy of every wheel, unpacking, byte-compiling |
+
+The runner's home directory and the job's workspace are on different mounts, so uv cannot hard-link between them and
+is expected to write every package twice today: once into its cache and once into the virtual environment. A volume
+removes the first write everywhere, and the second one where the filesystem can clone.
+
+**Decision per tool.**
+
+- **uv: a volume, trusted tier only.** Half of what an install stores is the cache, and source builds disappear. The
+  time is another matter: with copying, a full cache made the data set no faster on the test machine, and the web set
+  only somewhat faster. The expected gain on ext4 is therefore the download and about half of the writes, and on a
+  reflink host nearly everything. The saving grows with the size of the packages. A Linux environment with the default
+  CUDA build of PyTorch, torchvision and ONNX Runtime downloads about 3.3 GB (summed from `uv.lock`, not installed),
+  on every job. A repository that only needs PyTorch on the CPU should first switch to the CPU index ([uv with
+  PyTorch](https://docs.astral.sh/uv/guides/integration/pytorch/)), which saves more than any cache.
+- **npm: no volume for now.** The tarballs are 15 to 17% of what `npm ci` stores, and a full cache made neither sample
+  measurably faster. A registry proxy (option (e), `npm_config_registry`) saves the same download for every repository
+  on the host, and `setup-node`'s own cache moves about the same bytes from GitHub instead of the registry. A
+  repository for which `node_modules` is the cost gets more from pnpm, whose store already persists (ADR-003) and
+  holds unpacked files. The npm layout in this ADR stays specified. Build it if an operator who cannot run a proxy
+  shows that the tarball download dominates a job.
+- **pip: no volume.** The saving is smaller than uv's for the same packages, the cache is the least safe one to share
+  (fact 9), and pip does not document concurrent use: its source describes a race between processes that write the
+  same entry, and relies on a URL always returning the same data
+  ([`network/cache.py`](https://github.com/pypa/pip/blob/26.3/src/pip/_internal/network/cache.py)). Two things need no
+  provider code:
+  - `uv pip install -r requirements.txt` installs the same requirements through uv, and so uses the volume;
+  - without a persistent cache, pip's cache write is thrown away with the runner. `PIP_NO_CACHE_DIR=1` in `extra_env`
+    (allowed through `[extra_specs].allowed_env`) skips it. Do not set it for jobs that use `setup-python` with
+    `cache: pip`, which asks `pip cache dir`: with the cache off, that command fails.
+
+  `pip` stays a reserved name in `allowed_tools` and keeps being rejected.
+
+**The proxies.** `PIP_INDEX_URL` and `npm_config_registry` are enough for pip and npm. uv records each package's URL
+in `uv.lock`, so a plain `UV_DEFAULT_INDEX` does not redirect an existing lock. Since 0.13.13 uv has proxy indexes,
+still a preview feature, set with `UV_PREVIEW_FEATURES=proxy-index`, `UV_PROXY_INDEX=<name>=<simple URL>`,
+`UV_PROXY_INDEX_<NAME>_PROXY_FOR=https://pypi.org/simple/` and `UV_PROXY_INDEX_<NAME>_ARTIFACT_BASE_URL=<files URL>`
+([package indexes](https://docs.astral.sh/uv/concepts/indexes/)). A proxy saves the external download and no disk
+write.
+
+#### uv on the volume
+
+- **How uv finds it.** As specified in [Mount and environment](#mount-and-environment): the entrypoint, as root,
+  writes `/etc/uv/uv.toml` with one line, `cache-dir = "<path>/uv"`. The provider sets no uv variable.
+- **Link mode.** Unset. uv has tried `clone` first on Linux since 0.10.5, then a hard link, then a copy
+  ([`link-mode`](https://docs.astral.sh/uv/reference/settings/#link-mode), [0.10
+  changelog](https://github.com/astral-sh/uv/blob/0.14.0/changelogs/0.10.x.md)). A hard link never works between two
+  mounts, so the expected result is a clone on a reflink host and a copy on ext4. An older uv goes from the hard link
+  straight to a copy, which the kernel may still turn into a clone on a reflink host (as it does for pnpm).
+- **Eligibility.** Everything that holds for Go, and in addition:
+  - the pool is on the trusted tier. `ValidatePoolInfo` already rejects `uv` elsewhere, and the allocation checks it
+    again and drops `uv` with a reason, because GARM may create a runner without that call;
+  - the runner image can prepare it. `garm.docker/dep-cache=1` is on images that know only Go, and on such an image uv
+    would silently stay uncached. The images gain a second label, `garm.docker/dep-cache-tools="go uv"`. The provider
+    enables the tools that are both requested and listed, reads a missing label as `go`, and logs what it dropped with
+    the reason `image_label`;
+  - no other configuration wins over the system file (the list under Mount and environment). The entrypoint then
+    leaves uv out of the `tools=` line of `/etc/garm/dep-cache.conf` and logs why, so the pre-check does not prepare a
+    directory nobody uses.
+- **Its own volume name.** A pool with `uv` appends `-uv` to the volume name under [Cache kind and
+  keys](#cache-kind-and-keys). Without it, a Go volume that was filled while `untrusted = "allow"` was set, or by a
+  pool without the gate, would become the uv cache after a config change, and uv would install what an ungated job left
+  there. The loader accepts `uv` only with the gate on, so every job that ever wrote a `-uv` volume passed the gate.
+  The price is a cold Go cache once, when `uv` is added to a pool.
+- **Workflows.** `setup-uv` v7 or later without `enable-cache: true`. With it, the action exports its own
+  `UV_CACHE_DIR`, and the job goes back to GitHub's cache without a warning. No `uv cache prune` or `uv cache clean`
+  step: uv's own CI guide recommends `uv cache prune --ci` for caches that get uploaded, and on the volume it would
+  delete the wheels every later job needs.
+- **Failure behaviour.** The pre-check creates `<path>/uv` as the runner user and applies Go's checks: a real
+  directory, owned, readable and writable. It also looks for another user's entries, which a `sudo uv` leaves behind,
+  in the top level and the bucket directories only, not in the unpacked files below them, within the same 2-second
+  limit. If a check fails, it writes `UV_CACHE_DIR=$RUNNER_TEMP/garm-dep-cache/uv` to `$GITHUB_ENV`, which beats the
+  system file. The job then runs uncached, with the warning annotation, and does not fail.
+- **Concurrency.** uv documents that its "cache supports multiple concurrent readers and writers", and that commands
+  which modify the cache wait for running ones ([cache](https://docs.astral.sh/uv/concepts/cache/)). That lock is a
+  file in the cache, so it has to work between containers that share the volume (a gate case). Buckets are versioned,
+  so jobs with different uv versions can share it.
+- **Trust.** uv does not re-check unpacked files. It compares the hash recorded at download time with `uv.lock`
+  ([`hash.rs`](https://github.com/astral-sh/uv/blob/0.14.0/crates/uv-distribution/src/hash.rs),
+  [`registry_wheel_index.rs`](https://github.com/astral-sh/uv/blob/0.14.0/crates/uv-distribution/src/index/registry_wheel_index.rs)).
+  Tested with 0.14.0: after one line was added to a package file in the cache, `uv sync --frozen` installed the
+  changed file without a message. So any job that can write the volume can run code in every later uv job of the
+  repository until the epoch ends. The tier and the gate are the control. `untrusted = "allow"` removes the gate, so
+  the loader rejects `uv` in `allowed_tools` together with it. npm behaves differently: a tarball changed in the same
+  way was detected and downloaded again.
+- **Size.** uv never shrinks its cache by itself, and its documentation warns that on a self-hosted runner it "can
+  grow unbounded" ([uv in GitHub Actions](https://docs.astral.sh/uv/guides/integration/github/)). Here the epoch
+  bounds it, unless `rotate_days = 0` turns rotation off: then the operator has to raise `generation` or remove the
+  volume by hand. Plan for the unpacked size of every package version a repository uses in one period. For CUDA builds that
+  is several gigabytes per PyTorch version, and `rotate_days = 7` suits such a repository better than 30. uv-managed
+  Python installs are not in the cache directory (open question 3).
+
+#### Live gate for uv
+
+In addition to the uv cases under [Rollout](#rollout):
+
+1. **Reuse.** Job A fills an empty volume. Job B (`needs: A`) runs `uv sync --frozen` and downloads nothing. In both
+   jobs `uv cache dir` is under the mount.
+2. **Writes.** The runner container's `io.stat` for job B, on ext4 and on a reflink filesystem, next to a pool without
+   the cache. Expected: about one copy of the environment on ext4, and close to none with reflink. This decides
+   whether the documentation may promise more than the download on ext4.
+3. **Source build.** A package without a wheel is built in job A and reused in job B, with no compiler run in B.
+4. **Concurrency.** Three jobs sync different locks into one empty volume at once, and all pass. A `uv cache prune` in
+   a fourth job waits for them.
+5. **Two uv versions** share the volume, one of them older than 0.10.5, and both pass.
+6. **`enable-cache: true`** leaves the volume unchanged (already under Rollout), and `uv cache dir` in a later step
+   shows the directory in use.
+7. **`uv cache prune --ci`** in a job: record what the next job downloads again, and check that the documentation says
+   so.
+8. **An older image** with `garm.docker/dep-cache=1` and no tools label gets Go only, with the reason in the create
+   line. An image with an ineligible configuration has no `uv` in `dep-cache.conf`.
+9. **Damage.** `<path>/uv` replaced by a symlink, made read-only, and holding root-owned entries after `sudo uv sync`:
+   each time the next job is redirected, warns and passes.
+10. **Trust.** A fork pull request on the trusted tier fails before checkout and leaves the `uv` directory unchanged.
+    The loader rejects `uv` with `untrusted = "allow"`, and `ValidatePoolInfo` rejects it on an untrusted-tier pool. A
+    create that skips `ValidatePoolInfo` gets no uv cache on that tier. After a switch from `untrusted = "allow"` with
+    Go to `"fail"` with Go and uv, the first job starts on an empty volume.
+11. **Go unaffected.** The Go cases pass on a pool with `["go", "uv"]`, on the same volume.
 
 ### Cache kind and keys
 
@@ -478,9 +652,9 @@ is pointed at it in the way its setup action leaves alone or overrides harmlessl
 | Tool | How the tool is pointed at the volume | Sub-directory | Why this way |
 |---|---|---|---|
 | `go` | `GOMODCACHE`, `GOCACHE` set by the provider | `go/mod`, `go/build` | Go reads only `go env`; `setup-go` with `cache: false` leaves them alone |
-| `pip` | `PIP_CACHE_DIR` set by the provider; trusted tier only | `pip` | pip reads only its config and environment |
+| `pip` (not planned) | `PIP_CACHE_DIR` set by the provider; trusted tier only | `pip` | pip reads only its config and environment |
 | `uv` | trusted tier only; `cache-dir` in `/etc/uv/uv.toml`, written by the entrypoint as root in the container layer, only when no other system file would win (below) | `uv` | not `UV_CACHE_DIR`: `setup-uv` v7 and later adopt a preset `UV_CACHE_DIR` and with caching on would prune and upload it (fact 6). With the system file, `setup-uv` v7 and later without caching export nothing and uv uses the volume; with caching on they export their own `$HOME/.cache/uv`, which beats the system file (fact 7), so the prune and upload touch only a job-local directory |
-| `npm` | `$HOME/.npm/_cacache` is a symlink to the volume's `npm/_cacache`; no variable | `npm/_cacache` | only the verified tarball store is shared; `_npx` and `_tuf` (fact 9) stay in the job's home |
+| `npm` (not planned for now) | `$HOME/.npm/_cacache` is a symlink to the volume's `npm/_cacache`; no variable | `npm/_cacache` | only the verified tarball store is shared; `_npx` and `_tuf` (fact 9) stay in the job's home |
 
 Provider-injected names win over `extra_env` (ADR-005), so a pool cannot point `GOMODCACHE`, `GOCACHE` or
 `PIP_CACHE_DIR` elsewhere. A pool that enables no tool gets no volume. The tool list is not part of the identity:
@@ -520,9 +694,8 @@ In the v6 remedy, `<path>` is `[dep_cache].path` as the job sees it, the mount p
 (default `/opt/dep-cache`). Action inputs do not expand environment variables, so the workflow writes the path out,
 for example `cache-local-path: /opt/dep-cache/uv`.
 
-`UV_LINK_MODE` is left unset at first: uv falls back to copying across mounts. Phase 0 measures `clone` on a
-reflink host against `copy` (open question 4). `GOFLAGS`, `GOPROXY` and the indexes are left to option (e) and the
-workflow.
+`UV_LINK_MODE` is left unset: uv clones where the filesystem can and copies otherwise (open question 4). `GOFLAGS`,
+`GOPROXY` and the indexes are left to option (e) and the workflow.
 
 ### Directory preparation
 
@@ -736,6 +909,7 @@ These are requirements on every workflow that runs on a pool with `dep_cache`:
 | `actions/setup-python` | no `cache: pip` | restores into `PIP_CACHE_DIR` on the volume; uploads on a miss | yes |
 | `astral-sh/setup-uv` | v7 or later; no `enable-cache: true`; no `cache-local-path` pointing into the volume with caching on. On v6 and earlier: `cache-local-path: <path>/uv` with caching off | v7+ with `enable-cache: true`: harmless to the volume (it uses a job-local directory), but the job is uncached. v6 and earlier with default inputs: uv silently uses `$HOME/.cache/uv`, uncached. `cache-local-path` into the volume with caching on and `prune-cache: true` (the default from v4 through v8.3.2): `uv cache prune --ci --force` on the shared cache | yes |
 | `actions/cache` | no step whose `path` is inside the volume or names `GOMODCACHE`, `GOCACHE`, `PIP_CACHE_DIR`, `~/.npm` or uv's cache | same as a setup action's cache | no |
+| `uv cache prune --ci` as a last step | leave it out on a pool with the `uv` tool | uv's documentation recommends it for CI, for caches that are uploaded; on the volume it removes the downloaded wheels every later job would have reused | yes |
 | any step | no `go clean -modcache`, `go clean -cache`, `uv cache clean`, `uv cache prune`, `pip cache purge`, `npm cache verify` (`npm cache clean --force` only removes the job's symlink and is safe) | empties the cache under concurrent jobs of the repository; Go builds running at that moment can fail | yes (`go clean -modcache`) |
 | `go test` of anything outside the module | `-count=1` | `GOCACHE` keeps test results too, and Go does not see external services, so the test can pass as `(cached)` without running | no |
 
@@ -937,8 +1111,10 @@ unchecked` in the job log; a gate timeout refuses the job with the reason `check
     read in pip 26.3's source: the hash in `origin.json` is compared, the wheel is not), and a planted HTTP cache
     entry is served for any download that is not hash-checked. pip's cache gives a hostile job a direct path into
     later jobs' environments, which is why pip defaults to (e) and is never shared on the untrusted tier.
-  - **uv.** Its cache holds downloaded and built distributions; whether a cached entry is re-checked against
-    `uv.lock` hashes was not verified, so it is treated like pip, trusted tier only.
+  - **uv.** Its cache holds unpacked downloaded and built distributions. uv compares the hash it recorded when it
+    downloaded the archive with the one in `uv.lock`, and does not hash the unpacked files again, so a changed file in
+    the cache is installed into later jobs (tested, [uv, npm and pip](#uv-npm-and-pip)). It is therefore on the
+    trusted tier only, for good and not until a check.
   - **npm.** Shared tarballs are verified on read against the lockfile's integrity (fact 9), so a planted tarball is
     not used for a locked dependency. `_npx`, which `npx` runs unchecked, and `_tuf`, which decides what signatures
     verify, stay job-local by the layout above; sharing the whole `npm_config_cache` would have shared both.
@@ -969,14 +1145,15 @@ unchecked` in the job log; a gate timeout refuses the job with the reason `check
 
 ## Consequences
 
-- Opted-in Go jobs stop downloading and extracting their module and build caches. If phase 0 adds them, uv, pip
-  and npm jobs reuse downloads and built wheels; installing into a virtual environment or `node_modules` still
-  copies from the cache, across mounts, as the pnpm store does (reflink hosts clone; ext4 copies).
+- Opted-in Go jobs stop downloading and extracting their module and build caches. Once uv is
+  added, uv jobs on the trusted tier reuse downloads, unpacked packages and built wheels; installing into a virtual
+  environment still copies from the cache, across mounts, as the pnpm store does (ext4 copies; reflink hosts are
+  expected to clone).
 - Workflows on opted-in pools follow the input table above, and workflows that accept fork or bot pull requests
   route them to an untrusted-tier pool (Trust gate); otherwise the gate ends those jobs.
 - Dependency-update bots' pull requests, and pushes the bots make themselves, fail on trusted-tier `dep_cache`
   pools by default and need an untrusted-tier pool or a pool without the cache.
-- pip uses a package proxy (e) by default; its volume is a trusted-tier option after phase 0.
+- pip and npm get no volume; a package proxy (e) saves their downloads ([uv, npm and pip](#uv-npm-and-pip)).
 - ADR-003 gains a dated amendment: the toolcache and the pnpm store are keyed by tier. Existing volumes are the
   trusted tier's and keep their names; an untrusted-tier pool starts its own caches cold.
 - Container jobs (`container:`) get neither the volume nor the provider's variables (fact 11) and run uncached, as
@@ -998,12 +1175,14 @@ unchecked` in the job log; a gate timeout refuses the job with the reason `check
    `setup-uv`, version resolution, toolcache hit and any Python download; for the `pip install`, download versus
    source builds versus install time (`pip install --report` or `-v`); for npm, `npm ci` with a cold and a warm
    `~/.npm`. Also measure `UV_LINK_MODE=clone` against `copy` on a reflink host. The maintainer decides per tool:
-   (e), (a), or nothing; for pip, (a) only on the trusted tier and only if builds dominate.
+   (e), (a), or nothing; for pip, (a) only on the trusted tier and only if builds dominate. For uv, npm and pip this was
+   done with public samples on 2026-12-25 ([uv, npm and pip](#uv-npm-and-pip)); the `setup-uv` and `setup-go` steps
+   were not measured there.
 1. Implement Go behind the ceiling, default off, after ADR-007's phase 2 (#111) has shipped `act`, with unit tests and
    live tests on a development daemon, not a production host. Release the runner images with the directory, the label,
    the entrypoint step and the check, including the trust gate, in the same or an earlier release. The tier for the
-   toolcache and the pnpm store ships in the same release. pip, uv and npm follow as separate changes if phase 0 chose
-   (a) for them.
+   toolcache and the pnpm store ships in the same release. uv follows as a separate change with its own gate ([Live
+   gate for uv](#live-gate-for-uv)). The pip and npm cases below apply only if one of them is added later.
 2. The implementation PR must pass these live-gate cases, each with its expected outcome:
    - **Trust gate, untrusted triggers.** On a trusted-tier `dep_cache` pool, with the default `untrusted = "fail"`:
      a pull request from a fork, and a `pull_request_target` job, each fail within a minute with the gate's text as
@@ -1122,8 +1301,9 @@ the operator removes it, or a raised `[cache].generation` or `pnpm_major` supers
 3. **uv-managed Pythons (`UV_PYTHON_INSTALL_DIR`).** uv locks its managed-Python directory exclusively (fact 8).
    Recommendation: if phase 0 shows `setup-uv`'s time is a Python download, put the directory in the toolcache
    volume, which already holds interpreters, not in the dependency cache.
-4. **`UV_LINK_MODE`.** uv falls back to copying across mounts. Recommendation: measure in phase 0 and set `copy`
-   explicitly unless `clone` proves faster and reliable on reflink hosts.
+4. **`UV_LINK_MODE`.** *Resolved 2026-12-25 (proposed):* leave it unset. uv has tried `clone` first on Linux since
+   0.10.5, then a hard link, then a copy, so one default suits a reflink host and ext4
+   ([uv, npm and pip](#uv-npm-and-pip)). Forcing `copy` would give up the clone.
 5. **More tools** (Cargo, Gradle, Maven, Yarn). Recommendation: later, one at a time, each with its concurrency
    and trust documented first.
 6. **Document options (b) and (e) for operators?** Recommendation: both in [`hosts.md`](../hosts.md). (e) as the
@@ -1268,7 +1448,12 @@ Follow-ups, outside this ADR:
   [environment variables](https://docs.astral.sh/uv/reference/environment/),
   0.13.13 [`managed.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv-python-managed/src/managed.rs),
   [`uv-dirs` `lib.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv-dirs/src/lib.rs) and
-  [`uv` `lib.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv/src/lib.rs).
+  [`uv` `lib.rs`](https://github.com/astral-sh/uv/blob/0.13.13/crates/uv/src/lib.rs);
+  [settings](https://docs.astral.sh/uv/reference/settings/),
+  [GitHub Actions guide](https://docs.astral.sh/uv/guides/integration/github/),
+  [PyTorch guide](https://docs.astral.sh/uv/guides/integration/pytorch/); 0.14.0
+  [`hash.rs`](https://github.com/astral-sh/uv/blob/0.14.0/crates/uv-distribution/src/hash.rs) and
+  [`registry_wheel_index.rs`](https://github.com/astral-sh/uv/blob/0.14.0/crates/uv-distribution/src/index/registry_wheel_index.rs).
 - pip: [caching](https://pip.pypa.io/en/stable/topics/caching/),
   [secure installs](https://pip.pypa.io/en/stable/topics/secure-installs/); 26.3
   [`network/cache.py`](https://github.com/pypa/pip/blob/26.3/src/pip/_internal/network/cache.py),
@@ -1297,19 +1482,18 @@ Follow-ups, outside this ADR:
   [Go downloads](https://go.dev/dl/).
 
 Not verified: how the measured `setup-uv` and `pip install` times split between downloads, builds and installation
-(phase 0); what `setup-go`'s restore does over a warm, read-only module cache (a gate case); whether uv re-checks a
-cached entry against `uv.lock` hashes; whether pip's cache is safe for concurrent writers beyond its atomic
-replaces, which pip does not document; whether GitHub's service sends `actions_cache_mode` to jobs that declare no
+(phase 0); what `setup-go`'s restore does over a warm, read-only module cache (a gate case); whether uv can clone from
+a cache volume into the workspace volume, whether its cache lock works between containers, and how much a uv job on a
+runner writes today (gate cases); whether GitHub's service sends `actions_cache_mode` to jobs that declare no
 `cache-mode`; how `setup-node` and `setup-python` behave when their cache directory is a symlink or shared (gate
-cases); the exact uv setting that lets an existing `uv.lock` use a proxy index, which is a preview feature; how
-RunsOn, Ubicloud and Blacksmith get the runner to use their URL, which they do not document; whether the job token
-can be verified by a third party, which the cache server's documentation says it does; the cost estimate for
-option (b), which is arithmetic, not a measurement; whether setup-uv v5 behaves like v6, which was checked only
-at v6.0.0; BuildJet's shutdown, which is cited from a competitor's post; how GitLab resolved issue #547332, whose
-state its public page does not show; what GitHub shows of a job whose Worker the gate killed, or whose Worker stays
-stopped because the hook died, which is read from the runner's source and is a gate case; and whether
-GitHub ever sends a `pull_request` payload without `head.repo` other than for a deleted fork, which the gate treats
-as untrusted either way.
+cases); how RunsOn, Ubicloud and Blacksmith get the runner to use their URL, which they do not document; whether the
+job token can be verified by a third party, which the cache server's documentation says it does; the cost estimate for
+option (b), which is arithmetic, not a measurement; whether setup-uv v5 behaves like v6, which was checked only at
+v6.0.0; BuildJet's shutdown, which is cited from a competitor's post; how GitLab resolved issue #547332, whose state
+its public page does not show; what GitHub shows of a job whose Worker the gate killed, or whose Worker stays stopped
+because the hook died, which is read from the runner's source and is a gate case; and whether GitHub ever sends a
+`pull_request` payload without `head.repo` other than for a deleted fork, which the gate treats as untrusted either
+way.
 
 ## Amendments
 
