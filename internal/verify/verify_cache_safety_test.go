@@ -61,6 +61,9 @@ func TestVerifyCacheSafety(t *testing.T) {
 			`pnpm_major = "9"`,
 			`toolcache_path = "/opt/hostedtoolcache"`,
 			`pnpm_store_path = "/opt/pnpm-store"`,
+			// A detached host GC round could outlive the cleanup and leave its records.
+			`[host_gc]`,
+			`mode = "off"`,
 			"",
 		}, "\n"))
 		return f
@@ -195,6 +198,10 @@ func TestVerifyCacheSafety(t *testing.T) {
 		} else {
 			t.Logf("[reconcile] our externals cache reconciled to alternate %q (foreign %q untouched)", ours[0], extName)
 		}
+		// The runner must execute from that volume. The squatter's content is not ours.
+		if src := mountSource(t, spec.RunnerContainerName("reconcile-squatter"), spec.RunnerExternalsDir); src != ours[0] {
+			t.Errorf("[reconcile] the runner mounts %q at %s, want our volume %q", src, spec.RunnerExternalsDir, ours[0])
+		}
 	})
 
 	// An unlabeled recreation of the deterministic externals name, as Moby makes after
@@ -228,9 +235,11 @@ func TestVerifyCacheSafety(t *testing.T) {
 		}
 		ours := reconciledExternalsByLabel(t, controllerID, digest)
 		if len(ours) != 1 || ours[0] == extName {
-			t.Errorf("[no-wedge] want exactly 1 reconciled externals cache under an alternate name, got %v", ours)
-		} else {
-			t.Logf("[no-wedge] our externals cache is under the alternate %q; the unlabeled name %q is left as cruft", ours[0], extName)
+			t.Fatalf("[no-wedge] want exactly 1 reconciled externals cache under an alternate name, got %v", ours)
+		}
+		t.Logf("[no-wedge] our externals cache is under the alternate %q; the unlabeled name %q is left as cruft", ours[0], extName)
+		if src := mountSource(t, spec.RunnerContainerName("nowedge"), spec.RunnerExternalsDir); src != ours[0] {
+			t.Errorf("[no-wedge] the runner mounts %q at %s, want our volume %q", src, spec.RunnerExternalsDir, ours[0])
 		}
 	})
 
