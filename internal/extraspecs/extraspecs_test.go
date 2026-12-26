@@ -558,7 +558,7 @@ func TestSchemaJSONIsValidParseableSchema(t *testing.T) {
 	if !ok {
 		t.Fatal("published schema has no properties object")
 	}
-	for _, want := range []string{"flavor", "dind_mode", "runner_memory", "dind_memory", "storage_driver", "runner_labels", "extra_env"} {
+	for _, want := range []string{"flavor", "dind_mode", "runner_memory", "dind_memory", "runner_cpus", "dind_cpus", "storage_driver", "runner_labels", "extra_env"} {
 		if _, ok := props[want]; !ok {
 			t.Errorf("published schema is missing property %q", want)
 		}

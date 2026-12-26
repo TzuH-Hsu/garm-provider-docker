@@ -95,7 +95,7 @@ itself is not implemented: it would expose the token to `docker inspect` and to 
 
 When a pool sets `disable_jit_config`, the provider fetches a registration token from
 `runner-registration-token` instead, and delivers it the same way. The entrypoint runs
-`config.sh --ephemeral --disableupdate --token ...` as the runner user through `gosu` (the base image's
+`config.sh --ephemeral --disableupdate ...` as the runner user through `gosu` (the base image's
 `config.sh` refuses to run as root) and starts `run.sh`. It lets `config.sh` write the credential files
 normally and, only after success, moves them onto the tmpfs and replaces them with symlinks. Pre-linking
 before `config.sh` would leave dangling symlinks, and `Runner.Listener configure` reads `.credentials` at
@@ -116,11 +116,20 @@ identify a single runner. The entrypoint therefore reads the token and deletes
 `/run/garm/registration-token` before it does anything else, so the file is gone before `config.sh` runs and
 long before any job starts. It fails closed: a missing, empty or unreadable token, or a file that cannot be
 removed, stops the runner. The failure and signal traps remove the file too, in case either arrives before the
-read. The token is held in an unexported shell variable and is passed to `config.sh` with `--token`, which
-puts it on that process's command line, visible to other processes in the container, but only while
-`config.sh` runs. No job runs yet at that point. `config.sh` can read the token from the environment
-instead, but that would not change who can see it before a job starts, so the command line is kept.
-`exec` replaces the entrypoint with the runner, so neither the variable nor the arguments survive into it.
+read. The token is held in an unexported shell variable and is passed to `config.sh` as
+`ACTIONS_RUNNER_INPUT_TOKEN`, in the environment of that command only: `gosu`, `config.sh`, the helpers that
+`config.sh` calls and `Runner.Listener` inherit it, and the later `run.sh` does not. The runner reads every
+`ACTIONS_RUNNER_INPUT_*` variable as the argument of that name, masks the token in its logs and removes the
+variable from the environment that its own child processes get (`CommandSettings.cs`, the same in runner
+2.336.0 and 2.338.0). It loads its `.env` file first, so a derived image must not set
+`ACTIONS_RUNNER_INPUT_TOKEN` there: that value would replace the token.
+
+Earlier versions passed `--token`. That put the token on the command line, which every user of the Docker host
+can read in `/proc/<pid>/cmdline` and which process monitoring may record. `/proc/<pid>/environ` can be read
+only by root and by a user with the runner's UID and GID. Inside the container the change makes no difference:
+other processes of the runner user can read either while `config.sh` runs, and no job runs yet at that point.
+`docker inspect` shows neither. `exec` replaces the entrypoint with the runner, so the variable does not
+survive into it.
 
 ### Status reporting
 
@@ -199,6 +208,10 @@ The decisions that follow:
   watch unless GARM refused it with a 4xx, because a GARM restart is no reason to lose the exit. A report moves
   `updated_at`, so in a pool it postpones the removal of the dead runner by up to 5 minutes. Scale sets are not
   affected. A runner that comes online in this window is not reported `idle`.
+- **A log stream that ends is not yet an exit.** It ends when the runner stops, but also when the daemon restarts,
+  which a runner outlives under `live-restore`. So the watcher asks for the container's state, and when it
+  is still up, or the daemon does not answer, it waits again until `timeout_seconds`. Reading the logs from their
+  start finds a "Listening for Jobs" line that came during the outage.
 - **A deleted runner is not a failure.** Teardown stops the container and then removes it, so the watcher waits 3
   seconds after a stop and reports nothing if the container is gone. A slower removal is refused by GARM, which
   marks the instance before it calls the provider. A completed job with exit code 0 is not reported either.

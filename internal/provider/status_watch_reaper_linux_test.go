@@ -14,14 +14,15 @@ func TestOrphansAreReapedReadsPID1(t *testing.T) {
 		comm string
 		err  error
 		want bool
+		name string
 	}{
-		{"docker-init\n", nil, true},
-		{"garm\n", nil, false},
-		{"", errors.New("no access"), true},
+		{"docker-init\n", nil, true, "docker-init"},
+		{"garm\n", nil, false, "garm"},
+		{"", errors.New("no access"), true, ""},
 	} {
 		readPID1Comm = func() (string, error) { return tt.comm, tt.err }
-		if got, _ := orphansAreReaped(); got != tt.want {
-			t.Errorf("PID 1 %q (%v): orphansAreReaped = %v, want %v", tt.comm, tt.err, got, tt.want)
+		if got, name := orphansAreReaped(); got != tt.want || name != tt.name {
+			t.Errorf("PID 1 %q (%v): orphansAreReaped = %v, %q, want %v, %q", tt.comm, tt.err, got, name, tt.want, tt.name)
 		}
 	}
 }

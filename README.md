@@ -43,7 +43,8 @@ every job.
 
 **Status:** pre-1.0, with one maintainer. The live gate runs real GitHub jobs
 through GARM v0.2.1 and v0.2.2 on `linux/amd64`; see
-[verification status](#verification-status).
+[verification status](#verification-status). The provider creates Linux runners
+for GitHub; Gitea is not supported.
 
 ## Highlights
 
@@ -95,8 +96,14 @@ operating a hypervisor or a cluster.
 
 You need a running [GARM](https://github.com/cloudbase/garm) with
 [credentials](https://github.com/cloudbase/garm/blob/main/doc/credentials.md)
-set up, and Docker on the same machine. GARM's user must be able to reach the
-Docker socket.
+set up and your repository [added](https://github.com/cloudbase/garm/blob/main/doc/first-steps.md#3-add-a-repository),
+and Docker Engine on the same Linux machine. GARM's user must be able to reach
+the Docker socket, usually by [being in the `docker` group](docs/hosts.md#docker-daemon).
+
+GARM's metadata and callback URLs must use `https`, or `http` to a loopback
+address. The `http://garm.example.com` setup in GARM's own quickstarts makes
+every create fail; see
+[how to change the URLs](docs/troubleshooting.md#creates-fail-metadata-url-uses-cleartext-http).
 
 **1. Install the binary.** Pick a version from the
 [releases page](https://github.com/TzuH-Hsu/garm-provider-docker/releases).
@@ -108,6 +115,9 @@ curl -fsSLO "$BASE/garm-provider-docker_${VERSION}_linux_amd64"
 curl -fsSLO "$BASE/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
 ```
+
+On an arm64 host, use `linux_arm64` here and below, and `--os-arch arm64` in
+step 4.
 
 Releases from v0.2.13 on also carry signed build provenance, attached as a
 `.sigstore.json` file; earlier releases have none. Before you install the
@@ -122,7 +132,10 @@ gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \
 ```
 
 Keep the last two flags: with `--repo` alone, the command accepts an
-attestation from any workflow and any ref in the repository. If both checks
+attestation from any workflow and any ref in the repository. The command needs
+`gh auth login`. On a machine without a login, download the attestation with
+`curl -fsSLO "$BASE/garm-provider-docker_${VERSION}.sigstore.json"` and add
+`--bundle "garm-provider-docker_${VERSION}.sigstore.json"`. If both checks
 pass, install the binary:
 
 ```sh
@@ -131,18 +144,25 @@ sudo install -D -m 0755 "garm-provider-docker_${VERSION}_linux_amd64" \
 ```
 
 **2. Write the provider config.** A pinned runner image is the only required
-setting. Everything else has a default.
+setting. Everything else has a default. Look up the digest of the image with
+the same tag as the binary:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-runner-resolute:latest
+docker buildx imagetools inspect "ghcr.io/tzuh-hsu/garm-runner-resolute:${VERSION}" \
+  --format '{{.Manifest.Digest}}'
 ```
 
 ```toml
 # /etc/garm/garm-provider-docker.toml
-runner_image = "ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:<digest>"
+runner_image = "ghcr.io/tzuh-hsu/garm-runner-resolute@<digest>"   # the printed sha256:... value
 ```
 
+Pull it now with `docker pull` and the same reference. It is about 1 GB to
+download, and otherwise the first job waits for it. You can also
+[check the config](docs/install.md#check-the-installed-version) without GARM.
+
 **3. Register it in GARM's `config.toml`,** then restart GARM.
+`garm-cli provider list` should then show `docker_local`.
 
 ```toml
 [[provider]]
@@ -156,8 +176,9 @@ runner_image = "ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:<digest>"
     interface_version = "v0.1.0"
 ```
 
-**4. Create a scale set.** `--image` and `--flavor` are required by `garm-cli`
-but ignored by this provider.
+**4. Create a scale set.** `<repo>` is the `owner/name` or ID of a repository
+you added to GARM. `--image` and `--flavor` are required by `garm-cli` but
+ignored by this provider.
 
 ```sh
 garm-cli scaleset add --repo <repo> --provider-name docker_local \
@@ -166,7 +187,8 @@ garm-cli scaleset add --repo <repo> --provider-name docker_local \
   --os-type linux --os-arch amd64 --enabled
 ```
 
-**5. Use it in a workflow** with `runs-on: docker-runners`.
+**5. Use it in a workflow** with `runs-on: docker-runners`. If no runner picks
+up the job, see [Troubleshooting](docs/troubleshooting.md).
 
 Running GARM in a container, or choosing another way to install? See
 [Installation](docs/install.md).
@@ -196,8 +218,9 @@ Keep these in mind too:
   earlier job left in its daemon. Only jobs on a trusted ref carry this state
   forward, but a trusted job can still plant an image the next one runs, so
   enable it only on pools whose jobs are all trusted.
-- Runner and DinD containers have no CPU or PID limits, and memory limits only
-  if you set them, so one job can starve the others on the host.
+- Runner and DinD containers have memory and CPU limits only if you
+  [set them](docs/config-reference.md#cpu-limits), and never PID limits, so by
+  default one job can starve the others on the host.
 - Never let the host Docker daemon listen on TCP. The provider has no TLS
   client settings, so `docker_host` should be the local Unix socket.
 
@@ -212,22 +235,24 @@ provider for my own private repositories, on the first row's setup.
 
 | Setup | Status |
 |---|---|
-| GARM v0.2.2, scale sets, GitHub App, `interface_version` v0.1.0, amd64, Ubuntu 26.04 image, `none` and `privileged-sidecar` | Live-tested on a local build of the v0.2.13 code; last recorded release asset is v0.2.5 |
+| GARM v0.2.2, scale sets, GitHub App, `interface_version` v0.1.0, amd64, Ubuntu 26.04 image, `none` and `privileged-sidecar` | Live-tested with the assets and images of v0.2.19-rc.1, the commit of v0.2.19 |
 | GARM v0.2.1, same setup | Last live-tested on a local build of the v0.2.11 code |
-| Ubuntu 24.04 image | Last live-tested with v0.2.3 |
-| Container jobs in `privileged-sidecar` | Live-tested on a local build of the v0.2.13 code |
+| Ubuntu 24.04 image, `none` | Live-tested with v0.2.19-rc.1 |
+| Container jobs in `privileged-sidecar` | Live-tested with v0.2.19-rc.1 |
 | DinD image cache (`[dind_cache]`), `privileged-sidecar`, Ubuntu 26.04 image | Live-tested on local builds of the change before it was merged. Later changes to it are unit-tested only, and no published release or runner image with the cache was run. Not tested on a production pool |
 | Host GC rounds, `[host_gc] mode = "log"` (the default) | Live-tested on a local build of the change before it was merged, on the Ubuntu 26.04 image. No published release was run, and `host-gc run` from a timer is not tested |
-| Host GC rounds, `mode = "act"` (opt-in), and `hard_pressure_action = "refuse"` | Live-tested on a local build of the change before it was merged, with made-up controllers and the provider binary run by hand, including disk pressure and a full disk. Not tested for a controller that GARM knows, and no published release was run |
-| `linux/arm64` | Published, not tested end to end |
+| Host GC rounds, `mode = "act"` (opt-in), and `hard_pressure_action = "refuse"` | Live-tested on a local build of the change before it was merged, with made-up controllers and the provider binary run by hand, including disk pressure and a full disk. The full disk was tested again with v0.2.18-rc.1. Not tested for a controller that GARM knows |
+| `linux/arm64` | `v0.3.0-rc.1` passed the live gate with GARM v0.2.2 on both runner images, without DinD and with a privileged sidecar, and on a non-JIT pool with the Ubuntu 24.04 image |
 | `sysbox-runc` | Unit tests only |
-| Pool with non-JIT runners (`disable_jit_config`), no webhook | Live-tested on a local build of the v0.2.13 code and a locally built runner image; GARM lists the runner as `pending` for its whole life |
-| Job-started hook and `job_hooks` (`fail` and `warn` through `extra_specs`), Ubuntu 26.04 image, scale sets and a non-JIT pool | Live-tested on a local build of the change before the Go 1.27.4 update, with a locally built runner image |
+| Pool with non-JIT runners (`disable_jit_config`), no webhook | Live-tested on a local build of #111, which is part of v0.2.18, with the v0.2.17 runner image; GARM lists the runner as `pending` for its whole life |
+| Job-started hook and `job_hooks` (`fail` and `warn` through `extra_specs`), Ubuntu 26.04 image, scale sets and a non-JIT pool | Live-tested on a local build of the change before the Go 1.27.4 update, with a locally built runner image. The hook also ran in every job of the v0.2.18-rc.1 gate |
 | Pools with webhooks, `interface_version` v0.1.1 with GARM | Not tested end to end |
+| GitHub Enterprise Server | Not tested; every live run used github.com |
 
 ## Compatibility
 
-Use `interface_version = "v0.1.0"` on GARM v0.2.1 and earlier. GARM v0.2.1 has a
+The live gate has run only on GARM v0.2.1 and v0.2.2. Use
+`interface_version = "v0.1.0"` on GARM v0.2.1 and earlier. GARM v0.2.1 has a
 bug in its v0.1.1 `ListInstances` wrapper, fixed by
 [cloudbase/garm#878](https://github.com/cloudbase/garm/pull/878) in GARM v0.2.2.
 The provider supports both interface versions. The live gate still registers

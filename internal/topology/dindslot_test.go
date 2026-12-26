@@ -11,6 +11,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/volume"
+	"github.com/docker/docker/errdefs"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
@@ -229,5 +230,76 @@ func TestTeardownKeepsSlotLeaseWhileADaemonMayRun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// peerRemoving makes the daemon answer the first n removals of the container named name
+// with the 409 it gives while another process is removing it, and every one if n < 0.
+func peerRemoving(fake *docker.FakeClient, name string, n int) {
+	fake.RemoveErrFunc = func(got string) error {
+		if got != name || n == 0 {
+			return nil
+		}
+		n--
+		return errdefs.Conflict(errors.New("removal of container " + name + " is already in progress"))
+	}
+}
+
+// TestTeardownWaitsForAPeersRemovalBeforeTheLease: a 409 does not mean the sidecar is
+// gone, so the lease must outlive it.
+func TestTeardownWaitsForAPeersRemovalBeforeTheLease(t *testing.T) {
+	for name, run := range teardownPaths {
+		t.Run(name, func(t *testing.T) {
+			m, fake := newManager(t)
+			leaseID := seedSlotAllocation(t, fake, "job-1")
+			peerRemoving(fake, spec.DindContainerName("job-1"), 2)
+
+			if err := run(m); err != nil {
+				t.Fatalf("%s = %v, want success once the peer's removal is over", name, err)
+			}
+			if n := countContainers(t, fake); n != 0 {
+				t.Fatalf("%s left %d containers", name, n)
+			}
+			var removed []string
+			for _, r := range fake.RemoveOrder {
+				if id, ok := strings.CutPrefix(r, "container:"); ok {
+					removed = append(removed, id)
+				}
+			}
+			if last := removed[len(removed)-1]; last != leaseID {
+				t.Errorf("%s removed %q last, want the lease %q", name, last, leaseID)
+			}
+		})
+	}
+}
+
+// TestTeardownGivesUpOnAStuckPeerRemoval: the wait ends at its limit or with the
+// caller's context, with an error, and the lease stays because a daemon may still run.
+func TestTeardownGivesUpOnAStuckPeerRemoval(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		wait       time.Duration
+		ctxTimeout time.Duration
+		wantErr    string
+	}{
+		{"at the limit", 10 * time.Millisecond, time.Minute, "still not removed after 10ms"},
+		{"when the context ends", time.Minute, 10 * time.Millisecond, context.DeadlineExceeded.Error()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, fake := newManager(t)
+			m.peerRemovalWait = tt.wait
+			seedSlotAllocation(t, fake, "job-1")
+			peerRemoving(fake, spec.DindContainerName("job-1"), -1)
+			ctx, cancel := context.WithTimeout(context.Background(), tt.ctxTimeout)
+			defer cancel()
+
+			_, err := m.TeardownAllocation(ctx, "job-1")
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), "already in progress") {
+				t.Errorf("TeardownAllocation = %v, want the daemon's 409 and %q", err, tt.wantErr)
+			}
+			if !leaseExists(t, fake) {
+				t.Error("the slot lease was released while the sidecar's removal was still in progress")
+			}
+		})
 	}
 }

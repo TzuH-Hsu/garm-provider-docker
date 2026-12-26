@@ -125,10 +125,12 @@
     "resources": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Container memory limits. No cpu or pids limits by design (ADR-005).",
+      "description": "Container memory and CPU limits. No pids limits by design (ADR-005).",
       "properties": {
         "runner_memory": { "type": "string", "description": "Runner memory ceiling as a human byte size (e.g. \"8GiB\"). Empty means unlimited. Bounds extra_specs.runner_memory." },
-        "dind_memory": { "type": "string", "description": "DinD sidecar memory ceiling. Bounds extra_specs.dind_memory." }
+        "dind_memory": { "type": "string", "description": "DinD sidecar memory ceiling. Bounds extra_specs.dind_memory." },
+        "runner_cpus": { "type": "string", "description": "Runner CPU ceiling as a quoted decimal number of CPUs (e.g. \"2\" or \"1.5\"), at least 0.01 and at most nine decimals. A hard cap, Docker's --cpus. Empty or \"0\" means unlimited. The daemon refuses to create a container with more CPUs than the host has. Bounds extra_specs.runner_cpus." },
+        "dind_cpus": { "type": "string", "description": "DinD sidecar CPU ceiling, shared by the containers a job starts in it. Bounds extra_specs.dind_cpus." }
       }
     },
     "network": {
@@ -149,6 +151,8 @@
         "properties": {
           "runner_memory": { "type": "string", "description": "Per-flavor runner memory ceiling override." },
           "dind_memory": { "type": "string", "description": "Per-flavor dind memory ceiling override." },
+          "runner_cpus": { "type": "string", "description": "Per-flavor runner CPU ceiling override. \"0\" removes the limit that [resources] sets." },
+          "dind_cpus": { "type": "string", "description": "Per-flavor dind CPU ceiling override. \"0\" removes the limit that [resources] sets." },
           "runner_image": { "type": "string", "description": "Per-flavor runner image override, digest-pinned under the same rule as top-level runner_image." }
         }
       }
@@ -181,7 +185,7 @@
         "retain": { "type": "string", "enum": ["pulled", "all"], "description": "\"pulled\" (default) keeps only registry-pulled images; \"all\" also keeps the build cache; a built image loses its tags and is deleted, and its next build reuses the cached layers. Tags that do not match a pulled image's repository are removed under both." },
         "scrub_timeout_seconds": { "type": "integer", "minimum": 30, "maximum": 600, "description": "Bound on the quarantine helper that scrubs a slot. Default 300." },
         "trusted_events": { "type": "array", "maxItems": 32, "items": { "type": "string", "enum": ["push", "schedule", "workflow_dispatch", "merge_group", "release", "repository_dispatch"] }, "description": "GitHub Actions events whose jobs may leave slot state for the next job, when they also run on the default branch. Default [\"push\", \"schedule\", \"workflow_dispatch\", \"merge_group\"]. Only events that need write access to the repository may be listed. Every other event is refused, pull_request, pull_request_target, issue_comment and workflow_run included." },
-        "untrusted_actors": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,62}(\\[bot\\])?$" }, "description": "Actors whose jobs never count as trusted, checked against both the actor and the triggering actor. Default [\"dependabot[bot]\", \"renovate[bot]\"]." },
+        "untrusted_actors": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,62}(\\[bot\\])?$" }, "description": "Actors whose jobs never count as trusted, checked against both the actor and the triggering actor. Default [\"dependabot[bot]\", \"renovate[bot]\"]." },
         "untrusted": { "type": "string", "enum": ["wipe", "keep"], "description": "\"wipe\" (default): a slot is wiped before its next job unless the job that last used it attested a trusted ref through the runner image's job-started hook. \"keep\" turns the check off. Defense in depth, not a security boundary." }
       }
     },

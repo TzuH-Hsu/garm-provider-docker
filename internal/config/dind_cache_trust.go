@@ -21,8 +21,9 @@ const (
 const maxDindCacheTrustListLen = 32
 
 // dindCacheActorPattern is a GitHub login, optionally with the [bot] suffix of
-// an app's bot account. No spaces: the runner hook splits the list on them.
-var dindCacheActorPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,62}(\[bot\])?$`)
+// an app's bot account. The login of an Enterprise Managed User has an underscore
+// before the enterprise's short code. No spaces: the runner hook splits the list on them.
+var dindCacheActorPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}(\[bot\])?$`)
 
 // defaultDindCacheTrustedEvents are the events whose jobs run code that is on the
 // default branch already, or about to land there through the merge queue.

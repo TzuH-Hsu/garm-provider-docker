@@ -16,11 +16,11 @@ import (
 // container ID. The runner must already be running and the dind image present. In
 // privileged-sidecar mode the sidecar joins runnerID's network namespace, so a port the
 // inner daemon publishes is reachable on the runner's 127.0.0.1; in sysbox-runc mode it
-// keeps its own namespace on the job network (ADR-001). storageDriver and
-// dindMemoryBytes are the values resolved from extra_specs. externalsVolume may be
+// keeps its own namespace on the job network (ADR-001). storageDriver, dindMemoryBytes
+// and dindNanoCPUs are the values resolved from extra_specs. externalsVolume may be
 // empty. root is the data root prepareDindDataRoot chose: a leased slot or a per-job
 // dind-state volume (ADR-006).
-func (p *Provider) startDindSidecar(ctx context.Context, identity spec.AllocationIdentity, nonce, dindMode, storageDriver string, dindMemoryBytes int64, createdAt time.Time, runnerID, externalsVolume string, root dindDataRoot) (string, error) {
+func (p *Provider) startDindSidecar(ctx context.Context, identity spec.AllocationIdentity, nonce, dindMode, storageDriver string, dindMemoryBytes, dindNanoCPUs int64, createdAt time.Time, runnerID, externalsVolume string, root dindDataRoot) (string, error) {
 	instanceName := identity.InstanceName
 
 	privileged, runtime, err := spec.DindRuntimeSelection(dindMode)
@@ -32,7 +32,10 @@ func (p *Provider) startDindSidecar(ctx context.Context, identity spec.Allocatio
 	labels[spec.LabelCreateNonce] = nonce
 	labels[spec.LabelDindState] = root.state
 	stopTimeout := 0
+	dindStateLabels := withNonce(identity.DindStateVolumeLabels(createdAt), nonce)
 	if root.isSlot() {
+		// A slot outlives the job, so it must never carry a job's labels.
+		dindStateLabels = nil
 		labels[spec.LabelDindSlot] = root.volume
 		// dockerd must close its databases on the slot before the lease is released.
 		stopTimeout = spec.DindSlotStopTimeoutSeconds
@@ -43,18 +46,22 @@ func (p *Provider) startDindSidecar(ctx context.Context, identity spec.Allocatio
 		Image:         p.cfg.DindImage,
 		Labels:        labels,
 		MemoryBytes:   dindMemoryBytes,
+		NanoCPUs:      dindNanoCPUs,
 		StorageDriver: storageDriver,
 		// Config-only, never extra_specs.
-		RegistryMirrors:     p.cfg.RegistryMirrors,
-		InsecureRegistries:  p.cfg.InsecureRegistries,
-		Privileged:          privileged,
-		Runtime:             runtime,
-		SocketVolumeName:    spec.SocketVolumeName(instanceName, nonce),
-		DindStateVolumeName: root.volume,
-		StopTimeoutSeconds:  stopTimeout,
+		RegistryMirrors:       p.cfg.RegistryMirrors,
+		InsecureRegistries:    p.cfg.InsecureRegistries,
+		Privileged:            privileged,
+		Runtime:               runtime,
+		SocketVolumeName:      spec.SocketVolumeName(instanceName, nonce),
+		SocketVolumeLabels:    withNonce(identity.SocketVolumeLabels(createdAt), nonce),
+		DindStateVolumeName:   root.volume,
+		DindStateVolumeLabels: dindStateLabels,
+		StopTimeoutSeconds:    stopTimeout,
 		// Mounted at the runner's path, so the daemon resolves a nested `docker run -v
 		// "$PWD":/work` bind source to the checked-out files.
-		WorkspaceVolumeName: spec.WorkspaceVolumeName(instanceName, nonce),
+		WorkspaceVolumeName:   spec.WorkspaceVolumeName(instanceName, nonce),
+		WorkspaceVolumeLabels: withNonce(identity.WorkspaceVolumeLabels(createdAt), nonce),
 		// Same reason for the externals a container job binds as /__e. The runner, created
 		// first, pins this volume and has revalidated it, so the sidecar needs no check of
 		// its own. Keep that order in sysbox-runc mode too.
