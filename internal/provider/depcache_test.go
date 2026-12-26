@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -401,6 +402,9 @@ func TestDependencyCacheRunnerImageMovedFailsClosed(t *testing.T) {
 			fake.ImageIDs = map[string]string{depCacheTestImage: "sha256:moved"}
 		}
 	}
+
+	fake.StartErr = errors.New("the unchecked runner was started")
+	fake.StartErrContainerName = spec.RunnerContainerName("dep-moved")
 
 	_, err := p.CreateInstance(context.Background(), depBootstrap("dep-moved", srv.URL, ""))
 

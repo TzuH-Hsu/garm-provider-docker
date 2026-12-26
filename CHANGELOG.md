@@ -78,8 +78,7 @@ Earlier versions are described on the
 
 - `[cache] toolcache_path` and `pnpm_store_path` may no longer be at, inside or
   around `/opt/garm` or `/etc/garm`, where the runner images keep the job-started
-  hook and its settings, and may not hold control characters. Such a config fails
-  to load.
+  hook and its settings. Such a config fails to load.
 - The runner images' job-started dispatcher runs `job-started.d` drop-ins
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache

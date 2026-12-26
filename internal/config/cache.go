@@ -5,7 +5,6 @@ import (
 	"path"
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 // Cache defaults. Caching is on out of the box; allow_org_shared stays off.
@@ -126,9 +125,6 @@ func validateCacheMountPath(field, raw string) error {
 	}
 	if !strings.HasPrefix(raw, "/") {
 		return fmt.Errorf("%s %q must be an absolute path", field, raw)
-	}
-	if strings.ContainsFunc(raw, unicode.IsControl) {
-		return fmt.Errorf("%s %q must not contain control characters", field, raw)
 	}
 	cleaned := path.Clean(raw)
 	if cleaned != raw {
