@@ -106,6 +106,18 @@ func dockerTry(args ...string) (string, error) {
 	return buf.String(), err
 }
 
+// egressProbeURL is a public page without an API quota. api.github.com answers 403 once
+// the host's IP address has used up its unauthenticated requests, and GitHub-hosted
+// runners share their addresses.
+const egressProbeURL = "https://github.com/robots.txt"
+
+// reachesInternet reports whether container gets an HTTP answer from egressProbeURL, and
+// what wget printed. An error status is an answer too: the request got out.
+func reachesInternet(container string) (bool, string) {
+	out, err := dockerTry("exec", container, "wget", "-q", "-O", "/dev/null", "-T", "6", egressProbeURL)
+	return err == nil || strings.Contains(out, "HTTP/"), strings.TrimSpace(out)
+}
+
 // newMetadataServer serves the three JIT credential files over HTTPS, asserting
 // the Bearer instance token on every request.
 func newMetadataServer(t *testing.T) *httptest.Server {
@@ -305,11 +317,10 @@ enabled = false
 	// A runner needs real egress to register with GitHub, and DinD needs it for
 	// registry pulls, so check reachability, not just the flag. The wget timeout
 	// keeps it from hanging.
-	egressOut, egressErr := dockerTry("exec", containerID, "sh", "-c", "wget -qO- -T 5 https://api.github.com/zen")
-	if egressErr != nil {
-		t.Errorf("(f) runner could NOT reach the external network on an internal=false job network: %v\n%s", egressErr, egressOut)
+	if ok, out := reachesInternet(containerID); !ok {
+		t.Errorf("(f) runner could NOT reach the external network on an internal=false job network: %s", out)
 	} else {
-		t.Logf("[f] outbound egress works on the default internal=false network; api.github.com/zen replied: %q", strings.TrimSpace(egressOut))
+		t.Logf("[f] outbound egress works on the default internal=false network")
 	}
 
 	// (b) The workspace volume exists, is labeled, and is mounted at the runner
@@ -359,26 +370,17 @@ enabled = false
 	hostsFile, _ := dockerTry("exec", containerID, "cat", "/etc/hosts")
 	t.Logf("[ipv6] sysctl=%q lo.disable_ipv6=%s; /etc/hosts (informational):\n%s", ipv6Sysctl, loIPv6, hostsFile)
 
-	// The runner has no host docker.sock mount and no token or metadata URL in its env.
-	mounts := dockerOut(t, "inspect", containerID, "-f", "{{json .Mounts}}")
-	if strings.Contains(mounts, "/var/run/docker.sock") {
-		t.Errorf("[security] runner has a host docker.sock mount: %s", mounts)
-	}
+	// The runner mounts nothing of the host, such as its docker.sock, and shows no
+	// credential, token or metadata URL in its configuration.
+	assertOnlyVolumeMounts(t, containerID)
 	envDump := dockerOut(t, "inspect", containerID, "-f", "{{range .Config.Env}}{{println .}}{{end}}")
-	if strings.Contains(envDump, instanceToken) || strings.Contains(envDump, srv.URL) {
-		t.Errorf("[security] runner env leaks the instance token or metadata URL")
+	if strings.Contains(envDump, srv.URL) {
+		t.Errorf("[security] runner env leaks the metadata URL")
 	}
-	t.Logf("[security] no host socket mount; no token/metadata-url in env")
+	assertNoCredentialsInInspect(t, containerID)
 
-	// The credential files landed in the tmpfs. Only their presence is checked,
-	// so the contents never reach the log.
-	credLs, _ := dockerTry("exec", containerID, "ls", "-la", "/run/garm")
-	t.Logf("[creds] /run/garm listing:\n%s", credLs)
-	for _, f := range []string{"runner", "credentials", "credentials_rsaparams", ".delivered"} {
-		if _, err := dockerTry("exec", containerID, "test", "-e", "/run/garm/"+f); err != nil {
-			t.Errorf("[creds] /run/garm/%s missing", f)
-		}
-	}
+	// The credential files landed in the tmpfs, readable by the runner user only.
+	assertCredentialsDelivered(t, containerID)
 
 	// (c) A duplicate create exits 31 and leaves the first allocation intact.
 	b2 := bootstrap(srv.URL, caBundle)
@@ -450,10 +452,18 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
+// assertForeignPresent requires the canary name to be the container that
+// ensureForeignCanaries created, still in its first run.
 func assertForeignPresent(t *testing.T, name string) {
 	t.Helper()
-	if _, err := dockerTry("inspect", name); err != nil {
-		t.Errorf("[foreign] protected container %q is missing/modified: %v", name, err)
+	before, ok := foreignCanaryStates.Load(name)
+	if !ok {
+		t.Fatalf("[foreign] %q is not a canary of ensureForeignCanaries", name)
+	}
+	if now, err := containerState(name); err != nil {
+		t.Errorf("[foreign] protected container %q is gone: %v", name, err)
+	} else if now != before {
+		t.Errorf("[foreign] protected container %q changed:\n  before: %s\n  now:    %s", name, before, now)
 	}
 }
 
@@ -509,6 +519,11 @@ func ensureForeignCanaries(t *testing.T) []string {
 			t.Fatalf("create foreign canary %q: %v", name, err)
 		}
 		ids = append(ids, id)
+		state, err := containerState(name)
+		if err != nil {
+			t.Fatalf("read the state of foreign canary %q: %v", name, err)
+		}
+		foreignCanaryStates.Store(name, state)
 	}
 	return names
 }
