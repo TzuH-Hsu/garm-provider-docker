@@ -16,6 +16,7 @@ For the live gate's own failures, see the troubleshooting table in
 - [Creates fail: `metadata-url` uses cleartext http](#creates-fail-metadata-url-uses-cleartext-http)
 - [Creates fail: no free network address pool](#creates-fail-no-free-network-address-pool)
 - [Creates fail: `extra_specs` rejected](#creates-fail-extra_specs-rejected)
+- [Creates fail: range of CPUs](#creates-fail-range-of-cpus)
 - [Creates fail: `sysbox-runc` runtime missing](#creates-fail-sysbox-runc-runtime-missing)
 - [DinD jobs fail: the sidecar's daemon never comes up](#dind-jobs-fail-the-sidecars-daemon-never-comes-up)
 - [A runner stays `pending` or `installing` in GARM](#a-runner-stays-pending-or-installing-in-garm)
@@ -186,6 +187,22 @@ even when allowlisted. Check a pool's `extra_specs` before you apply it with
 the `ValidatePoolInfo` command shown in
 [Emitting the schemas](config-reference.md#emitting-the-schemas-from-the-binary-v011).
 It does not report a missing `dind_image`; only `CreateInstance` does.
+
+## Creates fail: range of CPUs
+
+**Symptom.** Every create of a pool fails with
+`range of CPUs is from 0.01 to 8.00, as there are only 8 CPUs available`, after
+`failed to create container for "<runner name>"` or
+`failed to create DinD sidecar for "<runner name>"`.
+
+**Cause.** The pool's `runner_cpus` (the first message) or `dind_cpus` (the
+second) is higher than the Docker host's CPU count, for example after the config
+moved to a smaller host.
+
+**Fix.** Lower the value in `[resources]`, the pool's `[flavors.<name>]` entry or
+its `extra_specs`. `docker info --format '{{.NCPU}}'` prints the host's count. The
+failed create is rolled back. See
+[CPU limits](config-reference.md#cpu-limits).
 
 ## Creates fail: `sysbox-runc` runtime missing
 

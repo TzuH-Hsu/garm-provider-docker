@@ -225,6 +225,19 @@ func TestBuildRunnerContainerMemoryLimit(t *testing.T) {
 	}
 }
 
+func TestBuildContainersCPULimit(t *testing.T) {
+	for _, nanoCPUs := range []int64{0, 1_500_000_000} {
+		_, runner := BuildRunnerContainer(RunnerContainerSpec{Image: "x", NanoCPUs: nanoCPUs})
+		if runner.Resources.NanoCPUs != nanoCPUs {
+			t.Errorf("runner NanoCPUs = %d, want %d", runner.Resources.NanoCPUs, nanoCPUs)
+		}
+		_, dind := BuildDindContainer(DindContainerSpec{Image: "x", NanoCPUs: nanoCPUs})
+		if dind.Resources.NanoCPUs != nanoCPUs {
+			t.Errorf("sidecar NanoCPUs = %d, want %d", dind.Resources.NanoCPUs, nanoCPUs)
+		}
+	}
+}
+
 // mountByTarget returns the mount whose Target is dest, or a zero mount + false.
 func mountByTarget(mounts []mount.Mount, dest string) (mount.Mount, bool) {
 	for _, m := range mounts {

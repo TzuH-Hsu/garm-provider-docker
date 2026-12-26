@@ -255,13 +255,12 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		return guarded(err)
 	}
 
-	memoryBytes := resolved.RunnerMemoryBytes
-
 	cfg, hostCfg := spec.BuildRunnerContainer(spec.RunnerContainerSpec{
 		Image:               runnerImage,
 		Env:                 env,
 		Labels:              labels,
-		MemoryBytes:         memoryBytes,
+		MemoryBytes:         resolved.RunnerMemoryBytes,
+		NanoCPUs:            resolved.RunnerNanoCPUs,
 		WorkspaceVolumeName: spec.WorkspaceVolumeName(instanceName, nonce),
 		// The labels keep a volume that this create has to recreate, because its
 		// allocation was torn down meanwhile, within reach of every teardown.
@@ -294,7 +293,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	// serves the job.
 	var dindID string
 	if dindEnabled {
-		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, createdAt, runnerID, plan.externalsVolume, dindRoot)
+		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, resolved.DindNanoCPUs, createdAt, runnerID, plan.externalsVolume, dindRoot)
 		if derr != nil {
 			return guarded(derr)
 		}

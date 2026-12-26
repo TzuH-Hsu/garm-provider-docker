@@ -21,6 +21,17 @@ Earlier versions are described on the
   default, and scale sets never used this token. Low severity: it takes a local
   account on the host. If you use such pools, update the runner image.
 
+### Added
+
+- Optional CPU limits: `runner_cpus` and `dind_cpus` in `[resources]` and
+  `[flavors.<name>]`, as quoted numbers such as `"2"` or `"1.5"`. They are hard
+  caps, like Docker's `--cpus`, and the ceilings for the new `extra_specs` keys
+  of the same names. Unset means unlimited, as before. `nproc` in a job still
+  shows every core of the host, so set the parallelism of build tools yourself.
+  Remove the keys from every pool's `extra_specs` before you downgrade: an older
+  provider rejects them. See
+  [CPU limits](docs/config-reference.md#cpu-limits).
+
 ### Changed
 
 - A create whose GARM metadata URL breaks the provider's rule (`https`, or
