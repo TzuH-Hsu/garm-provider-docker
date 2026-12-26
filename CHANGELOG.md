@@ -98,6 +98,9 @@ Earlier versions are described on the
 - A create whose GARM metadata URL breaks the provider's rule (`https`, or
   `http` to a loopback address) now fails at once. Before, it failed only after
   the image pulls.
+- `[cache] toolcache_path` and `pnpm_store_path` may no longer be at, inside or
+  around `/opt/garm` or `/etc/garm`, where the runner images keep the job-started
+  hook and its settings. Such a config fails to load.
 - The runner images' job-started dispatcher runs `job-started.d` drop-ins
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
@@ -150,6 +153,8 @@ Earlier versions are described on the
   default entries are not affected. This needs the new runner image.
 - `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
   such as `mona-cat_octo`. Before, the underscore made the config fail to load.
+- Host GC in `act` mode empties a cache volume in which a job left a file or a
+  symlink named `.garm-trash`. Before, every wipe of that volume was aborted.
 
 ## [0.3.0] - 2026-12-25
 
