@@ -296,11 +296,14 @@ keep some for other work:
   the host's CPU count by what the other work needs.
 - **It is a ceiling, not a reservation.** A job at its cap is slowed down, not
   stopped, and it cannot borrow idle cores.
-- **The job still sees every core.** `nproc` and most tools report the host's
-  CPU count, so `make -j$(nproc)` on a 16-core host starts 16 compilers on a
-  4-CPU cap, which costs memory and can be slower than `-j4`. Set the
-  parallelism in the workflow. Some runtimes, such as Go 1.25 and later and
-  current JVMs, read the limit themselves.
+- **Most tools still see every core.** They report the host's CPU count, and so
+  does `nproc` before GNU coreutils 9.8. `make -j$(nproc)` on a 16-core host then
+  starts 16 compilers on a 4-CPU cap, which costs memory and can be slower than
+  `-j4`. Set the parallelism in the workflow. Some runtimes, such as Go 1.25 and
+  later and current JVMs, read the limit themselves.
+- **`dind_cpus` needs a private cgroup namespace**, Docker's default on cgroup
+  v2. If the host's daemon sets `default-cgroupns-mode` to `host`, the containers
+  that a job starts can run outside the sidecar's cgroup and exceed the cap.
 - **The value must fit the host.** Docker refuses to create a container with
   more CPUs than the host has, so every create of that pool fails (see
   [troubleshooting](troubleshooting.md#creates-fail-range-of-cpus)). The
