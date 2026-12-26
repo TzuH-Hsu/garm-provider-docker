@@ -638,8 +638,9 @@ func rejectUnsupportedTmpfsMount(hostConfig *container.HostConfig) error {
 // ContainerCreate records a container in the created state. Like the daemon it
 // rejects a long-syntax tmpfs with uid or gid options, a duplicate name (Conflict)
 // and, with IPv6SysctlFailsAtCreate, an unsupported net.ipv6.* sysctl. It creates
-// any missing named volume it references, unlabeled. CreateErr fails the call, and
-// with CreateErrLeaksContainer the container is recorded anyway.
+// any missing named volume it references, with only the labels in the mount's
+// VolumeOptions. CreateErr fails the call, and with CreateErrLeaksContainer the
+// container is recorded anyway.
 func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, hostConfig *container.HostConfig, _ *network.NetworkingConfig, _ *ocispec.Platform, containerName string) (container.CreateResponse, error) {
 	// Runs before the lock is taken so the hook can occupy a name this call then collides with.
 	if f.CreateHook != nil {
@@ -733,14 +734,18 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 	if c.logDriver == "" {
 		c.logDriver = f.DefaultLogDriver
 	}
-	// A missing named volume is created unlabeled, as `docker create -v missing:/x`
-	// does on the real daemon. A caller that expects its labeled cache volume must
-	// notice the substitution (ADR-003, "A cache's identity is its label set, not its
-	// name").
+	// A missing named volume is created with the mount's labels, or unlabeled if it has
+	// none, as `docker create -v missing:/x` does on the real daemon. A caller that
+	// expects its labeled cache volume must notice the substitution (ADR-003, "A cache's
+	// identity is its label set, not its name").
 	for _, m := range c.mounts {
 		if m.Type == mount.TypeVolume && m.Source != "" {
 			if _, ok := f.volumes[m.Source]; !ok {
-				f.volumes[m.Source] = &fakeVolume{name: m.Source, labels: map[string]string{}, created: f.now()}
+				labels := map[string]string{}
+				if m.VolumeOptions != nil {
+					labels = cloneLabels(m.VolumeOptions.Labels)
+				}
+				f.volumes[m.Source] = &fakeVolume{name: m.Source, labels: labels, created: f.now()}
 			}
 		}
 	}

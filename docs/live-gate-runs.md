@@ -9,6 +9,7 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
+| [`v0.3.0-rc.1`, host GC on amd64](#v030-rc1-host-gc-on-amd64-2026-12-25), release asset; every case was run by hand | 2026-12-25 | none | not run | not run | not run | not run | not used |
 | [v0.3.0 changes on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), `v0.3.0-rc.1` release asset, also with `--exit-report`; most cases were run by hand, with local provider builds | 2026-12-25 | Ubuntu 24.04 and 26.04, `v0.3.0-rc.1` images, digest-pinned; by hand 24.04 `v0.2.19` with a newer entrypoint | 29 PASS on each | 54 PASS on 24.04, 55 PASS on 26.04, without mirror | 30 PASS | all PASS | d774572 |
 | [`v0.2.19-rc.1`](#release-candidate-v0219-rc1-2026-12-24) release assets | 2026-12-24 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | a1b661a |
 | [`v0.2.18-rc.1`](#release-candidate-v0218-rc1-2026-12-23) release assets; the full-disk and downgrade cases were run by hand | 2026-12-23 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | 6a304e5 |
@@ -68,6 +69,9 @@ compare only between runs of the same revision:
   a regression check with the same build. 4a05368 is the last head of #111,
   merged as 45e74aa. No published release asset was run; the runner image was
   the published `v0.2.17` image.
+- The `v0.3.0-rc.1` run on amd64 used the provider binary by hand, against a
+  second Docker daemon. It ran no job and no step of the script, so it has no
+  counts.
 - The arm64 run is the first with the disk probe check, one PASS more in `none`.
   In two of the runs on 24.04, `--dind` and `--pool --non-jit`, that check was
   skipped, because the newest probe result was older than the binary.
@@ -78,6 +82,45 @@ compare only between runs of the same revision:
 
 After the records come the [known upstream issue](#known-upstream-issue) they
 refer to and [what is still unverified](#still-unverified).
+
+## `v0.3.0-rc.1`: host GC on amd64, 2026-12-25
+
+The disk probe of host GC
+([#137](https://github.com/TzuH-Hsu/garm-provider-docker/pull/137)), host GC on a
+full disk, and a downgrade to `v0.2.19` have been run by hand on an amd64 host with
+the draft release asset of `v0.3.0-rc.1`, on 2026-12-25. No job ran. The runs with
+real jobs for this version are those
+[on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25).
+
+**Environment**
+
+- Provider: the candidate's `linux_amd64` release asset, sha256
+  `eef80b73c0f080f69539481a0953a91db63823a2ff7b84e4a0a370e186707ef1`, with its
+  checksum and signature verified. It was invoked by hand with a made-up controller
+  ID, without GARM.
+- A second Docker daemon on the host, in its own network namespace, with the
+  classic overlay2 image store on XFS loopback disks of 6 GB.
+
+**Results**
+
+| Case | Result |
+|---|---|
+| Layers and volumes on one disk | One reading, `both.*`; no `volumes.*` or `layers.*` |
+| Layers on a second disk | `volumes.*` with `counts=yes` and `layers.*` with `counts=advisory`; no `both.*` |
+| One disk with `overlay2.size=2G` | Two readings. `layers.*` gives the 2 GiB limit of one container, not the disk. It is `advisory`, so it does not set the pressure level |
+| Act mode, no free space | The round exits 3 with the daemon's `no space left on device`. No container, volume or image was created or removed, and `ListInstances` still works |
+| After space is freed | The next round has a fresh probe and `pressure=none` |
+| `v0.2.19` on the records of `v0.3.0-rc.1` | `host-gc status` and `ListInstances` work. The next round of `v0.2.19` was not shown to probe again, see below |
+| A copy of a working `v0.2.19` config, which sets no `extra_env` | Accepted without a warning |
+
+- **`overlay2.size`.** This is why `layer_filesystem = "use"` is only for hosts
+  without a per-container size limit: the reading would be of that limit.
+- **Deviation.** The old version's round came 4 minutes after the last probe, inside
+  the 5 minutes in which this config reuses a result. So it did not show a fresh
+  probe by the old version. The case was repeated with a longer wait
+  [on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), where it did.
+- **Not run.** Real jobs with the `linux_amd64` asset and the amd64 runner images,
+  and the round above with a longer wait on amd64.
 
 ## v0.3.0 changes on an arm64 host, 2026-12-25
 
@@ -116,6 +159,8 @@ The run had two parts:
   the `linux_arm64` release asset of `v0.3.0-rc.1`, with its checksum verified.
 - Runner image, by hand: `garm-runner-noble:v0.2.19` (Ubuntu 24.04, arm64) with
   the entrypoint of the changes under test. Its hook files are those of `main`.
+- Downgrade case: the `linux_arm64` release asset of `v0.3.0-rc.1` and a local
+  build of the `v0.2.19` tag, invoked by hand with a made-up controller ID.
 
 **Results of the script**
 
@@ -150,6 +195,7 @@ JIT runners. Removing the runner through GARM cleaned everything up.
 | Log retention during a job | with 7 days and, after the fix below, with 0 days: the job succeeded and its log on GitHub was complete |
 | Volumes and image layers on one disk | reported once, as `both`, in every round |
 | Volumes and image layers on two disks | reported as `volumes` and `layers`, in both rounds |
+| `v0.2.19` on the host GC records of `v0.3.0-rc.1`, without GARM | `host-gc status` and `ListInstances` work. Its next round, more than 9 minutes later, probed the disk again and ended with `pressure=none`. It reported the one disk as `volumes` and `layers`, which #137 changes to `both` |
 | DinD image cache | the second job reused the slot's images |
 
 `job_hooks` in the provider config, on scale sets, with a 0-byte `pnpm` placed in

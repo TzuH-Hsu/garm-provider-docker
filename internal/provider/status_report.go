@@ -17,6 +17,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/pkg/stdcopy"
 
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/docker"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/logging"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/metadata"
 )
@@ -92,10 +93,7 @@ func (p *Provider) reportRunnerStatus(ctx context.Context, b params.BootstrapIns
 	if err := p.spawnStatusWatcher(ctx, req); err != nil {
 		slog.WarnContext(ctx, "CreateInstance: could not start the runner status watcher; the runner stays pending (continuing)",
 			"instance", b.Name, "error", logging.Redact(err.Error(), b.InstanceToken))
-		return
 	}
-	slog.InfoContext(ctx, "CreateInstance: started the runner status watcher; it reports installing, then idle once the runner is listening for jobs",
-		"instance", b.Name, "timeout", sr.Timeout())
 }
 
 // postStatus sends one status report under its own bounded context.
@@ -126,6 +124,9 @@ var errRunnerStopped = errors.New("runner container is no longer running")
 // stopped) before the listening marker appeared.
 var errLogStreamEnded = errors.New("runner log stream ended before the runner was listening")
 
+// errRunnerStateUnread reports that the daemon did not say whether the runner is running.
+var errRunnerStateUnread = errors.New("cannot read the runner container's state")
+
 // waitRunnerListening follows the runner container's stdout until it prints
 // runnerListeningMarker (true), the stream ends because the container stopped,
 // or timeout elapses (false, with the reason). The stream is the daemon's
@@ -138,7 +139,7 @@ func (p *Provider) waitRunnerListening(ctx context.Context, containerID string, 
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	rc, err := p.cli.ContainerLogs(waitCtx, containerID, container.LogsOptions{ShowStdout: true, Follow: true})
+	rc, err := p.followRunnerLogs(waitCtx, containerID)
 	if err != nil {
 		if waitCtx.Err() != nil {
 			return false, false, waitCtx.Err()
@@ -175,6 +176,29 @@ func (p *Provider) waitRunnerListening(ctx context.Context, containerID string, 
 	return false, false, errLogStreamEnded
 }
 
+// followRunnerLogs opens the runner's stdout. While no daemon answers, as during a daemon
+// restart, it tries again until ctx ends: only an answer from the daemon says whether the
+// logs can be read.
+func (p *Provider) followRunnerLogs(ctx context.Context, containerID string) (io.ReadCloser, error) {
+	warned := false
+	for backoff := exitWaitBackoff; ; backoff = min(2*backoff, readinessBackoffMax) {
+		rc, err := p.cli.ContainerLogs(ctx, containerID, container.LogsOptions{ShowStdout: true, Follow: true})
+		if err == nil || !docker.IsConnectionFailed(err) {
+			return rc, err
+		}
+		if !warned {
+			warned = true
+			slog.WarnContext(ctx, "cannot open the runner's logs: the Docker daemon does not answer; retrying until the status-report timeout",
+				"container_id", containerID, "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+	}
+}
+
 // confirmRunning reports whether the runner is still running after a readiness signal.
 // A runner that exited must not be reported idle: GARM's scale-set reaper only collects
 // pending and installing runners, so that report would strand it.
@@ -184,7 +208,7 @@ func (p *Provider) confirmRunning(ctx context.Context, containerID string) (bool
 		if cerrdefs.IsNotFound(err) {
 			return false, errRunnerStopped
 		}
-		return false, fmt.Errorf("inspecting the runner container: %w", err)
+		return false, fmt.Errorf("%w: %w", errRunnerStateUnread, err)
 	}
 	st := info.State
 	if st == nil || !st.Running || st.Restarting || st.Paused || st.Dead || st.OOMKilled {

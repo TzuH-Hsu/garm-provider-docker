@@ -74,6 +74,21 @@ The binary runs in GARM's process context, so GARM's container needs the host
 Docker socket mounted. Treat that as root access to the host. Never mount the
 socket into a runner or DinD sidecar.
 
+GARM's image does not contain this provider, so mount the binary as well. For
+example, with the binary installed on the host as in the
+[quick start](../README.md#quick-start) and GARM's API on port 80:
+
+```sh
+docker run -d --init --name garm -p 80:80 \
+  -v /etc/garm:/etc/garm \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /opt/garm/providers.d/garm-provider-docker:/opt/garm/providers.d/garm-provider-docker:ro \
+  ghcr.io/cloudbase/garm:v0.2.2
+```
+
+Mount the file, not the whole `providers.d` directory, which would hide the
+providers that GARM's image ships.
+
 Start GARM with an init process (`docker run --init`, or `init: true` in Docker
 Compose). The provider reports runner status from a short-lived background
 process that PID 1 must reap, and GARM's own image runs `/bin/garm` as PID 1,
@@ -96,6 +111,11 @@ docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-runner-resolute:latest
 # or, without a local Docker daemon:
 skopeo inspect docker://ghcr.io/tzuh-hsu/garm-runner-noble:latest
 ```
+
+A pinned image also pins the GitHub runner inside it. GitHub
+[stops assigning jobs](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#runner-software-updates-on-self-hosted-runners)
+to a runner that is not updated within 63 days of a newer version, so follow
+the releases and re-pin in time.
 
 ## Inspecting image provenance and SBOMs
 
@@ -124,8 +144,13 @@ Scale sets are the tested path. To create a pool instead:
 ```sh
 garm-cli pool add --repo <repo> --provider-name docker_local \
   --min-idle-runners 0 --max-runners <n> --image unused \
-  --flavor unused --tags <your-labels>
+  --flavor unused --tags <your-labels> --enabled
 ```
+
+Without `--enabled` GARM creates the pool disabled and it never starts a
+runner. GARM learns of jobs for a pool from GitHub webhooks, so the repository
+also needs a [webhook](https://github.com/cloudbase/garm/blob/main/doc/webhooks.md)
+that GitHub can deliver to GARM. Scale sets need none.
 
 `--image` and `--flavor` are required by `garm-cli` but ignored by this provider.
 GARM's `--flavor` is a different thing from this provider's flavors: to pick a
@@ -199,6 +224,9 @@ you change its own `config.toml`.
 
    Calls already running finish with the old binary. A runner status watcher
    started by the old binary also finishes on its own, within about 11 minutes.
+
+   If GARM's container mounts the binary as a single file, it keeps the old
+   file after the rename. Restart the container to pick up the new one.
 5. **Re-pin the runner images.** Each release publishes runner images under
    its tag, and the live gate runs a release's binary with the runner images
    of the same tag. Look up the new digests
@@ -221,10 +249,13 @@ you change its own `config.toml`.
 1. **Remove the provider's runners through GARM.** Disable each scale set and
    pool that uses this provider, scale it to zero, wait until GARM lists no
    runners for it, and delete it (`garm-cli scaleset update <id>
-   --enabled=false`, then `garm-cli scaleset delete <id>`; for pools,
-   `garm-cli pool update <id> --min-idle-runners 0 --enabled=false` and
-   `garm-cli pool delete <id>`). GARM calls `DeleteInstance` for each runner,
-   which removes its containers, network and job volumes. A non-JIT runner
+   --min-idle-runners 0 --enabled=false`, then `garm-cli scaleset delete <id>`;
+   for pools, `garm-cli pool update <id> --min-idle-runners 0 --enabled=false`
+   and `garm-cli pool delete <id>`). GARM does not scale down a disabled pool,
+   so remove its idle runners with `garm-cli runner rm <runner name>`; GARM
+   refuses to delete a pool or scale set that still has runners. GARM calls
+   `DeleteInstance` for each runner, which removes its containers, network and
+   job volumes. A non-JIT runner
    that never ran a job stays `pending`; remove it with `garm-cli runner rm`,
    and delete its offline registration on GitHub if one remains.
 2. **Remove the `[[provider]]` entry** from GARM's `config.toml` and restart

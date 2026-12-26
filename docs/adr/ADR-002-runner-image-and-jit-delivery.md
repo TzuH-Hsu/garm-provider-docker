@@ -199,6 +199,10 @@ The decisions that follow:
   watch unless GARM refused it with a 4xx, because a GARM restart is no reason to lose the exit. A report moves
   `updated_at`, so in a pool it postpones the removal of the dead runner by up to 5 minutes. Scale sets are not
   affected. A runner that comes online in this window is not reported `idle`.
+- **A log stream that ends is not yet an exit.** It ends when the runner stops, but also when the daemon restarts,
+  which a runner outlives under `live-restore`. So the watcher asks for the container's state, and when it
+  is still up, or the daemon does not answer, it waits again until `timeout_seconds`. Reading the logs from their
+  start finds a "Listening for Jobs" line that came during the outage.
 - **A deleted runner is not a failure.** Teardown stops the container and then removes it, so the watcher waits 3
   seconds after a stop and reports nothing if the container is gone. A slower removal is refused by GARM, which
   marks the instance before it calls the provider. A completed job with exit code 0 is not reported either.
