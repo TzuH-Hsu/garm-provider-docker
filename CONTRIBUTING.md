@@ -47,6 +47,14 @@ shellcheck runner-images/common/entrypoint.sh runner-images/common/build/*.sh \
 line in `go.mod` and the `golang` image in the `Dockerfile` agree, and that the
 `go` line has not moved (see [Updating Go](#updating-go)).
 
+The parsers of input from outside, such as the config, `extra_specs` and the
+output of helper containers, have fuzz tests. `go test` runs only their seed
+inputs. After a change to one of them, let it search for a minute, for example:
+
+```sh
+go test ./internal/extraspecs -run '^$' -fuzz '^FuzzParseAndResolve$' -fuzztime 1m
+```
+
 CI also runs `scripts/govulncheck.sh` on every pull request and once a week.
 It fails on a vulnerability that this module's code reaches and that has a
 fixed version, and reports the rest. It is a separate check, not part of the

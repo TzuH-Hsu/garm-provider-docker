@@ -9,6 +9,7 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
+| [`v0.3.0-rc.1`](#release-candidate-v030-rc1-on-amd64-2026-12-26) release assets; the downgrade case was run by hand | 2026-12-26 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | ef5fc32 |
 | [`v0.3.0-rc.1`, host GC on amd64](#v030-rc1-host-gc-on-amd64-2026-12-25), release asset; every case was run by hand | 2026-12-25 | none | not run | not run | not run | not run | not used |
 | [v0.3.0 changes on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), `v0.3.0-rc.1` release asset, also with `--exit-report`; most cases were run by hand, with local provider builds | 2026-12-25 | Ubuntu 24.04 and 26.04, `v0.3.0-rc.1` images, digest-pinned; by hand 24.04 `v0.2.19` with a newer entrypoint | 29 PASS on each | 54 PASS on 24.04, 55 PASS on 26.04, without mirror | 30 PASS | all PASS | d774572 |
 | [`v0.2.19-rc.1`](#release-candidate-v0219-rc1-2026-12-24) release assets | 2026-12-24 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | a1b661a |
@@ -69,19 +70,61 @@ compare only between runs of the same revision:
   a regression check with the same build. 4a05368 is the last head of #111,
   merged as 45e74aa. No published release asset was run; the runner image was
   the published `v0.2.17` image.
-- The `v0.3.0-rc.1` run on amd64 used the provider binary by hand, against a
+- The host GC run of `v0.3.0-rc.1` used the provider binary by hand, against a
   second Docker daemon. It ran no job and no step of the script, so it has no
   counts.
 - The arm64 run is the first with the disk probe check, one PASS more in `none`.
   In two of the runs on 24.04, `--dind` and `--pool --non-jit`, that check was
   skipped, because the newest probe result was older than the binary.
-- `v0.2.18-rc.1` and `v0.2.19-rc.1` ran as the draft assets and images of the
-  release candidates. The final releases were built again from the same commits,
-  so their files and image digests differ. `v0.2.18-rc.1` is also the first gate
-  of the Ubuntu 24.04 image since `v0.2.3`.
+- `v0.2.18-rc.1`, `v0.2.19-rc.1` and `v0.3.0-rc.1` ran as the draft assets and
+  images of the release candidates. The final releases were built again from the
+  same commits, so their files and image digests differ. `v0.2.18-rc.1` is also
+  the first gate of the Ubuntu 24.04 image since `v0.2.3`.
 
 After the records come the [known upstream issue](#known-upstream-issue) they
 refer to and [what is still unverified](#still-unverified).
+
+## Release candidate `v0.3.0-rc.1` on amd64, 2026-12-26
+
+The [live gate](live-gate.md) has been run end to end against a live GARM with
+the draft release assets of `v0.3.0-rc.1`, on 2026-12-26, on an amd64 host.
+`v0.3.0` was tagged on the same commit, ef5fc32. This run closes the two gaps of
+the [host GC run on amd64](#v030-rc1-host-gc-on-amd64-2026-12-25): real jobs, and
+the downgrade case with a longer wait.
+
+**Environment**
+
+- GARM v0.2.2 (scale-set dispatch, no webhook); provider `interface_version`
+  v0.1.0.
+- Provider: the candidate's `linux_amd64` release asset, sha256
+  `eef80b73c0f080f69539481a0953a91db63823a2ff7b84e4a0a370e186707ef1`, with its
+  checksum and signature verified.
+- Runner images, digest-pinned:
+  - `ghcr.io/tzuh-hsu/garm-runner-noble@sha256:775f85648bac5e3e393693bfa02e797c3433102a06fcc41bcd264f7a5bc0adbf`
+  - `ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:4912fae24e2e58f0046174bc53fa53b1add6ba7ee241199dae5a48c3ff7f8e5a`
+- DinD image `docker:dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c`
+  and a Docker Hub pull-through mirror.
+
+**Results**
+
+| Variant | `verify` | GitHub jobs | `postjob` |
+|---|---|---|---|
+| Ubuntu 24.04, `none` | 28 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `none` | 28 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--dind` + registry mirror | 59 PASS, 0 FAIL | the job and the container job succeeded | 2 PASS, 0 FAIL |
+
+- **Script.** The counts are those of the script of the `v0.2.19-rc.1` run. The
+  script on `main` ran beside it on the same containers: 30, 30 and 61 PASS,
+  0 FAIL. It skipped its disk probe check, because host GC was `off` in the gate
+  entry's config.
+- **Status reports.** The provider reported each of these runners `idle` and
+  reported no exit.
+- **Downgrade to `v0.2.19`.** By hand, on a second Docker daemon: `v0.2.19` read
+  the records of `v0.3.0-rc.1`, `host-gc status` and `ListInstances` worked, and
+  its next round, about 10 minutes later, probed the disk again.
+- **Logs.** The provider log has no errors.
+- **Not run.** `--pool --non-jit`, and host GC rounds beside these jobs. Both were
+  run [on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25).
 
 ## `v0.3.0-rc.1`: host GC on amd64, 2026-12-25
 
@@ -119,8 +162,9 @@ real jobs for this version are those
   the 5 minutes in which this config reuses a result. So it did not show a fresh
   probe by the old version. The case was repeated with a longer wait
   [on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), where it did.
-- **Not run.** Real jobs with the `linux_amd64` asset and the amd64 runner images,
-  and the round above with a longer wait on amd64.
+- **Not run here.** Real jobs with the `linux_amd64` asset and the amd64 runner
+  images, and the round above with a longer wait on amd64. Both were run
+  [a day later](#release-candidate-v030-rc1-on-amd64-2026-12-26).
 
 ## v0.3.0 changes on an arm64 host, 2026-12-25
 
