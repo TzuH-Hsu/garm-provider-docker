@@ -254,6 +254,8 @@ in lower case. These win over the same names in `extra_specs.extra_env`.
   and container actions. The sidecar's `dockerd` pulls through it. If you set
   `registry_mirrors` to a host on your network, list that host in the proxy's
   `no_proxy`.
+- A proxy that inspects HTTPS traffic also needs its CA in the images; see
+  [A private certificate authority](../runner-images/README.md#a-private-certificate-authority).
 - Every job can read these variables, and so can anyone who can inspect
   containers on the host, including a password in the proxy's URL. The provider
   does not log them.
