@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/errdefs"
 
@@ -22,11 +25,12 @@ import (
 // exitWatch runs the detached watcher's logic in this process against a fake
 // daemon whose ContainerWait blocks until the runner stops.
 type exitWatch struct {
-	fake *docker.FakeClient
-	id   string
-	rec  *statusCallbacks
-	done chan struct{}
-	stop context.CancelFunc
+	fake  *docker.FakeClient
+	flaky *flakyClient
+	id    string
+	rec   *statusCallbacks
+	done  chan struct{}
+	stop  context.CancelFunc
 }
 
 // exitWatchOptions shapes startExitWatchWith. The watch gives up on the listening line
@@ -38,16 +42,51 @@ type exitWatchOptions struct {
 	proxyEnv        map[string]string
 	waitErrs        []error // what the first ContainerWait calls fail with
 	inspectErr      error   // what every ContainerInspect fails with
+	inspectErrs     []error // what the first ContainerInspect calls fail with
+	logEnds         int     // how many of the first log streams end at once
+	logErrs         []error // what the next ContainerLogs calls fail with
+	inProcess       bool    // watch as CreateInstance does when it cannot detach
 }
 
-// flakyWaitClient fails the first ContainerWait calls, as a restarting daemon does.
-type flakyWaitClient struct {
+// flakyClient fails the first calls of a kind, as a restarting daemon does.
+type flakyClient struct {
 	*docker.FakeClient
-	mu   sync.Mutex
-	errs []error
+	mu          sync.Mutex
+	errs        []error
+	inspectErrs []error
+	logEnds     int
+	logErrs     []error
+	logCalls    int
 }
 
-func (c *flakyWaitClient) ContainerWait(ctx context.Context, id string, cond container.WaitCondition) (<-chan container.WaitResponse, <-chan error) {
+func (c *flakyClient) ContainerLogs(ctx context.Context, id string, o container.LogsOptions) (io.ReadCloser, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.logCalls++
+	if c.logEnds > 0 {
+		c.logEnds--
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	if len(c.logErrs) == 0 {
+		return c.FakeClient.ContainerLogs(ctx, id, o)
+	}
+	err := c.logErrs[0]
+	c.logErrs = c.logErrs[1:]
+	return nil, err
+}
+
+func (c *flakyClient) ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.inspectErrs) == 0 {
+		return c.FakeClient.ContainerInspect(ctx, id)
+	}
+	err := c.inspectErrs[0]
+	c.inspectErrs = c.inspectErrs[1:]
+	return container.InspectResponse{}, err
+}
+
+func (c *flakyClient) ContainerWait(ctx context.Context, id string, cond container.WaitCondition) (<-chan container.WaitResponse, <-chan error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.errs) == 0 {
@@ -74,18 +113,23 @@ func startExitWatchWith(t *testing.T, o exitWatchOptions) *exitWatch {
 	cb, rec := newStatusCallbackServer(t, o.onStatus)
 	p, fake := newTestProvider(t)
 	fake.WaitForExit = true
-	p.cli = &flakyWaitClient{FakeClient: fake, errs: o.waitErrs}
+	flaky := &flakyClient{FakeClient: fake, errs: o.waitErrs, inspectErrs: o.inspectErrs, logEnds: o.logEnds, logErrs: o.logErrs}
+	p.cli = flaky
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &exitWatch{fake: fake, id: startFakeRunner(t, fake), rec: rec, done: make(chan struct{}), stop: cancel}
+	w := &exitWatch{fake: fake, flaky: flaky, id: startFakeRunner(t, fake), rec: rec, done: make(chan struct{}), stop: cancel}
 	fake.InspectErr = o.inspectErr
 	now := time.Now()
+	exitUntil := now.Add(o.window)
+	if o.inProcess {
+		exitUntil = time.Time{}
+	}
 	go func() {
 		defer close(w.done)
 		runStatusWatch(ctx, p, statusWatchRequest{
 			Instance: "i", ContainerID: w.id, DockerHost: "unix:///unused",
 			CallbackURL: cb.URL + "/api/v1/callbacks", InstanceToken: testInstanceToken,
 			Deadline: now.Add(o.timeout), ProxyEnv: o.proxyEnv,
-		}, now.Add(o.window))
+		}, exitUntil)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -354,17 +398,132 @@ func TestStatusWatchExitMessageIsRedacted(t *testing.T) {
 	}
 }
 
+// ContainerWait says for certain that the runner stopped, so the exit is reported even if
+// its cause cannot be read.
 func TestStatusWatchReportsAnExitItCannotRead(t *testing.T) {
 	w := startExitWatchWith(t, exitWatchOptions{
-		timeout: 30 * time.Second, window: time.Minute, inspectErr: errors.New("daemon unavailable"),
+		timeout: 100 * time.Millisecond, window: time.Minute, inspectErr: errors.New("daemon busy"),
 	})
-	w.waitReports(t, 1)
+	w.waitReports(t, 2)
 	w.exit(1)
 	w.waitDone(t)
-	wantReports(t, w.rec, "installing,installing")
+	wantReports(t, w.rec, "installing,installing,installing")
 	if msg := w.rec.lastMessage(); msg != statusMessageRunnerStopped {
 		t.Errorf("last message = %q, want %q", msg, statusMessageRunnerStopped)
 	}
+}
+
+// A log stream also ends when the daemon restarts, and with live-restore the runner
+// outlives that. Nothing is reported until the daemon says what became of it.
+func TestStatusWatchOutlivesADaemonRestart(t *testing.T) {
+	down := errors.New("cannot connect to the Docker daemon")
+	for _, tt := range []struct {
+		name string
+		o    exitWatchOptions
+	}{
+		{"daemon back within the settle", exitWatchOptions{logEnds: 1}},
+		{"daemon down for longer", exitWatchOptions{logEnds: 1, inspectErrs: []error{down, down}}},
+		{"stream ends again", exitWatchOptions{logEnds: 3, inspectErrs: []error{down}}},
+		{"watched by CreateInstance", exitWatchOptions{logEnds: 1, inspectErrs: []error{down}, inProcess: true}},
+	} {
+		t.Run(tt.name+", runner comes up", func(t *testing.T) {
+			tt.o.timeout, tt.o.window = 30*time.Second, time.Minute
+			w := startExitWatchWith(t, tt.o)
+			w.waitReports(t, 1)
+			w.fake.AppendLog(w.id, docker.LogStdout, "2026-12-25 01:00:00Z: Listening for Jobs")
+			w.waitDone(t)
+			wantReports(t, w.rec, "installing,idle")
+		})
+		t.Run(tt.name+", runner exits", func(t *testing.T) {
+			tt.o.timeout, tt.o.window = 30*time.Second, time.Minute
+			w := startExitWatchWith(t, tt.o)
+			w.waitReports(t, 1)
+			w.exit(7, "[entrypoint] boom")
+			w.waitDone(t)
+			wantReports(t, w.rec, "installing,installing")
+			if msg := w.rec.lastMessage(); !strings.Contains(msg, "exited with code 7") {
+				t.Errorf("last message = %q, want the exit code", msg)
+			}
+		})
+	}
+}
+
+// connectionError is what the Docker client returns when no daemon listens.
+func connectionError(t *testing.T) error {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l.Close()
+	cli, err := docker.NewMobyClient("tcp://" + l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = cli.ContainerLogs(context.Background(), "x", container.LogsOptions{}); !docker.IsConnectionFailed(err) {
+		t.Fatalf("error = %v, want a connection failure", err)
+	}
+	return err
+}
+
+// A daemon that is away is not a log driver that cannot be read: the watcher waits for the
+// daemon and reads the logs, instead of the weaker look at the process list.
+func TestStatusWatchReadsLogsAfterADaemonRestart(t *testing.T) {
+	for name, down := range map[string]error{
+		"no daemon listens":   connectionError(t),
+		"a proxy answers 503": cerrdefs.ErrUnavailable,
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged := captureLogs(t)
+			w := startExitWatchWith(t, exitWatchOptions{
+				timeout: 30 * time.Second, window: time.Minute, logEnds: 1, inspectErrs: []error{down}, logErrs: []error{down, down},
+			})
+			w.fake.AppendLog(w.id, docker.LogStdout, "2026-12-25 01:00:00Z: Listening for Jobs")
+			w.waitDone(t)
+			wantReports(t, w.rec, "installing,idle")
+			if msg := w.rec.lastMessage(); msg != statusMessageIdle {
+				t.Errorf("last message = %q, want %q", msg, statusMessageIdle)
+			}
+			if n := strings.Count(logged.String(), "the Docker daemon does not answer"); n != 1 {
+				t.Errorf("the outage was logged %d times, want once:\n%s", n, logged)
+			}
+		})
+	}
+}
+
+// A daemon that stays away is asked again with a growing pause, not in a busy loop.
+func TestStatusWatchPausesBetweenAttempts(t *testing.T) {
+	down := connectionError(t)
+	for name, o := range map[string]exitWatchOptions{
+		"logs cannot be opened":   {logErrs: slices.Repeat([]error{down}, 10_000)},
+		"streams end immediately": {logEnds: 10_000, inspectErr: down},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o.timeout, o.window, o.settle = 300*time.Millisecond, time.Second, time.Nanosecond
+			w := startExitWatchWith(t, o)
+			w.waitReports(t, 2)
+			w.flaky.mu.Lock()
+			defer w.flaky.mu.Unlock()
+			// Pauses of 5, 10, 20, 40, 80 and 160 ms fit into the 300 ms.
+			if w.flaky.logCalls < 2 || w.flaky.logCalls > 10 {
+				t.Errorf("the logs were asked for %d times in 300ms, want 2 to 10", w.flaky.logCalls)
+			}
+		})
+	}
+}
+
+// A daemon that stays away past timeout_seconds must not end the watch either.
+func TestStatusWatchDaemonAwayPastTheDeadline(t *testing.T) {
+	w := startExitWatchWith(t, exitWatchOptions{
+		timeout: 200 * time.Millisecond, window: time.Minute, logEnds: 1, inspectErr: errors.New("daemon down"),
+	})
+	w.waitReports(t, 2)
+	if msg := w.rec.lastMessage(); msg != statusMessageNotListening {
+		t.Errorf("message at the deadline = %q, want %q", msg, statusMessageNotListening)
+	}
+	w.exit(1)
+	w.waitDone(t)
+	wantReports(t, w.rec, "installing,installing,installing")
 }
 
 func TestStatusWatchBounds(t *testing.T) {

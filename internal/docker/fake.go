@@ -67,6 +67,10 @@ type FakeClient struct {
 	// ImageLabels holds the config labels ImageInspectWithRaw reports for a ref.
 	ImageLabels map[string]map[string]string
 
+	// ImageEnv holds the config environment ImageInspectWithRaw reports for a ref that
+	// has ImageLabels.
+	ImageEnv map[string][]string
+
 	// PullErr, when set, is returned by ImagePull.
 	PullErr error
 
@@ -242,12 +246,14 @@ type CreatedContainer struct {
 	Mounts      []mount.Mount
 	NetworkMode container.NetworkMode
 	Sysctls     map[string]string
+	Resources   container.Resources
 }
 
 type fakeContainer struct {
 	id      string
 	name    string
 	image   string
+	imageID string // the content ID of image at create, if it was present
 	labels  map[string]string
 	env     []string
 	created time.Time
@@ -340,6 +346,7 @@ func NewFakeClient() *FakeClient {
 		volumes:       make(map[string]*fakeVolume),
 		PresentImages: make(map[string]bool),
 		ImageLabels:   make(map[string]map[string]string),
+		ImageEnv:      make(map[string][]string),
 		ServerArch:    "amd64",
 	}
 }
@@ -393,7 +400,7 @@ func (f *FakeClient) ImagePull(_ context.Context, refStr string, _ image.PullOpt
 // ImageInspectWithRaw reports a ref in PresentImages, or the ID of one, as present, else
 // NotFound. The ID is a "sha256:<hex>" derived from the ref, stable per ref and
 // different across refs, like the real content-addressed ID. Config.Labels comes
-// from ImageLabels.
+// from ImageLabels, and Config.Env from ImageEnv.
 func (f *FakeClient) ImageInspectWithRaw(_ context.Context, imageID string) (image.InspectResponse, []byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -408,7 +415,10 @@ func (f *FakeClient) ImageInspectWithRaw(_ context.Context, imageID string) (ima
 	insp := image.InspectResponse{ID: f.imageID(key)}
 	insp.RepoDigests, insp.RepoTags = f.repoFields(insp.ID)
 	if labels, ok := f.ImageLabels[key]; ok {
-		insp.Config = &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{Labels: maps.Clone(labels)}}
+		insp.Config = &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{
+			Labels: maps.Clone(labels),
+			Env:    slices.Clone(f.ImageEnv[key]),
+		}}
 	}
 	return insp, nil, nil
 }
@@ -629,8 +639,9 @@ func rejectUnsupportedTmpfsMount(hostConfig *container.HostConfig) error {
 // ContainerCreate records a container in the created state. Like the daemon it
 // rejects a long-syntax tmpfs with uid or gid options, a duplicate name (Conflict)
 // and, with IPv6SysctlFailsAtCreate, an unsupported net.ipv6.* sysctl. It creates
-// any missing named volume it references, unlabeled. CreateErr fails the call, and
-// with CreateErrLeaksContainer the container is recorded anyway.
+// any missing named volume it references, with only the labels in the mount's
+// VolumeOptions. CreateErr fails the call, and with CreateErrLeaksContainer the
+// container is recorded anyway.
 func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, hostConfig *container.HostConfig, _ *network.NetworkingConfig, _ *ocispec.Platform, containerName string) (container.CreateResponse, error) {
 	// Runs before the lock is taken so the hook can occupy a name this call then collides with.
 	if f.CreateHook != nil {
@@ -684,6 +695,9 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 	}
 	if cfg != nil {
 		c.image = cfg.Image
+		if key, ok := f.findImage(cfg.Image); ok {
+			c.imageID = f.imageID(key)
+		}
 		c.env = append([]string(nil), cfg.Env...)
 		c.cmd = append([]string(nil), cfg.Cmd...)
 		c.entrypoint = append([]string(nil), cfg.Entrypoint...)
@@ -721,14 +735,18 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 	if c.logDriver == "" {
 		c.logDriver = f.DefaultLogDriver
 	}
-	// A missing named volume is created unlabeled, as `docker create -v missing:/x`
-	// does on the real daemon. A caller that expects its labeled cache volume must
-	// notice the substitution (ADR-003, "A cache's identity is its label set, not its
-	// name").
+	// A missing named volume is created with the mount's labels, or unlabeled if it has
+	// none, as `docker create -v missing:/x` does on the real daemon. A caller that
+	// expects its labeled cache volume must notice the substitution (ADR-003, "A cache's
+	// identity is its label set, not its name").
 	for _, m := range c.mounts {
 		if m.Type == mount.TypeVolume && m.Source != "" {
 			if _, ok := f.volumes[m.Source]; !ok {
-				f.volumes[m.Source] = &fakeVolume{name: m.Source, labels: map[string]string{}, created: f.now()}
+				labels := map[string]string{}
+				if m.VolumeOptions != nil {
+					labels = cloneLabels(m.VolumeOptions.Labels)
+				}
+				f.volumes[m.Source] = &fakeVolume{name: m.Source, labels: labels, created: f.now()}
 			}
 		}
 	}
@@ -743,6 +761,7 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 		rec.Mounts = append([]mount.Mount(nil), hostConfig.Mounts...)
 		rec.NetworkMode = hostConfig.NetworkMode
 		rec.Sysctls = cloneLabels(hostConfig.Sysctls)
+		rec.Resources = hostConfig.Resources
 	}
 	f.Created = append(f.Created, rec)
 
@@ -1238,6 +1257,7 @@ func (c *fakeContainer) toContainerJSON() container.InspectResponse {
 		ID:      c.id,
 		Name:    "/" + c.name,
 		Created: c.created.UTC().Format(time.RFC3339Nano),
+		Image:   c.imageID,
 		State:   state,
 		HostConfig: &container.HostConfig{
 			Tmpfs:      cloneLabels(c.tmpfsMounts),

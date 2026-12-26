@@ -133,7 +133,7 @@ func TestTwoEntriesProtectEachOther(t *testing.T) {
 		vol(spec.CacheKindDiagLogs),
 	}
 	for i, l := range protected {
-		if !set.ProtectsVolume(l) {
+		if !set.ProtectsVolume(l, time.Time{}) {
 			t.Errorf("volume %d %v must be protected", i, l)
 		}
 	}
@@ -144,7 +144,7 @@ func TestTwoEntriesProtectEachOther(t *testing.T) {
 		vol(spec.CacheKindExternals, spec.LabelImageDigest, "cc"),
 	}
 	for i, l := range superseded {
-		if set.ProtectsVolume(l) {
+		if set.ProtectsVolume(l, time.Time{}) {
 			t.Errorf("volume %d %v must be superseded", i, l)
 		}
 	}
@@ -181,7 +181,7 @@ func TestARunnerImageOfUnknownOSProtectsEveryOSOfItsEntry(t *testing.T) {
 		{spec.CacheKindPnpm, spec.LabelPnpmMajor, "9", false},
 	} {
 		l := map[string]string{spec.LabelCacheKind: string(tt.kind), tt.label: tt.salt, spec.LabelOSRelease: "trixie"}
-		if got := set.ProtectsVolume(l); got != tt.want {
+		if got := set.ProtectsVolume(l, time.Time{}); got != tt.want {
 			t.Errorf("%s %s of an OS no record names: protected = %v, want %v", tt.kind, tt.salt, got, tt.want)
 		}
 	}
@@ -195,7 +195,7 @@ func TestARunnerImageOfUnknownOSProtectsEveryOSOfItsEntry(t *testing.T) {
 	// A DinD image has no OS key either, but mounts no cache.
 	set = MergeProtection([]ListedProtection{listed("c1", time.Minute, Protection{Generation: "1", Images: []ProtectedImage{
 		{Lineage: LineageRunnerImage, Ref: "x", ImageID: "sha256:aa", OSKey: "noble"}, {Lineage: LineageDindImage, Ref: "d"}}})}, nil, t0)
-	if set.ProtectsVolume(map[string]string{spec.LabelCacheKind: string(spec.CacheKindToolcache), spec.LabelGeneration: "1", spec.LabelOSRelease: "trixie"}) {
+	if set.ProtectsVolume(map[string]string{spec.LabelCacheKind: string(spec.CacheKindToolcache), spec.LabelGeneration: "1", spec.LabelOSRelease: "trixie"}, time.Time{}) {
 		t.Error("a DinD image must not protect a toolcache")
 	}
 }

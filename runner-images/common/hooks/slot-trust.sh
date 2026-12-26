@@ -17,8 +17,8 @@
 # A job is trusted when all of these hold:
 #   - GITHUB_EVENT_NAME is in the request's events list;
 #   - neither GITHUB_ACTOR nor GITHUB_TRIGGERING_ACTOR is in its untrusted_actors
-#     list (dependency bots by default; a push that merges their pull request is
-#     made by whoever merged it);
+#     list, whatever the case (dependency bots by default; a push that merges their
+#     pull request is made by whoever merged it);
 #   - the ref is the default branch, read from the event payload at
 #     GITHUB_EVENT_PATH: GITHUB_REF for most events, merge_group.base_ref for a
 #     merge queue run. A scheduled run carries no repository in its payload;
@@ -115,6 +115,16 @@ in_list() {
   return 1
 }
 
+# actor_listed LOGIN reports whether LOGIN is in untrusted_actors. GitHub logins are
+# ASCII and ignore case.
+actor_listed() {
+  local LC_ALL=C listed=1
+  shopt -s nocasematch
+  in_list "$1" "$actors" && listed=0
+  shopt -u nocasematch
+  return "$listed"
+}
+
 # event_field KEY... prints a string field of the event payload, or nothing.
 event_field() {
   local f=${GITHUB_EVENT_PATH:-} path="" k
@@ -142,7 +152,7 @@ decide() {
   local event=${GITHUB_EVENT_NAME:-} ref default
   [ -n "$event" ] || { echo no_event; return; }
   in_list "$event" "$events" || { echo event_not_trusted; return; }
-  if in_list "${GITHUB_ACTOR:-}" "$actors" || in_list "${GITHUB_TRIGGERING_ACTOR:-}" "$actors"; then
+  if actor_listed "${GITHUB_ACTOR:-}" || actor_listed "${GITHUB_TRIGGERING_ACTOR:-}"; then
     echo actor_not_trusted
     return
   fi

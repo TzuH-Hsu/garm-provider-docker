@@ -209,6 +209,7 @@ func TestSafeLogLinesKeepsEntrypointFailureReasons(t *testing.T) {
 		"RUNNER_USER": "runner", "grp": "dockersock", "gid": "999",
 		"READY_MARKER": ".delivered", "CRED_DIR": "/run/garm", "DOCKER_HOST": "unix:///run/docker.sock",
 		"marker": "/actions-runner/externals/.garm-seeded", "EXTERNALS_WAIT_SECONDS": "300",
+		"DEP_CACHE_CONF": "/etc/garm/dep-cache.conf", "file": "/actions-runner/.env", "dir": "/etc/garm",
 	}
 	checked := 0
 	for _, m := range regexp.MustCompile(`\bfail "([^"]+)"`).FindAllStringSubmatch(string(script), -1) {

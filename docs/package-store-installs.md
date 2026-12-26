@@ -126,8 +126,9 @@ bootstraps 11.19.0 and v6.1.0 bootstraps 11.25.0. Each switch also leaves a dang
 
 **The runner image now checks for it.** A damaged store used to turn every job green without running anything.
 The runner images ([`runner-images/README.md`](../runner-images/README.md#job-started-hook)) run a check before
-the first step of every job. If the store has a 0-byte `pnpm` binary, the job fails at "Set up runner", no step
-runs, and the run shows an error annotation titled "Job-started check failed: pnpm-store" that names the cause and the fix. The
+the first step of every job. If the store has a 0-byte `pnpm` binary, the job fails at "Set up runner", its steps
+are skipped (except those that also run in a failed job, such as steps with `if: always()`), and the run shows an
+error annotation titled "Job-started check failed: pnpm-store" that names the cause and the fix. The
 first job that starts on a damaged store is the one that fails, and so does every later job until the store is
 replaced. The check reads the store from `pnpm_config_store_dir` (or `npm_config_store_dir`), which the provider
 sets only while the persistent store is mounted, and it costs a few milliseconds. It looks for exactly the entry

@@ -21,7 +21,7 @@
 # (scripts/check-go-version.sh). Renovate bumps both together; Dependabot
 # ignores the tag and only refreshes its digest. By hand, change both and use
 # the multi-arch index digest, not a per-platform one (see CONTRIBUTING.md).
-FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 
 WORKDIR /src
 

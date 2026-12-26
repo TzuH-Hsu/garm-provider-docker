@@ -113,7 +113,9 @@
 # Secrets: this script never reads, generates, or prints a GitHub PAT/App
 # key, a GARM API token, or a runner bearer token. garm-cli's own stored
 # profile supplies GARM authentication; nothing sensitive is ever passed on
-# argv or committed to an env var this script echoes.
+# argv or committed to an env var this script echoes. `verify` compares the
+# runner's credential files with its environment inside the runner container and
+# gets back only variable names, file names and lengths.
 #
 # Usage:
 #   scripts/live-gate.sh [-y|--yes] [--from-source] [--version vX.Y.Z] [--pool] [--dind]
@@ -241,7 +243,9 @@
 #                          match exactly one container). `verify` and `watch`
 #                          record every gate instance they see in the config
 #                          dir, and `postjob` checks teardown of ALL of them
-#                          (names given here are added to that set). The
+#                          (names given here are added to that set, but one
+#                          that was never recorded and has nothing on this host
+#                          is reported as unproven, not as torn down). The
 #                          --dind sample workflow runs two jobs, each on its
 #                          own ephemeral runner, so `postjob` requires 2
 #                          instances there (1 otherwise) and fails if fewer
@@ -493,6 +497,8 @@ readonly NON_JIT_REGISTRATION_WAIT_SECONDS=60
 
 ASSUME_YES=0
 VERIFY_FAILED=0
+# The checks of the current step that proved nothing, for its summary line.
+NOT_CHECKED=""
 
 # --- Small helpers -----------------------------------------------------------
 
@@ -501,6 +507,25 @@ warn() { printf '[demo][WARN] %s\n' "$*" >&2; }
 die()  { printf '[demo][ERROR] %s\n' "$*" >&2; exit 1; }
 ok()   { printf '  PASS  %s\n' "$*"; }
 bad()  { printf '  FAIL  %s\n' "$*"; VERIFY_FAILED=1; }
+
+# not_checked names a check that proved nothing (it was skipped, or its result was
+# inconclusive). That does not fail the step, but its summary line must say so.
+not_checked() { NOT_CHECKED="${NOT_CHECKED:+${NOT_CHECKED}, }$1"; }
+
+# skip logs that check "$1" was skipped, with the reason "$2".
+skip() { log "skipped the $1 check: $2"; not_checked "$1"; }
+
+# log_summary prints the summary line of a verify step for "$1".
+log_summary() {
+  local rest="${NOT_CHECKED:+ NOT checked (see above): ${NOT_CHECKED}.}"
+  if [[ "${VERIFY_FAILED}" -ne 0 ]]; then
+    log "One or more checks FAILED for $1. See docs/live-gate.md's troubleshooting table.${rest}"
+  elif [[ -n "${NOT_CHECKED}" ]]; then
+    log "All other checks PASSED for $1.${rest}"
+  else
+    log "All checks PASSED for $1."
+  fi
+}
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "required command '$1' not found on PATH"
@@ -2223,15 +2248,18 @@ forget_gate_instances() {
 
 # record_gate_instance appends instance name "$1" unless already recorded.
 # Anything that is not a plausible instance name (a stray table cell) is
-# ignored. In the non-JIT variant the first instance wins: the pool keeps one
-# idle runner (min-idle-runners 1), so once the job's runner is gone GARM
-# creates a replacement, which is not part of the gate and must not be waited
-# for by postjob.
+# ignored. In the non-JIT variant the first instance wins, or the one that
+# GATE_INSTANCE names: the pool keeps one idle runner (min-idle-runners 1), so
+# once the job's runner is gone GARM creates a replacement, which is not part of
+# the gate and must not be waited for by postjob. Callers pass only names that
+# GARM lists or that a container carries: postjob takes a recorded name as
+# evidence that the instance existed.
 record_gate_instance() {
   local f saved=""
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0
   (( ${#1} <= MAX_NAME_LEN )) || return 0
-  if is_non_jit && [[ -n "$(load_gate_instances)" ]]; then
+  if is_non_jit && ! grep -qxF -- "$1" <<<"$(gate_instance_names)" \
+    && [[ -n "$(load_gate_instances)" ]]; then
     return 0
   fi
   f="$(gate_instances_file)"
@@ -2258,6 +2286,19 @@ record_gate_runners_from_garm() {
   done < <(garm_runner_names 2>/dev/null)
 }
 
+# gate_instance_names prints the names in GATE_INSTANCE, one per line.
+gate_instance_names() {
+  printf '%s' "${GATE_INSTANCE}" | tr ', ' '\n'
+  printf '\n'
+}
+
+# recorded_gate_instances prints what watch/verify recorded, one per line.
+recorded_gate_instances() {
+  local f
+  f="$(gate_instances_file)"
+  if [[ -s "${f}" ]]; then head -c 8192 "${f}"; fi
+}
+
 # load_gate_instances prints, one per line and without duplicates, the
 # instances `postjob` must scope to: everything recorded by watch/verify plus
 # any names in GATE_INSTANCE. It prints nothing when none is known; the caller
@@ -2270,9 +2311,8 @@ load_gate_instances() {
       || die "${f} must be a regular file owned by you (not a symlink). Remove it and re-run."
   fi
   {
-    printf '%s' "${GATE_INSTANCE}" | tr ', ' '\n'
-    printf '\n'
-    if [[ -s "${f}" ]]; then head -c 8192 "${f}"; fi
+    gate_instance_names
+    recorded_gate_instances
   } | while IFS= read -r line; do
     if [[ "${line}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && (( ${#line} <= MAX_NAME_LEN )); then
       printf '%s\n' "${line}"
@@ -2284,13 +2324,24 @@ load_gate_instances() {
 # (newline-separated names) with the remaining arguments plus an
 # instance-name filter, and prints the combined output. Docker ANDs repeated
 # label filters, so one invocation per instance is how an OR is expressed.
+# It returns 1 when any of the listings failed: empty output then does not mean
+# that nothing is there.
 per_instance_docker() {
-  local insts="$1" inst
+  local insts="$1" inst rc=0
   shift
   while IFS= read -r inst; do
     [[ -n "${inst}" ]] || continue
-    docker "$@" --filter "label=garm.docker/instance-name=${inst}"
+    docker "$@" --filter "label=garm.docker/instance-name=${inst}" || rc=1
   done <<< "${insts}"
+  return "${rc}"
+}
+
+# instance_resources prints the IDs of every managed container, network and volume
+# of instance "$1". It returns 1 when Docker did not answer.
+instance_resources() {
+  per_instance_docker "$1" ps -a --filter 'label=garm.docker/managed=true' -q \
+    && per_instance_docker "$1" network ls --filter 'label=garm.docker/managed=true' -q \
+    && per_instance_docker "$1" volume ls --filter 'label=garm.docker/managed=true' -q
 }
 
 # garm_runner_names prints the instance names GARM lists for this gate's own
@@ -2433,6 +2484,11 @@ DIND_STATE_DIR="/var/lib/docker"
 RUNNER_EXTERNALS_DIR="/actions-runner/externals"
 RUNNER_CRED_DIR="/run/garm"
 DIND_SOCKET_GID="2000"
+# The runner user (RunnerUID:RunnerGID in mounts.go), and the credential files
+# (JITCredentialFiles in internal/metadata/credentials.go; config.sh writes the same
+# three without JIT).
+RUNNER_OWNER="1001:1001"
+CREDENTIAL_FILES=(runner credentials credentials_rsaparams)
 
 # job_network_name prints the name of the labeled per-job network of instance "$1".
 job_network_name() {
@@ -2504,18 +2560,27 @@ verify_workspace_mount_rw() {
 # capabilities, devices or security options, and no host PID/IPC/UTS/user
 # namespace.
 verify_no_extra_privileges() {
-  local cid="$1" what="$2" extras ns
+  local cid="$1" what="$2" extras
   extras="$(docker inspect -f '{{len .HostConfig.CapAdd}} {{len .HostConfig.Devices}} {{len .HostConfig.SecurityOpt}}' "${cid}")"
   if [[ "${extras}" == "0 0 0" ]]; then
     ok "${what}: no added capabilities, devices or security options"
   else
     bad "${what}: unexpected CapAdd/Devices/SecurityOpt counts '${extras}' (spec sets none)"
   fi
-  ns="$(docker inspect -f '{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.UsernsMode}}' "${cid}")"
-  if grep -qw host <<<"${ns}"; then
-    bad "${what}: shares a host namespace (${ns})"
+  verify_no_host_namespaces "${cid}" "${what}" "no host PID/IPC/UTS/user namespace"
+}
+
+# verify_no_host_namespaces checks "$1" ("$2" names it) shares no PID, IPC, UTS or
+# user namespace with the host; "$3" is the PASS text.
+verify_no_host_namespaces() {
+  local ns
+  if ! ns="$(docker inspect -f '{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.UsernsMode}}' "$1")" \
+    || [[ "${ns}" != *'|'* ]]; then
+    bad "$2: docker inspect failed, so its namespace modes were not checked"
+  elif grep -qw host <<<"${ns}"; then
+    bad "$2: shares a host namespace (${ns})"
   else
-    ok "${what}: no host PID/IPC/UTS/user namespace"
+    ok "$2: $3"
   fi
 }
 
@@ -2591,7 +2656,7 @@ verify_topology() {
     return
   fi
 
-  local net_name
+  local net_name nets
   net_name="$(job_network_name "${instance}")"
   if [[ -z "${net_name}" ]]; then
     bad "no labeled per-job network found for instance ${instance}"
@@ -2602,7 +2667,9 @@ verify_topology() {
     else
       bad "runner container is NOT attached to the labeled per-job network ${net_name} (attached to: $(container_networks "${cid}" | tr '\n' ' '))"
     fi
-    if grep -qx bridge < <(container_networks "${cid}"); then
+    if ! nets="$(container_networks "${cid}")"; then
+      bad "docker inspect of the runner container failed, so it was not checked for the default 'bridge' network"
+    elif grep -qx bridge <<<"${nets}"; then
       bad "runner container is attached to the default 'bridge' network"
     else
       ok "runner container is not attached to the default 'bridge' network"
@@ -2656,8 +2723,9 @@ verify_topology() {
   verify_ipv6_disabled "${cid}" "runner container"
 
   local cache_vols scoped_cache
-  scoped_cache="$(job_scoped_cache_volumes "$(label_value "${cid}" garm.docker/instance-name)")"
-  if [[ -n "${scoped_cache}" ]]; then
+  if ! scoped_cache="$(job_scoped_cache_volumes "${instance}")"; then
+    bad "docker volume ls failed, so job-scoped volumes were not checked for garm.docker/cache=true"
+  elif [[ -n "${scoped_cache}" ]]; then
     bad "job-scoped volume(s) also carry garm.docker/cache=true (teardown would skip them, so they would leak): $(printf '%s' "${scoped_cache}" | tr '\n' ' ')"
   else
     ok "no job-scoped volume carries garm.docker/cache=true (cache volumes have no instance-name)"
@@ -2688,11 +2756,11 @@ job_scoped_cache_volumes() {
 # persistent_cache_volumes prints the names of the legitimate persistent cache
 # volumes (ADR-003): managed, cache=true, and no instance-name. Volumes that
 # carry an instance-name are deliberately NOT exempted here, whatever else
-# they are labeled.
+# they are labeled. Returns 1 when Docker did not answer.
 persistent_cache_volumes() {
   local all scoped
-  all="$(docker volume ls --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/cache=true' --format '{{.Name}}')"
-  scoped="$(job_scoped_cache_volumes)"
+  all="$(docker volume ls --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/cache=true' --format '{{.Name}}')" || return 1
+  scoped="$(job_scoped_cache_volumes)" || return 1
   if [[ -n "${scoped}" ]]; then
     printf '%s\n' "${all}" | command grep -vxF -f <(printf '%s\n' "${scoped}") || true
   else
@@ -2708,8 +2776,11 @@ persistent_cache_volumes() {
 # sidecar too (it serves its own daemon over a named socket volume).
 verify_no_host_mounts() {
   local cid="$1" what="$2" mount_types
-  mount_types="$(docker inspect -f '{{range .Mounts}}{{.Type}}{{"\n"}}{{end}}' "${cid}")"
-  if grep -qx bind <<<"${mount_types}"; then
+  if ! mount_types="$(docker inspect -f '{{range .Mounts}}{{.Type}}{{"\n"}}{{end}}' "${cid}")"; then
+    bad "${what}: docker inspect failed, so its mounts were not checked"
+  elif [[ -z "${mount_types}" ]]; then
+    bad "${what}: docker inspect lists no mount at all, not even the workspace volume, so this proves nothing about bind mounts"
+  elif grep -qx bind <<<"${mount_types}"; then
     bad "${what}: found a bind mount (this provider only creates named volumes and a tmpfs) - check for a docker.sock bind"
   else
     ok "${what}: no host bind mount, no host docker.sock"
@@ -2728,11 +2799,14 @@ verify_no_host_mounts() {
 # sidecar.
 verify_sidecar_mount_set() {
   local cid="$1" did="$2" want have runner_ext_vol sidecar_ext_vol sidecar_ext_rw
+  if ! runner_ext_vol="$(docker inspect -f '{{range .Mounts}}{{.Destination}}|{{.Name}}{{println}}{{end}}' "${cid}" \
+    | awk -F'|' -v d="${RUNNER_EXTERNALS_DIR}" '$1 == d { print $2 }')"; then
+    bad "docker inspect of the runner container failed, so the sidecar's mounts were not compared with it"
+    return
+  fi
   want="${RUNNER_WORKDIR}
 ${DIND_SOCKET_DIR}
 ${DIND_STATE_DIR}"
-  runner_ext_vol="$(docker inspect -f '{{range .Mounts}}{{.Destination}}|{{.Name}}{{println}}{{end}}' "${cid}" \
-    | awk -F'|' -v d="${RUNNER_EXTERNALS_DIR}" '$1 == d { print $2; exit }')"
   if [[ -n "${runner_ext_vol}" ]]; then
     want="${want}
 ${RUNNER_EXTERNALS_DIR}"
@@ -2765,7 +2839,7 @@ ${RUNNER_EXTERNALS_DIR}"
 # attachment of its own (the runner's per-job network attachment is checked
 # in verify_topology), and both containers report the same network namespace.
 verify_dind_shared_netns() {
-  local cid="$1" did="$2" runner_id mode runner_ns dind_ns
+  local cid="$1" did="$2" runner_id mode nets runner_ns dind_ns
   runner_id="$(docker inspect -f '{{.Id}}' "${cid}")"
   mode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "${did}")"
   if [[ "${mode}" == "container:${runner_id}" ]]; then
@@ -2773,10 +2847,12 @@ verify_dind_shared_netns() {
   else
     bad "sidecar NetworkMode is '${mode}', expected container:${runner_id} (the runner's network namespace)"
   fi
-  if [[ -z "$(container_networks "${did}" | sed '/^$/d')" ]]; then
+  if ! nets="$(container_networks "${did}")"; then
+    bad "docker inspect of the sidecar failed, so its network attachments were not checked"
+  elif [[ -z "$(sed '/^$/d' <<<"${nets}")" ]]; then
     ok "sidecar has no network attachment of its own"
   else
-    bad "sidecar is attached to networks of its own: $(container_networks "${did}" | tr '\n' ' ')"
+    bad "sidecar is attached to networks of its own: $(tr '\n' ' ' <<<"${nets}")"
   fi
   runner_ns="$(docker exec "${cid}" readlink /proc/self/ns/net 2>/dev/null)"
   dind_ns="$(docker exec "${did}" readlink /proc/self/ns/net 2>/dev/null)"
@@ -2836,9 +2912,17 @@ verify_published_port_on_localhost() {
 verify_dind_topology() {
   local cid="$1" instance did
   instance="$(label_value "${cid}" garm.docker/instance-name)"
-  did="$(docker ps -a --filter 'label=garm.docker/managed=true' \
+  if [[ -z "${instance}" ]]; then
+    bad "cannot look for a DinD sidecar: the runner's garm.docker/instance-name label could not be read"
+    return
+  fi
+  if ! did="$(docker ps -a --filter 'label=garm.docker/managed=true' \
     --filter 'label=garm.docker/role=dind' \
-    --filter "label=garm.docker/instance-name=${instance}" -q | head -n1)"
+    --filter "label=garm.docker/instance-name=${instance}" -q)"; then
+    bad "docker ps failed, so it is unknown whether instance ${instance} has a DinD sidecar"
+    return
+  fi
+  did="${did%%$'\n'*}"
 
   if [[ "${GATE_VARIANT}" != "dind" ]]; then
     log "-- (b, continued) no DinD sidecar in dind_mode=none --"
@@ -2921,13 +3005,7 @@ verify_dind_topology() {
   else
     bad "runner is missing supplementary group ${DIND_SOCKET_GID} (the unprivileged runner user could not use the socket)"
   fi
-  local sns
-  sns="$(docker inspect -f '{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.UsernsMode}}' "${did}")"
-  if grep -qw host <<<"${sns}"; then
-    bad "sidecar shares a host namespace (${sns})"
-  else
-    ok "sidecar: no host PID/IPC/UTS/user namespace (privileged, but not sharing host namespaces)"
-  fi
+  verify_no_host_namespaces "${did}" sidecar "no host PID/IPC/UTS/user namespace (privileged, but not sharing host namespaces)"
 
   local state_vol
   state_vol="$(instance_volume_name "${instance}" dind-state)"
@@ -3005,8 +3083,9 @@ mirror_catalog_has() {
 #      the mirror's access log since just before the pull when
 #      GATE_MIRROR_LOG_CONTAINER names its container on this host (the
 #      authoritative check), else by the repository appearing in the mirror's
-#      /v2/_catalog (a distribution registry; a mirror that already held the
-#      repository cannot prove THIS pull used it, which is reported).
+#      /v2/_catalog (a distribution registry; when the mirror already held the
+#      repository, or its catalog could not be read before the pull, this cannot
+#      prove that THIS pull used it, which is a warning and not a PASS).
 verify_registry_mirror() {
   local cid="$1"
   [[ -n "${GATE_REGISTRY_MIRROR}" ]] || return 0
@@ -3023,7 +3102,10 @@ verify_registry_mirror() {
   fi
 
   # 1. dockerd flags.
-  argv="$(docker inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' "${did}")"
+  if ! argv="$(docker inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' "${did}")"; then
+    bad "docker inspect of the sidecar failed; cannot check its registry settings"
+    return
+  fi
   if grep -qFx -- "--registry-mirror=${GATE_REGISTRY_MIRROR}" <<< "${argv}"; then
     ok "sidecar dockerd runs with --registry-mirror=${GATE_REGISTRY_MIRROR}"
   else
@@ -3087,10 +3169,11 @@ verify_registry_mirror() {
   fi
   case "${after}" in
     present)
-      if [[ "${before}" == "present" ]]; then
-        ok "the mirror's catalog lists ${repo} (it already did before this pull, so this proves the mirror holds it, not that this pull used it; set GATE_MIRROR_LOG_CONTAINER for the access-log check)"
-      else
+      if [[ "${before}" == "absent" ]]; then
         ok "the mirror's catalog gained ${repo} with this pull"
+      else
+        warn "not proven that this pull used the mirror: its catalog lists ${repo}, but before the pull it was ${before}. Set GATE_MIRROR_LOG_CONTAINER for the access-log check, or GATE_MIRROR_PULL_IMAGE to an image the mirror does not hold yet"
+        not_checked "registry mirror pull"
       fi
       ;;
     absent)
@@ -3102,22 +3185,106 @@ verify_registry_mirror() {
   esac
 }
 
+# credential_listing prints "MODE UID:GID NAME" for the credential tmpfs of container
+# "$1" (first line, with an empty NAME) and for everything in it. It returns 1 when
+# that could not be read, so a name missing from its output really is absent.
+credential_listing() {
+  local out
+  out="$(docker exec "$1" find "${RUNNER_CRED_DIR}" -maxdepth 1 -printf '%M %U:%G %P\n' 2>/dev/null)" || return 1
+  [[ "${out}" == d* ]] || return 1
+  printf '%s\n' "${out}"
+}
+
+# Runs inside the runner container, where `docker exec` gives it the variables of
+# Config.Env. It reads the credential files named in its arguments and prints, never
+# a value: "read FILE LENGTH" per file, "leak NAME" per variable whose value contains
+# the whole content of a file (without surrounding white space and byte order mark),
+# and last "env COUNT control", where "control" says that it saw a variable the
+# provider always sets.
+readonly CREDENTIALS_IN_ENV_AWK='
+BEGIN {
+  for (i = 1; i < ARGC; i++) {
+    content = ""; n = 0
+    while ((rc = (getline line < ARGV[i])) > 0) content = content (n++ ? "\n" : "") line
+    if (rc < 0) { print "unreadable " ARGV[i]; continue }
+    sub(/^\357\273\277/, "", content)
+    sub(/^[ \t\r\n]+/, "", content)
+    sub(/[ \t\r\n]+$/, "", content)
+    print "read " ARGV[i] " " length(content)
+    if (content != "") secret[ARGV[i]] = content
+  }
+  count = 0
+  for (name in ENVIRON) {
+    count++
+    for (f in secret) if (index(ENVIRON[name], secret[f])) { print "leak " name; break }
+  }
+  print "env " count " " (("JIT_CONFIG_ENABLED" in ENVIRON) ? "control" : "incomplete")
+}'
+
+# verify_no_credential_values_in_env fails when a variable of the runner "$1" holds
+# the content of a file in its credential tmpfs, or when that could not be compared.
+# The comparison runs in the container, so no credential reaches this script. It
+# covers whole files, not single fields or encoded copies, and not the non-JIT
+# registration token, which the entrypoint has already deleted. Returns 1 unless it
+# passed.
+verify_no_credential_values_in_env() {
+  local cid="$1" listing mode owner name out f leaks missing=""
+  local -a files=()
+  if ! listing="$(credential_listing "${cid}")"; then
+    bad "could not list ${RUNNER_CRED_DIR} in the runner, so Config.Env was not compared with the credential files"
+    return 1
+  fi
+  while read -r mode owner name; do
+    # The delivery marker is empty by design.
+    [[ "${mode}" == -* && "${name}" != .delivered ]] || continue
+    files+=("${RUNNER_CRED_DIR}/${name}")
+  done <<<"${listing}"
+  if (( ${#files[@]} == 0 )); then
+    bad "no credential file in ${RUNNER_CRED_DIR}, so Config.Env was compared with nothing"
+    return 1
+  fi
+  # stderr is dropped: an error message must not be able to quote a file.
+  if ! out="$(docker exec "${cid}" awk "${CREDENTIALS_IN_ENV_AWK}" "${files[@]}" 2>/dev/null)" \
+    || ! grep -qE '^env [1-9][0-9]* control$' <<<"${out}"; then
+    bad "could not compare Config.Env with the credential files inside the runner (docker exec awk failed or did not see the runner's variables)"
+    return 1
+  fi
+  while IFS= read -r f; do
+    grep -qE "^read ${f} [1-9][0-9]*$" <<<"${out}" || missing="${missing} ${f}"
+  done < <(printf '%s\n' "${CREDENTIAL_FILES[@]/#/${RUNNER_CRED_DIR}/}" "${files[@]}" | sort -u)
+  leaks="$(sed -n 's/^leak //p' <<<"${out}" | tr '\n' ' ')"
+  if [[ -n "${leaks}" ]]; then
+    bad "Config.Env variable(s) hold the content of a credential file (names only): ${leaks}"
+    return 1
+  fi
+  if [[ -n "${missing}" ]]; then
+    bad "credential file(s) missing, empty or unreadable, so Config.Env was not compared with them:${missing}"
+    return 1
+  fi
+  ok "no Config.Env value holds the content of a credential file (compared inside the runner: ${#files[@]} non-empty files, $(sed -n 's/^env \([0-9]*\) .*/\1/p' <<<"${out}") variables)"
+}
+
 verify_no_credentials_in_inspect() {
   local cid="$1"
   log "-- (b) docker inspect: no credentials, no host docker.sock --"
 
-  local env_lines
-  env_lines="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${cid}")"
+  # The comparison comes first: a value that may be a credential is not displayed.
+  local env_lines env_clean=1
+  wait_for_credential_files "${cid}"
+  verify_no_credential_values_in_env "${cid}" || env_clean=0
 
-  log "  Config.Env (values redacted for any TOKEN/METADATA_URL/CALLBACK_URL-like name; display only, never the source of the PASS/FAIL check below):"
-  printf '%s\n' "${env_lines}" \
-    | sed -E 's/^([A-Za-z0-9_]*(TOKEN|METADATA_URL|CALLBACK_URL)[A-Za-z0-9_]*)=.*/\1=<redacted-by-demo-script>/' \
-    | sed 's/^/    /'
-
-  if grep -qiE '^[A-Za-z0-9_]*(BEARER_TOKEN|METADATA_URL|CALLBACK_URL)[A-Za-z0-9_]*=' <<<"${env_lines}"; then
-    bad "found a BEARER_TOKEN/METADATA_URL/CALLBACK_URL-like variable NAME in Config.Env (value withheld above)"
+  if ! env_lines="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${cid}")" || [[ -z "${env_lines}" ]]; then
+    bad "docker inspect returned no Config.Env, so its variable names were not checked"
   else
-    ok "no BEARER_TOKEN/METADATA_URL/CALLBACK_URL-like variable name in Config.Env"
+    if (( env_clean )); then
+      log "  Config.Env (values redacted for any TOKEN/METADATA_URL/CALLBACK_URL-like name; display only, never the source of the PASS/FAIL check below):"
+      printf '%s\n' "${env_lines}" \
+        | sed -E 's/^([A-Za-z0-9_]*(TOKEN|METADATA_URL|CALLBACK_URL)[A-Za-z0-9_]*)=.*/\1=<redacted-by-demo-script>/' \
+        | sed 's/^/    /'
+    else
+      log "  Config.Env not displayed: a value in it may be a credential (see the FAIL above)"
+    fi
+    verify_env_names "${env_lines}"
   fi
 
   verify_no_host_mounts "${cid}" "runner container"
@@ -3125,7 +3292,16 @@ verify_no_credentials_in_inspect() {
   if [[ "$(docker inspect -f '{{.HostConfig.Privileged}}' "${cid}")" == "false" ]]; then
     ok "runner container is not privileged"
   else
-    bad "runner container is Privileged=true (only the DinD sidecar may ever be)"
+    bad "runner container is Privileged=true, or could not be inspected (only the DinD sidecar may ever be privileged)"
+  fi
+}
+
+# verify_env_names checks the variable names in the Config.Env listing "$1".
+verify_env_names() {
+  if grep -qiE '^[A-Za-z0-9_]*(BEARER_TOKEN|METADATA_URL|CALLBACK_URL)[A-Za-z0-9_]*=' <<<"$1"; then
+    bad "found a BEARER_TOKEN/METADATA_URL/CALLBACK_URL-like variable NAME in Config.Env (value withheld above)"
+  else
+    ok "no BEARER_TOKEN/METADATA_URL/CALLBACK_URL-like variable name in Config.Env"
   fi
 }
 
@@ -3142,13 +3318,68 @@ wait_for_non_jit_registration() {
   return 0
 }
 
+# runner_jit_enabled prints the JIT_CONFIG_ENABLED value of the runner "$1".
+runner_jit_enabled() {
+  printf '%s\n' "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1")" \
+    | grep -m1 '^JIT_CONFIG_ENABLED=' | cut -d= -f2
+}
+
+# wait_for_credential_files gives the runner "$1" time to register when it has no
+# JIT config: the entrypoint then registers the runner itself, and the credential
+# files exist only after config.sh has succeeded. It waits once per container.
+CREDENTIAL_WAIT_DONE=""
+wait_for_credential_files() {
+  [[ "${CREDENTIAL_WAIT_DONE}" != "$1" ]] || return 0
+  CREDENTIAL_WAIT_DONE="$1"
+  [[ "$(runner_jit_enabled "$1")" != "true" ]] || return 0
+  log "  JIT_CONFIG_ENABLED=false: waiting up to ${NON_JIT_REGISTRATION_WAIT_SECONDS}s for the runner to register"
+  wait_for_non_jit_registration "$1" "${NON_JIT_REGISTRATION_WAIT_SECONDS}" || true
+}
+
+# verify_credential_file_modes checks owner and mode of the credential tmpfs of the
+# runner "$1" and of every file in it; "$2" is its JIT_CONFIG_ENABLED value. The
+# directory must be 0700 and everything must belong to the runner user. Files the
+# provider delivers are 0600 (internal/metadata/credentials.go, TarArchive; delivered
+# with `tar -x -p` as that user). Without JIT the runner's own config.sh creates
+# runner, credentials and credentials_rsaparams, with a mode the provider does not set
+# and the runner user's primary group (121 in the published images): there only another
+# user or write access for others fails, and the directory keeps them private.
+verify_credential_file_modes() {
+  local cid="$1" jit_enabled="$2" listing mode owner name wrong="" count=0
+  if ! listing="$(credential_listing "${cid}")"; then
+    bad "could not read owner and mode of the files in ${RUNNER_CRED_DIR}"
+    return
+  fi
+  while read -r mode owner name; do
+    if [[ -z "${name}" ]]; then
+      [[ "${mode} ${owner}" == "drwx------ ${RUNNER_OWNER}" ]] || wrong="${wrong} ${RUNNER_CRED_DIR} (${mode} ${owner})"
+      continue
+    fi
+    count=$(( count + 1 ))
+    [[ "${mode} ${owner}" != "-rw------- ${RUNNER_OWNER}" ]] || continue
+    if [[ "${jit_enabled}" == "false" && "${owner%%:*}" == "${RUNNER_OWNER%%:*}" && "${mode}" == -rw-[r-]--[r-]-- ]] \
+      && [[ " ${CREDENTIAL_FILES[*]} " == *" ${name} "* ]]; then
+      continue
+    fi
+    wrong="${wrong} ${name} (${mode} ${owner})"
+  done <<<"${listing}"
+  if [[ -n "${wrong}" ]]; then
+    bad "unexpected owner or mode in ${RUNNER_CRED_DIR}, expected drwx------ for the directory, -rw------- for delivered files and owner ${RUNNER_OWNER}:${wrong}"
+  elif (( count == 0 )); then
+    bad "${RUNNER_CRED_DIR} is empty, so there is no file whose owner and mode could be checked"
+  elif [[ "${jit_enabled}" == "false" ]]; then
+    ok "${RUNNER_CRED_DIR} is 0700, and its ${count} files belong to user ${RUNNER_OWNER%%:*} and are writable by no one else (config.sh, not the provider, set the group and mode of the credential files)"
+  else
+    ok "${RUNNER_CRED_DIR} is 0700, and its ${count} files are 0600, all owned by ${RUNNER_OWNER}"
+  fi
+}
+
 verify_tmpfs_delivery() {
   local cid="$1"
   log "-- (c) tmpfs credential delivery (/run/garm) --"
 
   local jit_enabled
-  jit_enabled="$(printf '%s\n' "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${cid}")" \
-    | grep -m1 '^JIT_CONFIG_ENABLED=' | cut -d= -f2)"
+  jit_enabled="$(runner_jit_enabled "${cid}")"
 
   # The non-JIT variant is only meaningful on a runner that really took the
   # non-JIT path; a JIT runner here means the pool is on the wrong provider entry
@@ -3162,13 +3393,7 @@ verify_tmpfs_delivery() {
     fi
   fi
 
-  # Without JIT the entrypoint registers the runner itself, so give it time to
-  # finish before looking: the credential files exist only after config.sh has
-  # succeeded.
-  if [[ "${jit_enabled}" != "true" ]]; then
-    log "  JIT_CONFIG_ENABLED=false: waiting up to ${NON_JIT_REGISTRATION_WAIT_SECONDS}s for the runner to register"
-    wait_for_non_jit_registration "${cid}" "${NON_JIT_REGISTRATION_WAIT_SECONDS}" || true
-  fi
+  wait_for_credential_files "${cid}"
 
   log "  docker exec ${cid} ls -la /run/garm  (filenames/permissions only, never contents):"
   docker exec "${cid}" ls -la /run/garm 2>&1 | sed 's/^/    /'
@@ -3177,7 +3402,7 @@ verify_tmpfs_delivery() {
   # by config.sh and moved there by the entrypoint rather than delivered up front,
   # and the registration token the provider delivered is deleted by the
   # entrypoint as soon as it has read it.
-  local -a expected=(runner credentials credentials_rsaparams .delivered)
+  local -a expected=("${CREDENTIAL_FILES[@]}" .delivered)
 
   local f
   for f in "${expected[@]}"; do
@@ -3187,6 +3412,7 @@ verify_tmpfs_delivery() {
       bad "/run/garm/${f} MISSING"
     fi
   done
+  verify_credential_file_modes "${cid}" "${jit_enabled}"
 
   if [[ "${jit_enabled}" != "true" ]]; then
     verify_registration_token_removed "${cid}"
@@ -3205,12 +3431,19 @@ verify_tmpfs_delivery() {
 # that is still there after the registration wait fails whether or not the
 # runner managed to register.
 verify_registration_token_removed() {
-  local cid="$1"
-  if ! is_non_jit && ! docker exec "${cid}" test -e /run/garm/runner 2>/dev/null; then
-    warn "the non-JIT runner has not registered, so the registration token check was skipped"
+  local cid="$1" listing
+  # Not `docker exec test -e`: it exits 1 both for an absent file and when Docker
+  # cannot run it.
+  if ! listing="$(credential_listing "${cid}")"; then
+    bad "could not list ${RUNNER_CRED_DIR}, so it is unknown whether registration-token is still there"
     return 0
   fi
-  if docker exec "${cid}" test -e /run/garm/registration-token; then
+  if ! is_non_jit && ! grep -q ' runner$' <<<"${listing}"; then
+    warn "the non-JIT runner has not registered, so the registration token check was skipped"
+    not_checked "registration token"
+    return 0
+  fi
+  if grep -q ' registration-token$' <<<"${listing}"; then
     bad "/run/garm/registration-token still present on a running non-JIT runner: jobs on it could read the token and register further runners"
   else
     ok "/run/garm/registration-token absent (the entrypoint removed it after reading it)"
@@ -3234,6 +3467,7 @@ verify_symlink_compat() {
       ok "runner process appears to be running (docker top matched run.sh/Runner.Listener)"
     else
       warn "container is Running but docker top did not match run.sh/Runner.Listener - it may still be starting, or the process name differs; check manually with 'docker top ${cid}'"
+      not_checked "runner process"
     fi
   else
     bad "container is not in the Running state"
@@ -3245,25 +3479,30 @@ verify_symlink_compat() {
 # its readings as labels: under "both" when image layers and volumes were shown to
 # share a filesystem, else under "volumes" and "layers". Two entries with the same
 # size and free counts are one disk listed twice. Two real filesystems, and the
-# cases where the probe cannot tell (docs/config-reference.md), are skipped.
+# cases where the probe cannot tell (docs/config-reference.md), are skipped, which
+# the summary of verify names.
 verify_host_gc_probe() {
   local cid="$1" version controller probe created installed error field v l
   local prefix="garm.docker/probe"
   log "-- host GC disk probe --"
   version="$(installed_provider_version)"
   if [[ -z "${version}" ]]; then
-    log "skipped the disk probe check: ${PROVIDER_BIN} did not report its version"
+    skip "disk probe" "${PROVIDER_BIN} did not report its version"
     return 0
   fi
   if provider_predates_v030 "${version}"; then
-    log "skipped the disk probe check: provider ${version} is older than v0.3.0"
+    skip "disk probe" "provider ${version} is older than v0.3.0"
     return 0
   fi
   controller="$(label_value "${cid}" garm.docker/controller-id)"
-  probe="$(docker ps -a --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/role=hostgc-probe' \
-    --filter "label=garm.docker/controller-id=${controller}" -q | head -n 1)"
+  if ! probe="$(docker ps -a --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/role=hostgc-probe' \
+    --filter "label=garm.docker/controller-id=${controller}" -q)"; then
+    bad "docker ps failed, so the host GC disk probe result could not be looked up"
+    return 0
+  fi
+  probe="${probe%%$'\n'*}"
   if [[ -z "${probe}" ]]; then
-    log "skipped the disk probe check: this controller has no probe result yet (the first one needs the runner image on the host; re-run verify with a later job)"
+    skip "disk probe" "this controller has no probe result yet (the first one needs the runner image on the host; re-run verify with a later job)"
     return 0
   fi
   # A result is reused for 15 minutes, so it can come from the binary used before.
@@ -3272,7 +3511,7 @@ verify_host_gc_probe() {
   created="$(docker inspect -f '{{.Created}}' "${probe}" 2>/dev/null)"
   installed="$(date -u -r "$(modes_file)" +%Y-%m-%dT%H:%M:%S 2>/dev/null)"
   if [[ -z "${created}" || -z "${installed}" || "${created:0:19}" < "${installed}" ]]; then
-    log "skipped the disk probe check: the newest probe result (${created:-unknown time}) is not known to come from the provider binary installed at ${installed:-an unknown time} UTC; the provider probes again after 15 minutes"
+    skip "disk probe" "the newest probe result (${created:-unknown time}) is not known to come from the provider binary installed at ${installed:-an unknown time} UTC; the provider probes again after 15 minutes"
     return 0
   fi
   if [[ -n "$(label_value "${probe}" "${prefix}.both.total_bytes")" ]]; then
@@ -3281,30 +3520,30 @@ verify_host_gc_probe() {
   fi
   if [[ -z "$(label_value "${probe}" "${prefix}.volumes.total_bytes")" || -z "$(label_value "${probe}" "${prefix}.layers.total_bytes")" ]]; then
     error="$(label_value "${probe}" "${prefix}.error")"
-    log "skipped the disk probe check: the newest probe has no reading of both filesystems (error: ${error:-none})"
+    skip "disk probe" "the newest probe has no reading of both filesystems (error: ${error:-none})"
     return 0
   fi
   for field in total_bytes total_inodes; do
     v="$(label_value "${probe}" "${prefix}.volumes.${field}")"
     l="$(label_value "${probe}" "${prefix}.layers.${field}")"
     if [[ "${v}" != "${l}" ]]; then
-      log "skipped the disk probe check: image layers and volumes are on two filesystems here (${field} ${l} and ${v})"
+      skip "disk probe" "image layers and volumes are on two filesystems here (${field} ${l} and ${v})"
       return 0
     fi
   done
   if [[ "${v}" == "0" ]]; then
-    log "skipped the disk probe check: the filesystem reports no inode counts (btrfs), so the probe cannot tell one from two"
+    skip "disk probe" "the filesystem reports no inode counts (btrfs), so the probe cannot tell one from two"
     return 0
   fi
   for field in free_bytes free_inodes; do
     v="$(label_value "${probe}" "${prefix}.volumes.${field}")"
     l="$(label_value "${probe}" "${prefix}.layers.${field}")"
     if [[ "${v}" != "${l}" ]]; then
-      log "skipped the disk probe check: the two readings have the same size but different ${field} (${l} and ${v}): two filesystems of one size, or one disk under heavy writes"
+      skip "disk probe" "the two readings have the same size but different ${field} (${l} and ${v}): two filesystems of one size, or one disk under heavy writes"
       return 0
     fi
     if [[ "${v}" == "0" ]]; then
-      log "skipped the disk probe check: the disk is full (${field} 0), so the probe cannot tell one filesystem from two"
+      skip "disk probe" "the disk is full (${field} 0), so the probe cannot tell one filesystem from two"
       return 0
     fi
   done
@@ -3321,8 +3560,9 @@ compact() { LC_ALL=C tr -d '[:space:]|'; }
 step_verify_exit_report() {
   log "=== Step 4: a runner that exits before it listens is reported ==="
   VERIFY_FAILED=0
+  NOT_CHECKED=""
   local version names name shown="" found="" iterations=0
-  local want="runner exited with code 1 before it was listening for jobs" detail line log_skipped=""
+  local want="runner exited with code 1 before it was listening for jobs" detail line
   version="$(installed_provider_version)"
   if [[ -z "${version}" ]]; then
     bad "${PROVIDER_BIN} did not report its version; re-run preflight"
@@ -3380,8 +3620,7 @@ step_verify_exit_report() {
   if ! grep -qF 'command=CreateInstance' "${PROVIDER_LOG_FILE}" 2>/dev/null; then
     # Preflight's own provider calls may have created the file, so its existence
     # does not show that GARM's calls can write it.
-    log_skipped=1
-    log "skipped the provider log check: ${PROVIDER_LOG_FILE} holds nothing from GARM's provider calls, or $(id -un) cannot read it. The user GARM runs as must be able to write that file, which preflight created as the user that ran it (sudo chown <garm user> ${PROVIDER_LOG_FILE}, then wait for the next runner); check it as that user: grep \"reported the runner's exit\" ${PROVIDER_LOG_FILE}"
+    skip "provider log" "${PROVIDER_LOG_FILE} holds nothing from GARM's provider calls, or $(id -un) cannot read it. The user GARM runs as must be able to write that file, which preflight created as the user that ran it (sudo chown <garm user> ${PROVIDER_LOG_FILE}, then wait for the next runner); check it as that user: grep \"reported the runner's exit\" ${PROVIDER_LOG_FILE}"
   else
     line="$(grep -F "status watcher: reported the runner's exit" "${PROVIDER_LOG_FILE}" | grep -F "instance=${found} " | tail -n 1)"
     if [[ "${line}" == *"${want}"*"last output: "*"mkdir: "* ]]; then
@@ -3392,11 +3631,7 @@ step_verify_exit_report() {
   fi
 
   echo
-  if [[ "${VERIFY_FAILED}" -eq 0 ]]; then
-    log "All checks PASSED for runner ${found}${log_skipped:+, but the provider log check was skipped (see above)}."
-  else
-    log "One or more checks FAILED for runner ${found}. See docs/live-gate.md's troubleshooting table."
-  fi
+  log_summary "runner ${found}"
   return "${VERIFY_FAILED}"
 }
 
@@ -3407,6 +3642,7 @@ step_verify() {
   fi
   log "=== Step 4 (a-d): verification against the live runner container ==="
   VERIFY_FAILED=0
+  NOT_CHECKED=""
 
   resolve_runner_container || return 1
   local cid="${RUNNER_CID}"
@@ -3426,11 +3662,7 @@ step_verify() {
   verify_host_gc_probe "${cid}"
 
   echo
-  if [[ "${VERIFY_FAILED}" -eq 0 ]]; then
-    log "All checks PASSED for container ${cid}."
-  else
-    log "One or more checks FAILED for container ${cid}. See docs/live-gate.md's troubleshooting table."
-  fi
+  log_summary "container ${cid}"
   return "${VERIFY_FAILED}"
 }
 
@@ -3479,9 +3711,35 @@ step_postjob() {
     bad "expected ${want_instances} gate runner instance(s) for the ${GATE_VARIANT} variant but only ${count} known: let 'watch' run until every job has started (it records each runner), or set GATE_INSTANCE to all instance names. The missing runner's resources were NOT checked"
   fi
 
+  # A recorded instance is known to have existed: GARM listed it, or verify saw its
+  # container. A name that only GATE_INSTANCE gives has no such evidence unless this
+  # host still has something of it, and a mistyped name matches nothing either.
+  local inst recorded seen unproven="" scope="${count} known gate instance(s)"
+  local no_docker="Docker did not answer, so the teardown was NOT checked"
+  recorded="$(recorded_gate_instances)"
+  while IFS= read -r inst; do
+    if grep -qxF -- "${inst}" <<<"${recorded}"; then continue; fi
+    seen="$(instance_resources "${inst}")" || { bad "${no_docker}"; return 1; }
+    if [[ -z "${seen}" ]]; then
+      unproven="${unproven:+${unproven} }${inst}"
+      count=$(( count - 1 ))
+    fi
+  done <<<"${insts}"
+  if (( count == 0 )); then
+    bad "nothing shows that ${unproven} ever existed: neither 'watch' nor 'verify' recorded the name, and this host has no container, network or volume of it. Check GATE_INSTANCE and PROVIDER_CONFIG_DIR; a mistyped name looks the same as a finished teardown"
+    return 1
+  fi
+  if [[ -n "${unproven}" ]]; then
+    warn "nothing shows that ${unproven} (from GATE_INSTANCE) ever existed: this host has nothing of it, which is what a mistyped name looks like too"
+    scope="${count} gate instance(s) known to have existed (not: ${unproven})"
+  fi
+
   log "Waiting up to ${POST_JOB_WAIT_SECONDS}s for GARM's DeleteInstance to remove the managed runner container(s)..."
   local waited=0 present slow_non_jit=0
-  while present="$(per_instance_docker "${insts}" ps -a --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/role=runner' --format '{{.Names}}')"; [[ -n "${present}" ]]; do
+  while :; do
+    present="$(per_instance_docker "${insts}" ps -a --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/role=runner' --format '{{.Names}}')" \
+      || { bad "${no_docker}"; return 1; }
+    [[ -n "${present}" ]] || break
     if (( waited >= POST_JOB_WAIT_SECONDS )); then
       if is_non_jit; then
         # GARM learns that a non-JIT runner finished from its status reporting,
@@ -3497,8 +3755,8 @@ step_postjob() {
     sleep 5
     waited=$(( waited + 5 ))
   done
-  if [[ -z "$(per_instance_docker "${insts}" ps -a --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/role=runner' -q)" ]]; then
-    ok "no managed runner container remains for the ${count} known gate instance(s)"
+  if [[ -z "${present}" ]]; then
+    ok "no managed runner container remains for the ${scope}"
   fi
 
   # Persistent cache volumes (garm.docker/cache=true and NO instance-name,
@@ -3514,21 +3772,25 @@ step_postjob() {
   # They are exempted by their role labels, the same way the cache volumes are
   # exempted by theirs; every other managed container, including every
   # role=runner one, must still be gone.
-  local leftover_c leftover_n leftover_v cache_v stamp_c
+  # Every listing must have succeeded (pipefail covers the filtered ones): the empty
+  # output of a failed one is not a finished teardown.
+  local leftover_c leftover_n leftover_v cache_v stamp_c listed=1
   stamp_c="$(
-    docker ps -a --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/role=diag-prune-stamp' --format '{{.Names}}'
+    docker ps -a --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/role=diag-prune-stamp' --format '{{.Names}}' &&
     docker ps -a --filter 'label=garm.docker/managed=true' --filter 'label=garm.docker/role=throttle-stamp' --format '{{.Names}}'
-  )"
+  )" || listed=0
   leftover_c="$(per_instance_docker "${insts}" ps -a --filter 'label=garm.docker/managed=true' --format '{{.Names}}' \
-    | { if [[ -n "${stamp_c}" ]]; then command grep -vxF -f <(printf '%s\n' "${stamp_c}") || true; else cat; fi; })"
-  leftover_n="$(per_instance_docker "${insts}" network ls --filter 'label=garm.docker/managed=true' --format '{{.Name}}')"
-  cache_v="$(persistent_cache_volumes)"
+    | { if [[ -n "${stamp_c}" ]]; then command grep -vxF -f <(printf '%s\n' "${stamp_c}") || true; else cat; fi; })" || listed=0
+  leftover_n="$(per_instance_docker "${insts}" network ls --filter 'label=garm.docker/managed=true' --format '{{.Name}}')" || listed=0
+  cache_v="$(persistent_cache_volumes)" || listed=0
   leftover_v="$(per_instance_docker "${insts}" volume ls --filter 'label=garm.docker/managed=true' --format '{{.Name}}' \
-    | { if [[ -n "${cache_v}" ]]; then command grep -vxF -f <(printf '%s\n' "${cache_v}") || true; else cat; fi; })"
-  if (( slow_non_jit )); then
+    | { if [[ -n "${cache_v}" ]]; then command grep -vxF -f <(printf '%s\n' "${cache_v}") || true; else cat; fi; })" || listed=0
+  if (( ! listed )); then
+    bad "Docker did not answer every query for leftover containers, networks and volumes, so they were NOT checked"
+  elif (( slow_non_jit )); then
     log "skipped the leftover container, network and volume check: the gate runner is still being torn down (known non-JIT limitation above). Re-run postjob once GARM has deleted it, or after the pool teardown in Cleanup."
   elif [[ -z "${leftover_c}" && -z "${leftover_n}" && -z "${leftover_v}" ]]; then
-    ok "no leftover job-scoped garm.docker/managed=true containers, networks, or volumes for the ${count} known gate instance(s)"
+    ok "no leftover job-scoped garm.docker/managed=true containers, networks, or volumes for the ${scope}"
   else
     bad "leftover managed resources found for the gate instance(s) $(printf '%s' "${insts}" | tr '\n' ' ')"
     [[ -n "${leftover_c}" ]] && printf '    containers: %s\n' "${leftover_c}"

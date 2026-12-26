@@ -184,7 +184,8 @@ func TestFakeContainerStartRejectsMissingNetwork(t *testing.T) {
 // `docker create -v missing:/x` does on the real daemon (checked on Docker Engine
 // 29.6.1). A volume removed by an outside actor between the provider's ensure and
 // the create comes back this way, and the provider can only detect the unlabeled
-// replacement if the fake models it (ADR-003).
+// replacement if the fake models it (ADR-003). Labels in the mount's VolumeOptions go
+// onto the recreated volume (checked on Docker Engine 29.10.2).
 func TestFakeContainerCreateAutoCreatesMissingNamedVolume(t *testing.T) {
 	f := NewFakeClient()
 	ctx := context.Background()
@@ -194,7 +195,10 @@ func TestFakeContainerCreateAutoCreatesMissingNamedVolume(t *testing.T) {
 	}
 	resp, err := f.ContainerCreate(ctx, &container.Config{}, &container.HostConfig{
 		NetworkMode: container.NetworkMode("j-net"),
-		Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: "j-vol-gone", Target: "/w"}},
+		Mounts: []mount.Mount{
+			{Type: mount.TypeVolume, Source: "j-vol-gone", Target: "/w"},
+			{Type: mount.TypeVolume, Source: "j-vol-labelled", Target: "/l", VolumeOptions: &mount.VolumeOptions{Labels: map[string]string{"k": "v"}}},
+		},
 	}, nil, nil, "auto-create-vol")
 	if err != nil {
 		t.Fatalf("ContainerCreate returned unexpected error: %v", err)
@@ -206,6 +210,9 @@ func TestFakeContainerCreateAutoCreatesMissingNamedVolume(t *testing.T) {
 	}
 	if len(v.Labels) != 0 {
 		t.Errorf("auto-created volume must be UNLABELED (real Moby copies no labels), got %v", v.Labels)
+	}
+	if v, err := f.VolumeInspect(ctx, "j-vol-labelled"); err != nil || v.Labels["k"] != "v" {
+		t.Errorf("volume auto-created from a labelled mount = %v, %v, want the mount's labels", v.Labels, err)
 	}
 	// With the volume present, start succeeds.
 	if err := f.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {

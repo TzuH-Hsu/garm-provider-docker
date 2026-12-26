@@ -507,12 +507,14 @@ func TestVerifyRestartNoDisruptionNoDoubleProvision(t *testing.T) {
 
 // TestVerifyForeignResourceNonInterference proves that DeleteInstance, the
 // opportunistic sweep and RemoveAllInstances never touch a container, volume or
-// network that carries no garm.docker labels. It seeds randomly named foreign ones
-// (TestVerifyCacheSafety covers a foreign volume at a name the provider would
-// claim), runs those operations next to real allocations, and checks the foreign
-// Docker IDs are unchanged after every step. It also reads internal/docker/client.go
-// to show that no Docker prune endpoint is reachable and that no production file
-// imports os/exec, so a prune cannot run at all, rather than merely not having run.
+// network that carries no garm.docker labels, or that belongs to another controller.
+// It seeds randomly named foreign ones (TestVerifyCacheSafety covers a foreign volume
+// at a name the provider would claim) and another controller's abandoned allocation,
+// runs those operations next to real allocations, and checks after every step that the
+// identity, run state and content of the seeded resources are unchanged. It also reads
+// internal/docker/client.go to show that no Docker prune endpoint is reachable and that
+// no production file imports os/exec, so a prune cannot run at all, rather than merely
+// not having run.
 func TestVerifyForeignResourceNonInterference(t *testing.T) {
 	controllerID := randControllerID(t)
 	canaries := ensureForeignCanaries(t)
@@ -520,7 +522,7 @@ func TestVerifyForeignResourceNonInterference(t *testing.T) {
 
 	imageTag := "garm-foreign-sleep:latest"
 	buildSleepImage(t, imageTag)
-	cfg := noCacheConfig(t, imageTag)
+	cfg := inlineGCConfig(t, imageTag)
 
 	srv := newMetadataServer(t)
 	defer srv.Close()
@@ -541,29 +543,28 @@ func TestVerifyForeignResourceNonInterference(t *testing.T) {
 	if out, err := dockerTry("network", "create", foreignNetwork); err != nil {
 		t.Fatalf("seed foreign network: %v\n%s", err, out)
 	}
-	foreignContainerID := dockerOut(t, "inspect", foreignContainer, "-f", "{{.Id}}")
-	foreignVolumeID := dockerOut(t, "volume", "inspect", foreignVolume, "-f", "{{.Name}}")
-	foreignNetworkID := dockerOut(t, "network", "inspect", foreignNetwork, "-f", "{{.Id}}")
+	seedSentinel(t, foreignVolume, foreignSuffix)
+	otherController := controllerID + "-other"
 
 	defer func() {
 		_, _ = dockerTry("rm", "-f", foreignContainer)
 		_, _ = dockerTry("volume", "rm", "-f", foreignVolume)
 		_, _ = dockerTry("network", "rm", foreignNetwork)
+		cleanupController(t, otherController)
 		cleanupController(t, controllerID)
 		assertForeignPresent(t, canaries[0])
 		assertForeignPresent(t, canaries[1])
 	}()
 
+	untouched := append([]watchedResource{
+		watchResource(t, "foreign container", foreignContainer, containerState),
+		watchResource(t, "foreign volume", foreignVolume, volumeState),
+		watchResource(t, "foreign network", foreignNetwork, networkState),
+	}, seedAbandonedAllocation(t, otherController, "foreign-other-"+foreignSuffix)...)
 	assertForeignUnchanged := func(step string) {
 		t.Helper()
-		if got := dockerOut(t, "inspect", foreignContainer, "-f", "{{.Id}}"); got != foreignContainerID {
-			t.Errorf("[%s] foreign container identity changed: was %s, now %s", step, foreignContainerID, got)
-		}
-		if got := dockerOut(t, "volume", "inspect", foreignVolume, "-f", "{{.Name}}"); got != foreignVolumeID {
-			t.Errorf("[%s] foreign volume identity changed: was %s, now %s", step, foreignVolumeID, got)
-		}
-		if got := dockerOut(t, "network", "inspect", foreignNetwork, "-f", "{{.Id}}"); got != foreignNetworkID {
-			t.Errorf("[%s] foreign network identity changed: was %s, now %s", step, foreignNetworkID, got)
+		for _, w := range untouched {
+			w.assertUnchanged(t, step)
 		}
 	}
 
@@ -586,10 +587,18 @@ func TestVerifyForeignResourceNonInterference(t *testing.T) {
 	}
 	assertForeignUnchanged("after CreateInstance B")
 
-	// Routine ListInstances calls exercise the opportunistic sweep and the cache GC.
+	// Routine ListInstances calls exercise the opportunistic sweep and the cache GC. The
+	// creates above claimed this interval's GC pass, so expire its stamp first; a new
+	// one then shows that the pass ran.
+	expireCacheGCStamp(controllerID)
 	for i := 0; i < 2; i++ {
 		if _, code := runProvider(t, bin, cfg, controllerID, "ListInstances", "", nil); code != 0 {
 			t.Fatalf("ListInstances (sweep/GC trigger) #%d failed, exit=%d", i, code)
+		}
+	}
+	for _, pass := range []spec.ThrottleStamp{spec.StampOrphanSweep, spec.StampCacheGC} {
+		if _, err := dockerTry("container", "inspect", spec.ThrottleStampName(controllerID, pass)); err != nil {
+			t.Errorf("ListInstances left no %s stamp, so that pass did not run: %v", pass, err)
 		}
 	}
 	assertForeignUnchanged("after ListInstances sweep/GC")

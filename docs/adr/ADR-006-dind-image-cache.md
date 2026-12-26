@@ -352,7 +352,10 @@ Decided during implementation. Each one is covered by unit tests.
   - *Request.* After the runner starts and before the credentials, a separate exec extracts
     `/var/tmp/garm-slot-trust/request` into the runner's writable layer: version, key, instance name, create
     nonce, `trusted_events` and `untrusted_actors`. A delivery failure only logs; nothing can then be attested.
-  - *Hook.* The job-started dispatcher runs `slot-trust.sh` first, whatever `job_hooks` says. It reads the
+  - *Hook.* The job-started dispatcher runs `slot-trust.sh` before its checks and after ADR-008's trust gate,
+    whatever `job_hooks` says; a job that gate refuses attests nothing, so its slot is wiped. On a runner with that
+    gate, the runner's Worker stays stopped until the script has ended, so a hook that is killed before the request is
+    deleted leaves no step that could read the key. Without the gate the Worker is not stopped. The script reads the
     request and deletes it before it decides anything, so no step of the job can read the key. A job is trusted
     when its event is listed, neither `GITHUB_ACTOR` nor `GITHUB_TRIGGERING_ACTOR` is listed as untrusted, and
     the ref is the default branch from the event payload (the base ref for `merge_group`; a `schedule` payload

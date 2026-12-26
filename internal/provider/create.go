@@ -3,11 +3,13 @@ package provider
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
@@ -150,6 +152,13 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		return params.ProviderInstance{}, retErr
 	}
 
+	// The credentials are fetched only after the image pulls. A URL that can never work
+	// must not cost a pull first. The claim comes before this check, so a name that is
+	// already claimed is still reported as a duplicate.
+	if err := metadata.CheckMetadataURL(bootstrap.MetadataURL); err != nil {
+		return guarded(fmt.Errorf("cannot fetch credentials for %q from GARM: %w", instanceName, err))
+	}
+
 	if err := p.topo.CreateWorkspaceVolume(ctx, identity, nonce); err != nil {
 		return guarded(err)
 	}
@@ -191,11 +200,27 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 
 	// Cache volumes carry no instance name or nonce, so a rollback leaves them warm for
 	// the next job.
-	plan, err := p.planCaches(ctx, bootstrap, runnerImage)
+	plan, err := p.planCaches(ctx, bootstrap, runnerImage, resolved.CacheTier)
 	if err != nil {
 		return guarded(err)
 	}
 	plan.allocNonce = nonce
+
+	// The dependency cache is a cache volume like the others: the post-pin checks cover
+	// it through cacheRefs (ADR-008).
+	dep, err := p.planDepCache(ctx, depCacheRequest{
+		bootstrap:   bootstrap,
+		runnerImage: runnerImage,
+		tools:       resolved.DepCacheTools,
+		tier:        resolved.CacheTier,
+		extraEnv:    resolved.ExtraEnv,
+		nonce:       nonce,
+	})
+	if err != nil {
+		return guarded(err)
+	}
+	plan.addCacheRef(dep.volume, dep.labels)
+	plan.runnerImageID = dep.imageID
 
 	// Fetched before the runner exists, so a slow fetch cannot outlive the entrypoint's
 	// credential wait.
@@ -203,7 +228,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	if err != nil {
 		return guarded(fmt.Errorf("failed to fetch credentials for %q: %w", instanceName, err))
 	}
-	archive, err := metadata.TarArchive(withReadyMarker(creds))
+	archive, err := metadata.TarArchive(withReadyMarker(withCABundle(ctx, creds, bootstrap.CACertBundle)))
 	if err != nil {
 		return guarded(fmt.Errorf("failed to build credential archive for %q: %w", instanceName, err))
 	}
@@ -243,21 +268,24 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	if plan.externalsVolume != "" {
 		externalsSeededMarker = spec.RunnerExternalsSeededMarkerPath
 	}
-	env, err := buildRunnerEnv(bootstrap, dockerHost, plan.toolcachePath, plan.pnpmPath, plan.diagDir, externalsSeededMarker, resolved.JobHooks, resolved.ExtraRunnerLabels, resolved.ExtraEnv)
+	env, err := buildRunnerEnv(bootstrap, dockerHost, plan.toolcachePath, plan.pnpmPath, plan.diagDir, externalsSeededMarker, resolved.JobHooks, resolved.ExtraRunnerLabels, dep.env, resolved.ExtraEnv)
 	if err != nil {
 		return guarded(err)
 	}
-
-	memoryBytes := resolved.RunnerMemoryBytes
 
 	cfg, hostCfg := spec.BuildRunnerContainer(spec.RunnerContainerSpec{
 		Image:               runnerImage,
 		Env:                 env,
 		Labels:              labels,
-		MemoryBytes:         memoryBytes,
+		MemoryBytes:         resolved.RunnerMemoryBytes,
+		NanoCPUs:            resolved.RunnerNanoCPUs,
 		WorkspaceVolumeName: spec.WorkspaceVolumeName(instanceName, nonce),
-		NetworkName:         spec.JobNetworkName(instanceName),
-		SocketVolumeName:    socketVolumeName,
+		// The labels keep a volume that this create has to recreate, because its
+		// allocation was torn down meanwhile, within reach of every teardown.
+		WorkspaceVolumeLabels: withNonce(identity.WorkspaceVolumeLabels(createdAt), nonce),
+		NetworkName:           spec.JobNetworkName(instanceName),
+		SocketVolumeName:      socketVolumeName,
+		SocketVolumeLabels:    withNonce(identity.SocketVolumeLabels(createdAt), nonce),
 		// A cache-ineligible allocation has a path but no volume: RUNNER_TOOL_CACHE
 		// points inside the container and nothing persistent is mounted.
 		ToolcacheVolumeName: plan.toolcacheVolume,
@@ -268,6 +296,9 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		// diag also for an ineligible scope.
 		ExternalsVolumeName: plan.externalsVolume,
 		DiagVolumeName:      plan.diagVolume,
+		// Both are empty unless the allocation is eligible for a dependency cache.
+		DepCacheVolumeName: dep.volume,
+		DepCacheMountPath:  dep.path,
 	})
 
 	// The entrypoint then blocks waiting for the delivery marker. The rollback also
@@ -283,7 +314,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	// serves the job.
 	var dindID string
 	if dindEnabled {
-		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, createdAt, runnerID, plan.externalsVolume, dindRoot)
+		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, resolved.DindNanoCPUs, createdAt, runnerID, plan.externalsVolume, dindRoot, runnerProxyEnv(bootstrap.ProxyConfig))
 		if derr != nil {
 			return guarded(derr)
 		}
@@ -380,6 +411,49 @@ func (p *Provider) bestEffortRemoveContainer(ctx context.Context, id string) {
 	}
 }
 
+// withNonce returns labels with the create nonce added.
+func withNonce(labels map[string]string, nonce string) map[string]string {
+	out := maps.Clone(labels)
+	out[spec.LabelCreateNonce] = nonce
+	return out
+}
+
+// maxCABundleBytes bounds the CA bundle handed to a runner, which shares the small
+// credential tmpfs. The public CAs of a whole Linux distribution take about 220 KiB.
+const maxCABundleBytes = 1 << 20
+
+// withCABundle appends the certificates of the CA bundle set in GARM, if any. The
+// entrypoint installs them in the runner; an older runner image ignores the file.
+func withCABundle(ctx context.Context, files []metadata.CredentialFileContent, bundle []byte) []metadata.CredentialFileContent {
+	certs := certificatesOnly(bundle)
+	switch {
+	case len(bundle) == 0:
+		return files
+	case len(certs) == 0 || len(certs) > maxCABundleBytes:
+		slog.WarnContext(ctx, "CreateInstance: the CA bundle set in GARM has no usable certificate or is too large; the runner does not get it",
+			"certificate_bytes", len(certs), "max_bytes", maxCABundleBytes)
+		return files
+	}
+	return append(slices.Clone(files), metadata.CredentialFileContent{Name: metadata.CABundleFile, Bytes: certs})
+}
+
+// certificatesOnly returns the valid certificates of a PEM bundle, encoded anew. Every
+// job can read what the runner gets, so nothing else in the bundle, such as a private
+// key, may pass; and one broken certificate can spoil the runner's whole system store.
+func certificatesOnly(bundle []byte) []byte {
+	var out []byte
+	for block, rest := pem.Decode(bundle); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			continue
+		}
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes})...)
+	}
+	return out
+}
+
 // withReadyMarker appends spec.ReadyMarker as the last entry, so tar creates it only
 // after every credential file is written and the entrypoint never sees a partial set.
 func withReadyMarker(files []metadata.CredentialFileContent) []metadata.CredentialFileContent {
@@ -403,8 +477,7 @@ func (p *Provider) ensureImage(ctx context.Context, imageRef string) error {
 		return fmt.Errorf("failed to pull image %q: %w", imageRef, err)
 	}
 	defer rc.Close()
-	// The pull only finishes once its progress stream is fully drained.
-	if _, err := io.Copy(io.Discard, rc); err != nil {
+	if err := waitForPull(rc); err != nil {
 		return fmt.Errorf("failed to complete pull of image %q: %w", imageRef, err)
 	}
 	p.publishAfterPull(ctx)
@@ -496,9 +569,11 @@ func (p *Provider) dockerHostArch(ctx context.Context) (params.OSArch, error) {
 // buildRunnerEnv computes the runner's environment (ADR-002, Environment). An empty
 // dockerHost, toolCacheDir, pnpmStoreDir, diagDir, externalsSeededMarker or jobHooks omits
 // its variable. extraRunnerLabels only feed RUNNER_LABELS, which is emitted without JIT:
-// with JIT, GARM bakes the labels into the runner configuration. extraEnv is merged
-// last, and provider-injected values win a collision.
-func buildRunnerEnv(b params.BootstrapInstance, dockerHost, toolCacheDir, pnpmStoreDir, diagDir, externalsSeededMarker, jobHooks string, extraRunnerLabels []string, extraEnv map[string]string) ([]string, error) {
+// with JIT, GARM bakes the labels into the runner configuration. depCacheEnv is the
+// dependency cache's variables, which a pool cannot point elsewhere (ADR-008). The proxy
+// set in GARM follows. extraEnv is merged last, and provider-injected values win a
+// collision.
+func buildRunnerEnv(b params.BootstrapInstance, dockerHost, toolCacheDir, pnpmStoreDir, diagDir, externalsSeededMarker, jobHooks string, extraRunnerLabels, depCacheEnv []string, extraEnv map[string]string) ([]string, error) {
 	labels := b.Labels
 	if len(extraRunnerLabels) > 0 {
 		labels = append(append([]string{}, b.Labels...), extraRunnerLabels...)
@@ -533,7 +608,52 @@ func buildRunnerEnv(b params.BootstrapInstance, dockerHost, toolCacheDir, pnpmSt
 	if jobHooks != "" {
 		env = append(env, spec.RunnerJobHooksEnv+"="+jobHooks)
 	}
+	env = append(env, depCacheEnv...)
+	env = append(env, runnerProxyEnv(b.ProxyConfig)...)
 	return mergeExtraEnv(env, extraEnv), nil
+}
+
+// runnerProxyEnv returns the variables of the proxy that GARM has set on the pool or
+// scale set, in both cases, as GARM's own Linux template exports them: programs differ
+// in the case they read. The URLs can hold a password, so they must not be logged.
+// no_proxy alone means no proxy.
+func runnerProxyEnv(c params.ProxyConfig) []string {
+	if !c.HasProxy() {
+		return nil
+	}
+	var env []string
+	for _, v := range []struct{ name, value string }{
+		{"HTTP_PROXY", c.HTTPProxy},
+		{"HTTPS_PROXY", c.HTTPSProxy},
+		{"NO_PROXY", noProxyWithLoopback(c.NoProxy)},
+	} {
+		if v.value != "" {
+			env = append(env, v.name+"="+v.value, strings.ToLower(v.name)+"="+v.value)
+		}
+	}
+	return env
+}
+
+// noProxyWithLoopback adds the loopback names to a no_proxy list, because a proxy cannot
+// reach a service that a job or its DinD publishes on the runner's own localhost, and
+// curl does not leave them out by itself. A lone "*" stays: curl reads it only then.
+// "::1" is left out, since the GitHub runner splits it at the colons into a host "1".
+func noProxyWithLoopback(list string) string {
+	if strings.TrimSpace(list) == "*" {
+		return list
+	}
+	var entries []string
+	for e := range strings.SplitSeq(list, ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			entries = append(entries, e)
+		}
+	}
+	for _, host := range []string{"localhost", "127.0.0.1"} {
+		if !slices.Contains(entries, host) {
+			entries = append(entries, host)
+		}
+	}
+	return strings.Join(entries, ",")
 }
 
 // mergeExtraEnv appends extra to env in sorted key order, dropping and logging any key

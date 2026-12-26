@@ -66,6 +66,7 @@ func TestLoadDindCache(t *testing.T) {
 			}
 		}},
 		{name: "unknown untrusted", toml: "[dind_cache]\nenabled = true\nuntrusted = \"warn\"\n", wantErr: true},
+		{name: "Enterprise Managed User actor", toml: "[dind_cache]\nenabled = true\nuntrusted_actors = [\"mona-cat_octo\"]\n"},
 		{name: "actor with a space", toml: "[dind_cache]\nenabled = true\nuntrusted_actors = [\"a b\"]\n", wantErr: true},
 		{name: "actor with a shell metacharacter", toml: "[dind_cache]\nenabled = true\nuntrusted_actors = [\"bot*\"]\n", wantErr: true},
 		{name: "disabled trust keys are not validated", toml: "[dind_cache]\nuntrusted = \"maybe\"\n"},

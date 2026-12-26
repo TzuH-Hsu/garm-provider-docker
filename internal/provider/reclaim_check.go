@@ -183,7 +183,7 @@ func (p *Provider) checkCreateWindow(ctx context.Context, nonce string) error {
 		return fmt.Errorf("could not read the daemon's time for the post-pin window check: %w", err)
 	}
 	if took := now.Sub(netCreated); took > timing.InflightCreateGrace {
-		return fmt.Errorf("this create took %s from its claim network to its runner's cache pin, more than the in-flight create deadline of %s, so a cache it looked up may have been reclaimed meanwhile; failing closed so GARM retries with a fresh lookup (check the pool's runner_bootstrap_timeout, which must be at most %s, and slow image pulls)",
+		return fmt.Errorf("this create took %s from its claim network to its created runner, more than the in-flight create deadline of %s, so its allocation or a cache it looked up may have been reclaimed meanwhile; failing closed so GARM retries (check the pool's runner_bootstrap_timeout, which must be at most %s, and slow image pulls)",
 			took.Round(time.Second), timing.InflightCreateGrace, timing.InflightCreateGrace)
 	}
 	return nil
@@ -203,7 +203,7 @@ func (p *Provider) claimNetworkCreated(ctx context.Context, nonce string) (time.
 		return time.Time{}, fmt.Errorf("could not read the claim network's creation time for the post-pin window check: %w", err)
 	}
 	if len(nets) != 1 || nets[0].Created.IsZero() {
-		return time.Time{}, fmt.Errorf("found %d claim networks with this attempt's nonce for the post-pin window check, want 1 with a creation time", len(nets))
+		return time.Time{}, fmt.Errorf("found %d claim networks with this attempt's nonce for the post-pin window check, want 1 with a creation time; with 0, a delete or an orphan sweep removed the allocation while it was being created", len(nets))
 	}
 	return nets[0].Created, nil
 }

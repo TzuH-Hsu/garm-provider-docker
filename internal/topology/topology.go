@@ -28,6 +28,15 @@ const (
 	exitedRunnerGrace   = 2 * time.Minute
 )
 
+// How long and how often a teardown retries a container that another process is already
+// removing (removeContainer). The wait covers the daemon's kill and the removal of a
+// large writable layer, and is short enough that a stuck daemon does not hold up a
+// create's orphan sweep for long.
+const (
+	peerRemovalWait = 15 * time.Second
+	peerRemovalPoll = 200 * time.Millisecond
+)
+
 // Manager orchestrates a job's networks and volumes on one Docker host. It holds no
 // state between calls: every ownership question is a Docker label filter (ADR-004).
 type Manager struct {
@@ -38,6 +47,9 @@ type Manager struct {
 	inflightGrace time.Duration
 	exitedGrace   time.Duration
 	now           func() time.Time
+
+	// peerRemovalWait, settable within the package for tests.
+	peerRemovalWait time.Duration
 }
 
 // New returns a Manager for one controller.
@@ -48,6 +60,8 @@ func New(cli docker.Client, controllerID string) *Manager {
 		inflightGrace: inflightCreateGrace,
 		exitedGrace:   exitedRunnerGrace,
 		now:           time.Now,
+
+		peerRemovalWait: peerRemovalWait,
 	}
 }
 

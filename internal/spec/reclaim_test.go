@@ -146,15 +146,42 @@ func TestWipeScriptAbortsBeforeMovingWhenTheTrashCannotBeMade(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	writeTree(t, dir, "keep")
-	// A file where the trash directory goes makes mkdir -p fail before any rename.
-	if err := os.WriteFile(filepath.Join(dir, wipeTrashDir), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// A file where the wipe's own directory goes makes mkdir -p fail before any rename.
+	writeTree(t, dir, filepath.Join(wipeTrashDir, "fake-1"))
 	if code := runWipe(t, dir, CacheKindPnpm, "fake-1"); code != WipeExitAborted {
 		t.Fatalf("exit = %d, want %d", code, WipeExitAborted)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "keep")); err != nil {
 		t.Fatal("an aborted wipe must leave every entry in place")
+	}
+}
+
+// A job can write a cache volume, so it can leave anything at the names the script uses.
+func TestWipeScriptEmptiesAVolumeWithPlantedNames(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	writeTree(t, outside, "keep")
+	for name, plant := range map[string]func(path string) error{
+		"file":             func(p string) error { return os.WriteFile(p, []byte("x"), 0o600) },
+		"symlink":          func(p string) error { return os.Symlink(outside, p) },
+		"dangling symlink": func(p string) error { return os.Symlink(filepath.Join(outside, "none"), p) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTree(t, dir, "data", filepath.Join(externalsSeedLockBasename, "hidden"))
+			if err := plant(filepath.Join(dir, wipeTrashDir)); err != nil {
+				t.Fatal(err)
+			}
+			if code := runWipe(t, dir, CacheKindDeps, "fake-1"); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if left := entries(t, dir); len(left) != 0 {
+				t.Errorf("left behind: %v", left)
+			}
+			if got := entries(t, outside); len(got) != 1 {
+				t.Errorf("the symlink's target holds %v, want only its own file", got)
+			}
+		})
 	}
 }
 

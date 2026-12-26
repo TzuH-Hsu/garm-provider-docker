@@ -168,7 +168,7 @@ func BuildDindSlotHelperContainer(s DindSlotHelperSpec) (*container.Config, *con
 	host := &container.HostConfig{
 		Privileged:  true,
 		NetworkMode: "none",
-		Mounts:      []mount.Mount{DindStateMount(s.SlotVolume)},
+		Mounts:      []mount.Mount{DindStateMount(s.SlotVolume, nil)},
 	}
 	return cfg, host, nil
 }

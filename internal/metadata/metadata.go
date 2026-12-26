@@ -164,6 +164,13 @@ func originKey(u *url.URL) string {
 	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
+// CheckMetadataURL reports whether NewClient would refuse baseURL, so that a create can
+// fail before it does any work.
+func CheckMetadataURL(baseURL string) error {
+	_, err := parseTokenURL(metadataURLField, baseURL)
+	return err
+}
+
 // parseTokenURL parses and checks a URL the Bearer token is sent to: https, or plain
 // http to a loopback host only, and no userinfo. field names the URL in errors, which
 // are logged and so never show a value that could hold a password.
