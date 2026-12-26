@@ -75,6 +75,7 @@ Always set by the provider:
 | `GARM_DIAG_DIR` | Set when a diagnostic-logs volume is mounted, so the entrypoint owns that directory before dropping privileges. |
 | `GARM_EXTERNALS_SEEDED_MARKER` | Set only when the shared externals volume is mounted. The entrypoint waits for this marker before it starts the runner. |
 | `GARM_JOB_HOOKS` | Always set: `fail`, `warn` or `off`, from the `job_hooks` setting. Read by the [job-started hook](#job-started-hook), not by the entrypoint. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, and the same in lower case | Set when the pool or scale set has a proxy in GARM. The DinD sidecar gets them too. See [A proxy for the runners](../docs/config-reference.md#a-proxy-for-the-runners). |
 
 With npm 11, the `npm_config_` names make every npm or npx call print a harmless "Unknown env config" warning.
 
