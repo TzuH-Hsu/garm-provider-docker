@@ -97,6 +97,10 @@ Earlier versions are described on the
   `localhost` and `127.0.0.1` never go through it. Before, the provider
   ignored it. See
   [A proxy for the runners](docs/config-reference.md#a-proxy-for-the-runners).
+- The CA bundle set in GARM is installed in the runner, so jobs trust it, as with
+  GARM's cloud providers. Before, only the provider used it. `NODE_EXTRA_CA_CERTS`
+  is set as well, unless the image sets it. This needs the new runner image. See
+  [A private certificate authority](runner-images/README.md#a-private-certificate-authority).
 
 ### Changed
 

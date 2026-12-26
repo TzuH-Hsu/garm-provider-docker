@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/hostgc"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/metadata"
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
@@ -44,8 +45,9 @@ func assertNoCredentialsInInspect(t *testing.T, container string) {
 }
 
 // assertCredentialsDelivered requires the runner's credential directory to be a tmpfs
-// that holds exactly the served credentials and the delivery marker, all owned by the
-// runner user, with mode 0600 below a 0700 directory.
+// that holds exactly the served credentials, the CA bundle (every metadata server here
+// needs one) and the delivery marker, all owned by the runner user, with mode 0600 below
+// a 0700 directory.
 func assertCredentialsDelivered(t *testing.T, runner string) {
 	t.Helper()
 	for file, body := range jitCredentialBodies {
@@ -55,7 +57,8 @@ func assertCredentialsDelivered(t *testing.T, runner string) {
 		}
 	}
 
-	want := []string{". 700 " + spec.RunnerUID, "./" + spec.ReadyMarker + " 600 " + spec.RunnerUID}
+	want := []string{". 700 " + spec.RunnerUID, "./" + spec.ReadyMarker + " 600 " + spec.RunnerUID,
+		"./" + metadata.CABundleFile + " 600 " + spec.RunnerUID}
 	for file := range jitCredentialBodies {
 		want = append(want, "./"+file+" 600 "+spec.RunnerUID)
 	}
