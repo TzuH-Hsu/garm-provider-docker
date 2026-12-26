@@ -14,16 +14,20 @@
 # manifest, so the multi-platform build in images.yml resolves the right image
 # per architecture:
 #   docker buildx imagetools inspect myoung34/github-runner:ubuntu-resolute
-FROM myoung34/github-runner:ubuntu-resolute@sha256:3d50a85e73549899a8d37c8e9268d209787f7ff87cb6ee7f66a36ccac5d2a248
+FROM myoung34/github-runner:ubuntu-resolute@sha256:3d291a70f29282b8224c63a8282b6d5c4343435b4a20c1c17939f6391dfe6cb4
 
 # garm.docker/os-release is read by the provider at create time and keys the
 # persistent toolcache and pnpm store volumes: contents built on one Ubuntu
 # release must never be reused on another. Change it only together with the
-# FROM line's Ubuntu release.
+# FROM line's Ubuntu release. garm.docker/dep-cache=1 tells the provider that the
+# image prepares a dependency cache (ADR-008): the /opt/dep-cache mount point, the
+# entrypoint step and the job-started pre-check below. An image without it gets
+# no dependency cache volume.
 LABEL org.opencontainers.image.source="https://github.com/TzuH-Hsu/garm-provider-docker" \
       org.opencontainers.image.description="GARM external Docker provider runner image (Ubuntu 26.04 Resolute base, ADR-002 JIT-aware entrypoint)" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      garm.docker/os-release="ubuntu-26.04"
+      garm.docker/os-release="ubuntu-26.04" \
+      garm.docker/dep-cache="1"
 
 # LLVM release for clang-format/clang-tidy. The unversioned packages point at
 # LLVM 21, but the archive also ships 22, and repositories that format against
@@ -130,6 +134,10 @@ RUN --mount=type=bind,source=common/build,target=/mnt/build \
 # [cache].pnpm_store_path.
 RUN mkdir -p /opt/pnpm-store && chown 1001:1001 /opt/pnpm-store
 
+# The dependency cache mount point (ADR-008), owned by the runner user for the
+# same reason. It stays empty, so a wiped volume's copy-up copies nothing.
+RUN mkdir -p /opt/dep-cache && chown 1001:1001 /opt/dep-cache
+
 # Let the runner user install tools into /usr/local/bin and /usr/local/lib
 # without sudo, as CI scripts written for GitHub-hosted runners expect. Only
 # the two directories change owner, not their contents.
@@ -160,6 +168,9 @@ COPY --chmod=0755 common/hooks/job-started.d/ /opt/garm/hooks/job-started.d/
 # The DinD image cache's trust attestation (ADR-006), run by the dispatcher on a
 # runner whose sidecar uses a cached slot. It writes /var/tmp/garm-slot-trust.
 COPY --chmod=0755 common/hooks/slot-trust.sh /opt/garm/hooks/slot-trust.sh
+# The dependency cache trust gate and pre-check (ADR-008), run by the dispatcher on a
+# runner with a dependency cache volume. The only hook allowed to write $GITHUB_ENV.
+COPY --chmod=0755 common/hooks/dep-cache.sh /opt/garm/hooks/dep-cache.sh
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh
 
 # Fail the build if a documented tool is missing, as the runner user, because a

@@ -16,6 +16,7 @@ import (
 	"github.com/xeipuuv/gojsonschema"
 
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/config"
+	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
 // schemaJSON is embedded so the schema Parse validates against and the one
@@ -53,6 +54,9 @@ type ExtraSpecs struct {
 	RunnerMemory string `json:"runner_memory,omitempty"`
 	DindMemory   string `json:"dind_memory,omitempty"`
 
+	RunnerCPUs string `json:"runner_cpus,omitempty"`
+	DindCPUs   string `json:"dind_cpus,omitempty"`
+
 	StorageDriver string `json:"storage_driver,omitempty"`
 
 	// JobHooks overrides the config's job_hooks for this pool: what the runner
@@ -72,6 +76,16 @@ type ExtraSpecs struct {
 	// accepted only under the [dind_cache] ceiling and with an effective dind_mode of
 	// privileged-sidecar. Retention stays operator-only.
 	DindCache bool `json:"dind_cache,omitempty"`
+
+	// DepCache names the tools whose dependency cache this pool enables (ADR-008). It
+	// is accepted only under the [dep_cache] ceiling and for tools in its
+	// allowed_tools; everything else about the cache stays operator-only.
+	DepCache []string `json:"dep_cache,omitempty"`
+
+	// CacheTier is "trusted" (the default) or "untrusted" (ADR-008, Trust tiers). It
+	// keys the toolcache, the pnpm store and the dependency cache, so an
+	// untrusted-tier pool's jobs never write what a trusted-tier pool's jobs read.
+	CacheTier string `json:"cache_tier,omitempty"`
 }
 
 // envNameRE is the env-name charset, mirrored from the schema. Without it the key
@@ -221,6 +235,11 @@ type Resolved struct {
 	RunnerMemoryBytes int64
 	DindMemoryBytes   int64
 
+	// RunnerNanoCPUs and DindNanoCPUs are the effective CPU limits in Docker's
+	// NanoCPUs; 0 is unlimited.
+	RunnerNanoCPUs int64
+	DindNanoCPUs   int64
+
 	StorageDriver string
 
 	// JobHooks is the effective job-hook mode: the pool's value, else the
@@ -236,10 +255,20 @@ type Resolved struct {
 	// allocation gets a slot also depends on the ceiling, the mode and the entity
 	// scope, decided at create time (ADR-006); CheckDindCache validates the first two.
 	DindCache bool
+
+	// DepCacheTools are the tools the pool enables for its dependency cache, sorted.
+	// Whether an allocation gets a volume also depends on the ceiling, the entity
+	// scope, the runner image and host GC, decided at create time (ADR-008);
+	// CheckDepCache validates the ceiling and the tools.
+	DepCacheTools []string
+
+	// CacheTier is the pool's cache tier; anything but the untrusted tier is the
+	// trusted tier.
+	CacheTier spec.CacheTier
 }
 
 // Resolve checks s against cfg and returns the values to provision with. A memory
-// override above the effective ceiling is rejected, not clamped. Errors come back
+// or CPU override above the effective ceiling is rejected, not clamped. Errors come back
 // before any Docker operation, so a bad extra_specs leaves nothing allocated.
 func (s ExtraSpecs) Resolve(cfg config.Config) (Resolved, error) {
 	if s.Flavor != "" {
@@ -272,6 +301,24 @@ func (s ExtraSpecs) Resolve(cfg config.Config) (Resolved, error) {
 		return Resolved{}, err
 	}
 
+	runnerCPUCeiling, err := cfg.EffectiveRunnerNanoCPUs(s.Flavor)
+	if err != nil {
+		return Resolved{}, fmt.Errorf("failed to resolve the runner_cpus ceiling: %w", err)
+	}
+	runnerNanoCPUs, err := boundCPUs("runner_cpus", s.RunnerCPUs, runnerCPUCeiling)
+	if err != nil {
+		return Resolved{}, err
+	}
+
+	dindCPUCeiling, err := cfg.EffectiveDindNanoCPUs(s.Flavor)
+	if err != nil {
+		return Resolved{}, fmt.Errorf("failed to resolve the dind_cpus ceiling: %w", err)
+	}
+	dindNanoCPUs, err := boundCPUs("dind_cpus", s.DindCPUs, dindCPUCeiling)
+	if err != nil {
+		return Resolved{}, err
+	}
+
 	// The allowlist defaults to empty, so no extra env passes unless the operator
 	// opts a name in. Names are sorted so the error is deterministic.
 	if len(s.ExtraEnv) > 0 {
@@ -300,11 +347,15 @@ func (s ExtraSpecs) Resolve(cfg config.Config) (Resolved, error) {
 		RunnerImage:       cfg.EffectiveRunnerImage(s.Flavor),
 		RunnerMemoryBytes: runnerMemoryBytes,
 		DindMemoryBytes:   dindMemoryBytes,
+		RunnerNanoCPUs:    runnerNanoCPUs,
+		DindNanoCPUs:      dindNanoCPUs,
 		StorageDriver:     storageDriver,
 		JobHooks:          cfg.EffectiveJobHooks(s.JobHooks),
 		ExtraRunnerLabels: s.RunnerLabels,
 		ExtraEnv:          s.ExtraEnv,
 		DindCache:         s.DindCache,
+		DepCacheTools:     slices.Sorted(slices.Values(s.DepCache)),
+		CacheTier:         resolveCacheTier(s.CacheTier),
 	}, nil
 }
 
@@ -327,6 +378,54 @@ func CheckDindCache(cfg config.Config, r Resolved) error {
 	return nil
 }
 
+// resolveCacheTier maps extra_specs.cache_tier, which the schema limits to the two
+// tiers, to its spec value; an unset key is the trusted tier.
+func resolveCacheTier(v string) spec.CacheTier {
+	if v == string(spec.CacheTierUntrusted) {
+		return spec.CacheTierUntrusted
+	}
+	return spec.CacheTierTrusted
+}
+
+// depCacheTrustNote is what every dep_cache rejection repeats (ADR-008, Trust gate).
+const depCacheTrustNote = `on a trusted-tier dep_cache pool the runner image's trust gate fails fork pull requests, pull_request_target, issue_comment, dependency bots and every event not in [dep_cache].trusted_events before their first step, unless the provider config sets [dep_cache].untrusted = "allow"; route those jobs to a pool with cache_tier = "untrusted" or without dep_cache`
+
+// CheckDepCache rejects extra_specs.dep_cache unless the operator ceiling is on and
+// every tool is in [dep_cache].allowed_tools, and on an untrusted-tier pool rejects pip
+// and uv, and the cache unless [host_gc].mode = "act", since that tier always rotates
+// (ADR-008, Configuration). It also rejects the cache next to an extra_env that replaces
+// the runner images' job-started hook, which holds the trust gate. ValidatePoolInfo runs
+// it. CreateInstance does not: an allocation of such a pool falls back to no volume with
+// a log line, so turning the ceiling off is a safe rollback that never fails a create.
+func CheckDepCache(cfg config.Config, r Resolved) error {
+	if len(r.DepCacheTools) == 0 {
+		return nil
+	}
+	if !cfg.DepCache.Enabled {
+		return fmt.Errorf("extra_specs.dep_cache is set but the operator ceiling [dep_cache].enabled is false; enable it in the provider config or remove the key from the pool (%s)", depCacheTrustNote)
+	}
+	for _, tool := range r.DepCacheTools {
+		if !cfg.DepCache.ToolAllowed(tool) {
+			return fmt.Errorf("extra_specs.dep_cache names %q, which is not in the operator's [dep_cache].allowed_tools %v (%s)", tool, cfg.DepCache.AllowedTools, depCacheTrustNote)
+		}
+	}
+	if hook, ok := r.ExtraEnv[spec.JobStartedHookEnv]; ok && hook != spec.JobStartedHookPath {
+		return fmt.Errorf("extra_specs.dep_cache cannot be combined with extra_env %s=%q: it replaces the runner image's job-started hook, which holds the dependency cache's trust gate; remove one of the two (%s)", spec.JobStartedHookEnv, hook, depCacheTrustNote)
+	}
+	if !r.CacheTier.Untrusted() {
+		return nil
+	}
+	for _, tool := range r.DepCacheTools {
+		if tool == config.DepToolPip || tool == config.DepToolUV {
+			return fmt.Errorf("extra_specs.dep_cache names %q on an untrusted-tier pool: a shared %s cache hands a job that can write it a path into later jobs, so it is never shared on the untrusted tier (%s)", tool, tool, depCacheTrustNote)
+		}
+	}
+	if cfg.HostGC.EffectiveMode() != config.HostGCModeAct {
+		return fmt.Errorf(`extra_specs.dep_cache on an untrusted-tier pool needs [host_gc] mode = "act" (it is %q): the untrusted tier always rotates, and a rotated-out volume is emptied only by a round that acts (%s)`, cfg.HostGC.EffectiveMode(), depCacheTrustNote)
+	}
+	return nil
+}
+
 // boundMemory returns the ceiling when there is no override, else the override,
 // rejected if it exceeds a finite ceiling (0 means no limit). A zero override is
 // rejected too: Docker treats a 0 limit as unset, which would drop the ceiling.
@@ -342,6 +441,23 @@ func boundMemory(field, override string, ceilingBytes int64) (int64, error) {
 		return 0, fmt.Errorf(
 			"extra_specs.%s %q (%d bytes) exceeds the configured ceiling of %d bytes; extra_specs may only request within the operator's limit (reject-not-clamp)",
 			field, override, req, ceilingBytes)
+	}
+	return req, nil
+}
+
+// boundCPUs is boundMemory for a CPU limit in Docker's NanoCPUs.
+func boundCPUs(field, override string, ceilingNanoCPUs int64) (int64, error) {
+	if override == "" {
+		return ceilingNanoCPUs, nil
+	}
+	req, err := config.ParsePositiveCPUs(override)
+	if err != nil {
+		return 0, fmt.Errorf("extra_specs.%s %q: %w", field, override, err)
+	}
+	if ceilingNanoCPUs > 0 && req > ceilingNanoCPUs {
+		return 0, fmt.Errorf(
+			"extra_specs.%s %q exceeds the configured ceiling of %g CPUs; extra_specs may only request within the operator's limit (reject-not-clamp)",
+			field, override, float64(ceilingNanoCPUs)/1e9)
 	}
 	return req, nil
 }

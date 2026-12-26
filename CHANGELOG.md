@@ -10,11 +10,106 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Security
+
+- On pools with `disable_jit_config`, the runner image passed the registration
+  token to the runner's `config.sh` as a command-line argument, which every local
+  user of the Docker host could read for the seconds that registration takes. The
+  token can register more runners in the same scope while it is valid. It is now
+  passed in that process's environment, which only root and a user with the
+  runner's UID and GID can read. Pools with just-in-time configuration, the
+  default, and scale sets never used this token. Low severity: it takes a local
+  account on the host. If you use such pools, update the runner image.
+
+### Added
+
+- Optional CPU limits: `runner_cpus` and `dind_cpus` in `[resources]` and
+  `[flavors.<name>]`, as quoted numbers such as `"2"` or `"1.5"`. They are hard
+  caps, like Docker's `--cpus`, and the ceilings for the new `extra_specs` keys
+  of the same names. Unset means unlimited, as before. `nproc` in a job still
+  shows every core of the host, so set the parallelism of build tools yourself.
+  Remove the keys from every pool's `extra_specs` before you downgrade: an older
+  provider rejects them. See
+  [CPU limits](docs/config-reference.md#cpu-limits).
+- An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
+  1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
+  rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
+  pool's `extra_specs`, the runner gets a `deps` cache volume at
+  `/opt/dep-cache` and `GOMODCACHE`/`GOCACHE` under it. Volumes are keyed on
+  the repository, the runner image's OS release, the pool's trust tier,
+  `generation`, the tier's rotation (`rotate_days`, default 30; or
+  `untrusted_rotate_days`, default 7 and never off) and a rotation epoch from
+  the Docker daemon's clock, plus the pool with `scope = "pool"`. Organization
+  pools need `allow_org_shared` in both `[cache]` and `[dep_cache]`. Host GC
+  rounds in `act` mode empty superseded volumes and warn when they pile up;
+  those in their current epoch stay while a runner image is not pulled yet. A
+  create that cannot use the cache goes on without it and logs the reason.
+  Workflows on such a pool need `cache: false` on `actions/setup-go`, and
+  `-count=1` on Go tests of external services, because `GOCACHE` keeps test
+  results as well; see
+  [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
+  `pip`, `uv` and `npm` are specified but rejected in this release.
+- A trust gate for the dependency cache. On a trusted-tier `dep_cache` pool,
+  with the default `[dep_cache] untrusted = "fail"`, the runner images'
+  job-started hook ends a job before its first step when its
+  event is not in `trusted_events`, its actor or triggering actor is in
+  `untrusted_actors` (Dependabot and Renovate by default), it is a fork's pull
+  request, a pull request event's payload carries no pull request, or its
+  event payload cannot be read; the gate failing itself ends the job too. The
+  runner runs `if: always()` steps and the `pre:` scripts of actions after a
+  failed hook, so the hook stops `Runner.Worker` before it decides and kills it
+  to refuse a job, instead of only failing; the job fails within seconds with
+  the reason as its annotation. A hook that is itself killed first, for example
+  when memory runs out, leaves a job that looks busy until it is cancelled or
+  times out, and runs no step. The gate runs whatever `job_hooks` says. `trusted_events` may list only `push`,
+  `schedule`, `workflow_dispatch`, `merge_group`, `release`,
+  `repository_dispatch`, `pull_request`, `pull_request_review` and
+  `pull_request_review_comment`; the loader, the schema and the runner image
+  refuse every other event, `pull_request_target`, `issue_comment` and
+  `workflow_run` included. The gate reads its settings only from
+  `/etc/garm/dep-cache.conf`, which the entrypoint writes as root before the
+  runner starts, root-owned and read-only, never from the environment; the
+  hook ends every job on a runner whose file is missing or malformed, and the
+  entrypoint refuses to start when it cannot write the file. Route untrusted
+  triggers to a pool with `cache_tier = "untrusted"` or without `dep_cache`.
+  A runner that does not run the stock job-started hook, because the pool's
+  `extra_env` or the image sets another `ACTIONS_RUNNER_HOOK_JOB_STARTED`,
+  gets no dependency cache, and `ValidatePoolInfo` rejects such a pool. A
+  runner with a dependency cache whose image sets that variable in
+  `/actions-runner/.env`, which the provider cannot see, does not start.
+- `extra_specs.cache_tier` (`trusted`, the default, or `untrusted`). An
+  untrusted-tier pool gets its own toolcache, pnpm store and dependency cache,
+  named with `-u` and labelled `garm.docker/cache-tier=untrusted`, which no
+  trusted-tier pool mounts. Trusted-tier volumes keep their names and labels.
+  Tiers separate nothing on `privileged-sidecar` pools, whose jobs are
+  root-equivalent on the host, and jobs of both tiers share the repository's
+  diagnostic-log volume read-write.
+- The runner images carry the `garm.docker/dep-cache` label and a
+  `dep-cache.sh` hook that holds the trust gate and moves a damaged tool
+  directory to a job-local one.
+- **Downgrading:** older binaries reject `dep_cache` and `cache_tier`, and
+  cannot tell the tiers apart, so they could mount an untrusted-tier toolcache
+  or pnpm store on a trusted pool. Remove both keys from every pool's
+  `extra_specs` and remove the volumes labelled
+  `garm.docker/cache-tier=untrusted` before downgrading.
+
 ### Changed
 
 - A create whose GARM metadata URL breaks the provider's rule (`https`, or
   `http` to a loopback address) now fails at once. Before, it failed only after
   the image pulls.
+- `[cache] toolcache_path` and `pnpm_store_path` may no longer be at, inside or
+  around `/opt/garm` or `/etc/garm`, where the runner images keep the job-started
+  hook and its settings. Such a config fails to load.
+- The runner images' job-started dispatcher runs `job-started.d` drop-ins
+  without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
+  cannot change later steps' environment. Only the fixed dependency cache
+  pre-check receives `GITHUB_ENV`.
+- The documentation of `job_hooks = "fail"` no longer says that no step runs
+  after a check found damage. The job fails, and the runner still runs the
+  steps that run in a failed job: those with `if: always()` or
+  `if: failure()`, and the `pre:` scripts of actions. The behaviour has not
+  changed.
 
 ### Fixed
 
@@ -58,6 +153,8 @@ Earlier versions are described on the
   default entries are not affected. This needs the new runner image.
 - `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
   such as `mona-cat_octo`. Before, the underscore made the config fail to load.
+- Host GC in `act` mode empties a cache volume in which a job left a file or a
+  symlink named `.garm-trash`. Before, every wipe of that volume was aborted.
 - A repository URL with an empty name, such as `https://github.com/acme/.git`, is
   rejected. Before, it counted as a repository without a name.
 - A disk reading whose size does not fit in 64 bits is rejected. Before, it could

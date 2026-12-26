@@ -21,9 +21,11 @@ const (
 // Docker volume names.
 var cacheSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 
-// reservedMountPaths are the fixed in-runner mounts that a cache path must not
+// reservedMountPaths are the fixed in-runner paths that a cache mount must not
 // collide with. The runner install dir is on the list because it holds
-// registration credentials during a non-JIT setup. The list mirrors
+// registration credentials during a non-JIT setup, and /opt/garm and /etc/garm
+// because a job could then replace the job-started hook or its settings, which hold
+// the trust gate (ADR-008). The list mirrors
 // internal/spec, which this package does not import. Every entry is canonical.
 var reservedMountPaths = []string{
 	"/run/garm",
@@ -33,6 +35,8 @@ var reservedMountPaths = []string{
 	"/actions-runner/externals",
 	"/actions-runner/_diag",
 	"/var/lib/docker",
+	"/opt/garm",
+	"/etc/garm",
 }
 
 // Cache is the [cache] table (ADR-003). The stale-cache GC only logs a stale
@@ -134,7 +138,7 @@ func validateCacheMountPath(field, raw string) error {
 	canon := canonicalizeVarRun(cleaned)
 	for _, r := range reservedMountPaths {
 		if pathIsAtOrUnder(canon, r) || pathIsAtOrUnder(r, canon) {
-			return fmt.Errorf("%s %q resolves to %q, which collides with the reserved in-runner mount %q (runner install dir / credential tmpfs / DinD socket / workspace / read-only externals / diag-logs / daemon data root)", field, raw, canon, r)
+			return fmt.Errorf("%s %q resolves to %q, which collides with the reserved in-runner mount %q (runner install dir / credential tmpfs / DinD socket / workspace / read-only externals / diag-logs / daemon data root / job hooks and their settings)", field, raw, canon, r)
 		}
 	}
 	return nil

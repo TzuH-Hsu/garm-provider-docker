@@ -87,6 +87,7 @@ func TestVerifyHardening(t *testing.T) {
 		{"non-allowlisted benign var (fail-closed default)", `{"extra_env": {"NOT_ALLOWLISTED": "x"}}`, "is not on the operator's allowlist"},
 		{"env key containing '=' (charset bypass)", `{"extra_env": {"JIT_CONFIG_ENABLED=false": "x"}}`, "extra_specs failed schema validation"},
 		{"zero memory override 0GiB", `{"runner_memory": "0GiB"}`, "runner_memory: Does not match pattern"},
+		{"zero CPU override", `{"runner_cpus": "0"}`, "runner_cpus: Does not match pattern"},
 	}
 	for _, tc := range reject {
 		b := bootstrapFor("harden-reject", srv.URL, caBundle)

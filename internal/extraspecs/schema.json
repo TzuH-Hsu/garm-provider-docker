@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/TzuH-Hsu/garm-provider-docker/schemas/extra_specs.json",
   "title": "garm-provider-docker extra_specs",
-  "description": "The pool/scale-set extra_specs contract for garm-provider-docker (ADR-005). extra_specs is the GARM-admin trust tier: narrower and more dynamic than the operator's provider config, and read from the stdin BootstrapInstance.extra_specs field (never GARM_POOL_EXTRASPECS, which carries no pool settings for a scale-set instance on any command but CreateInstance: GARM v0.2.1 and v0.2.2 set it to base64(\"null\") under interface v0.1.1, and interface v0.1.0 does not send it). Only the fields below are accepted; any other property is rejected (additionalProperties:false), with one exception: GARM-reserved keys (runner_install_template, which GARM v0.2.x injects into every CreateInstance payload and which an admin may also set) are removed before this schema is applied, so they are accepted and ignored — they drive GARM's userdata install flow, which this provider does not use. This exception is enforced in the provider, not expressed in this schema. additionalProperties:false is what structurally keeps a raw image reference, docker_host, the privileged flag, or a managed Docker label out of this channel. Every accepted field is further bounded at CreateInstance time against the live provider config: dind_mode by allowed_dind_modes, runner_memory/dind_memory by the configured ceiling (positive-only, rejected not clamped if exceeded), and flavor by the [flavors.*] map. extra_env is governed by an OPERATOR ALLOWLIST (config [extra_specs].allowed_env, default EMPTY/fail-closed): only allowlisted NAMES may be set, each name must match the env-name charset ^[A-Za-z_][A-Za-z0-9_]*$, and a hard-reserved set (RUNNER_*, DOCKER_*, GARM_*, ACTIONS_RUNNER_INPUT_*, JIT_CONFIG_ENABLED, GITHUB_URL, RUN_AS_ROOT, WAIT_FOR_DOCKER_SECONDS, BASH_ENV, ENV, IFS, PATH, LD_*, NODE_OPTIONS, SHELLOPTS, BASHOPTS, PS4, DOTNET_STARTUP_HOOKS, PYTHONPATH, PYTHONHOME, PYTHONSTARTUP, PYTHONUSERBASE, PYTHONPLATLIBDIR, PYTHONPYCACHEPREFIX) is rejected even if allowlisted; provider-injected environment always wins.",
+  "description": "The pool/scale-set extra_specs contract for garm-provider-docker (ADR-005). extra_specs is the GARM-admin trust tier: narrower and more dynamic than the operator's provider config, and read from the stdin BootstrapInstance.extra_specs field (never GARM_POOL_EXTRASPECS, which carries no pool settings for a scale-set instance on any command but CreateInstance: GARM v0.2.1 and v0.2.2 set it to base64(\"null\") under interface v0.1.1, and interface v0.1.0 does not send it). Only the fields below are accepted; any other property is rejected (additionalProperties:false), with one exception: GARM-reserved keys (runner_install_template, which GARM v0.2.x injects into every CreateInstance payload and which an admin may also set) are removed before this schema is applied, so they are accepted and ignored — they drive GARM's userdata install flow, which this provider does not use. This exception is enforced in the provider, not expressed in this schema. additionalProperties:false is what structurally keeps a raw image reference, docker_host, the privileged flag, or a managed Docker label out of this channel. Every accepted field is further bounded at CreateInstance time against the live provider config: dind_mode by allowed_dind_modes, runner_memory/dind_memory and runner_cpus/dind_cpus by the configured ceiling (positive-only, rejected not clamped if exceeded), and flavor by the [flavors.*] map. extra_env is governed by an OPERATOR ALLOWLIST (config [extra_specs].allowed_env, default EMPTY/fail-closed): only allowlisted NAMES may be set, each name must match the env-name charset ^[A-Za-z_][A-Za-z0-9_]*$, and a hard-reserved set (RUNNER_*, DOCKER_*, GARM_*, ACTIONS_RUNNER_INPUT_*, JIT_CONFIG_ENABLED, GITHUB_URL, RUN_AS_ROOT, WAIT_FOR_DOCKER_SECONDS, BASH_ENV, ENV, IFS, PATH, LD_*, NODE_OPTIONS, SHELLOPTS, BASHOPTS, PS4, DOTNET_STARTUP_HOOKS, PYTHONPATH, PYTHONHOME, PYTHONSTARTUP, PYTHONUSERBASE, PYTHONPLATLIBDIR, PYTHONPYCACHEPREFIX) is rejected even if allowlisted; provider-injected environment always wins.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -26,6 +26,16 @@
       "pattern": "^[1-9][0-9]*\\s*(?i:b|kb|mb|gb|kib|mib|gib)?$",
       "description": "DinD sidecar memory limit as a human byte size. Must be POSITIVE (a zero value is rejected, same as runner_memory). Bounded by the effective configured dind_memory exactly like runner_memory; unused when the effective dind_mode is \"none\"."
     },
+    "runner_cpus": {
+      "type": "string",
+      "pattern": "^([1-9][0-9]*(\\.[0-9]{1,9})?|0\\.(0[1-9][0-9]{0,7}|[1-9][0-9]{0,8}))$",
+      "description": "Runner container CPU limit as a decimal number of CPUs in a string (e.g. \"2\", \"1.5\"), at least 0.01 and at most nine decimals. Zero is rejected, because Docker treats it as UNSET, which would silently remove the operator's ceiling. Bounded by the effective configured runner_cpus: a request exceeding the operator's ceiling is rejected, not silently reduced."
+    },
+    "dind_cpus": {
+      "type": "string",
+      "pattern": "^([1-9][0-9]*(\\.[0-9]{1,9})?|0\\.(0[1-9][0-9]{0,7}|[1-9][0-9]{0,8}))$",
+      "description": "DinD sidecar CPU limit, same form and rules as runner_cpus, shared by the containers a job starts in the sidecar. Bounded by the effective configured dind_cpus; unused when the effective dind_mode is \"none\"."
+    },
     "storage_driver": {
       "type": "string",
       "enum": ["overlay2", "vfs"],
@@ -34,7 +44,7 @@
     "job_hooks": {
       "type": "string",
       "enum": ["fail", "warn", "off"],
-      "description": "What the runner image's job-started hook does when one of its checks finds damage (ADR-002), such as a 0-byte pnpm binary in the repository's persistent pnpm store: \"fail\" stops the job before its first step, \"warn\" prints the finding and runs the job, \"off\" skips the checks. Overrides the provider config's job_hooks (default \"fail\"). There is no allowed_* ceiling: turning a check off grants no privilege. The provider passes the resolved value to the runner as GARM_JOB_HOOKS; extra_env cannot set it."
+      "description": "What the runner image's job-started hook does when one of its checks finds damage (ADR-002), such as a 0-byte pnpm binary in the repository's persistent pnpm store: \"fail\" fails the job before its first step, after which GitHub still runs steps with if: always() or if: failure() and the pre: scripts of actions, \"warn\" prints the finding and runs the job, \"off\" skips the checks. Overrides the provider config's job_hooks (default \"fail\"). There is no allowed_* ceiling: turning a check off grants no privilege. The provider passes the resolved value to the runner as GARM_JOB_HOOKS; extra_env cannot set it."
     },
     "runner_labels": {
       "type": "array",
@@ -44,6 +54,17 @@
     "dind_cache": {
       "type": "boolean",
       "description": "Opt this pool into the cross-job DinD image cache (ADR-006): the sidecar's /var/lib/docker becomes a persistent per-(repository, pool) slot, scrubbed before each job, so images pulled by earlier jobs are reused. Default false. Rejected unless the provider config sets [dind_cache].enabled = true and the effective dind_mode is \"privileged-sidecar\". Only repository-scoped pools get a slot; an organization or enterprise pool falls back to a per-job data root. Enable it only on pools whose jobs are all trusted. A provider binary older than this feature rejects the key, so remove it from the pool before a downgrade."
+    },
+    "dep_cache": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "enum": ["go", "pip", "uv", "npm"] },
+      "description": "Experimental. Tools whose per-repository dependency cache this pool enables (ADR-008), for example [\"go\"]: the runner gets a persistent volume per (repository, OS release, cache tier, generation, rotation epoch), and GOMODCACHE and GOCACHE point into it. Rejected unless the provider config sets [dep_cache].enabled = true and every tool is in [dep_cache].allowed_tools; only \"go\" is available in this release. On a trusted-tier pool (the default) the runner image's trust gate fails fork pull requests, pull_request_target, issue_comment, dependency bots and every event not in [dep_cache].trusted_events before their first step, whatever the steps' conditions are, unless the provider config sets [dep_cache].untrusted = \"allow\"; route those jobs to a pool with cache_tier = \"untrusted\" or without dep_cache. On an untrusted-tier pool it needs [host_gc].mode = \"act\". It cannot be combined with an extra_env ACTIONS_RUNNER_HOOK_JOB_STARTED other than the runner images' own hook, which holds the trust gate. Workflows on the pool must set cache: false on actions/setup-go. An organization pool without both allow_org_shared switches, a runner image without the garm.docker/dep-cache=1 label or with another job-started hook, or a host where host GC rounds cannot run gets no volume, with the reason in the create log. A provider binary older than this feature rejects the key, so remove it from the pool before a downgrade."
+    },
+    "cache_tier": {
+      "type": "string",
+      "enum": ["trusted", "untrusted"],
+      "description": "The pool's cache trust tier (ADR-008). Default \"trusted\": the repository's existing toolcache, pnpm store and dependency cache. \"untrusted\" gives the pool its own toolcache, pnpm store and dependency cache, which no trusted-tier pool mounts, so jobs of fork pull requests or dependency bots that run there do not write the caches trusted jobs use; its dependency cache rotates every [dep_cache].untrusted_rotate_days. The separation does not hold on a pool with dind_mode \"privileged-sidecar\": its jobs are root-equivalent on the host and can reach every volume there, whatever the tier. The repository's diagnostic-log volume is not tiered: jobs of both tiers mount it read-write. A tier is what the pool says it is: route only untrusted triggers to an untrusted-tier pool. A provider binary older than this feature rejects the key, so remove it from the pool before a downgrade, and remove the untrusted-tier volumes (label garm.docker/cache-tier=untrusted) as well, since an older binary does not tell them apart."
     },
     "extra_env": {
       "type": "object",

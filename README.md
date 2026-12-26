@@ -218,8 +218,9 @@ Keep these in mind too:
   earlier job left in its daemon. Only jobs on a trusted ref carry this state
   forward, but a trusted job can still plant an image the next one runs, so
   enable it only on pools whose jobs are all trusted.
-- Runner and DinD containers have no CPU or PID limits, and memory limits only
-  if you set them, so one job can starve the others on the host.
+- Runner and DinD containers have memory and CPU limits only if you
+  [set them](docs/config-reference.md#cpu-limits), and never PID limits, so by
+  default one job can starve the others on the host.
 - Never let the host Docker daemon listen on TCP. The provider has no TLS
   client settings, so `docker_host` should be the local Unix socket.
 
@@ -239,6 +240,7 @@ provider for my own private repositories, on the first row's setup.
 | Ubuntu 24.04 image, `none` | Live-tested with v0.2.19-rc.1 |
 | Container jobs in `privileged-sidecar` | Live-tested with v0.2.19-rc.1 |
 | DinD image cache (`[dind_cache]`), `privileged-sidecar`, Ubuntu 26.04 image | Live-tested on local builds of the change before it was merged. Later changes to it are unit-tested only, and no published release or runner image with the cache was run. Not tested on a production pool |
+| Go dependency cache (`[dep_cache]`, experimental) and cache trust tiers | Live-tested on an earlier build of the change, on arm64 with the Ubuntu 24.04 image. Not tested: a pull request from a real fork, a real Dependabot run, amd64, the Ubuntu 26.04 image. No published release or runner image with it was run |
 | Host GC rounds, `[host_gc] mode = "log"` (the default) | Live-tested on a local build of the change before it was merged, on the Ubuntu 26.04 image. No published release was run, and `host-gc run` from a timer is not tested |
 | Host GC rounds, `mode = "act"` (opt-in), and `hard_pressure_action = "refuse"` | Live-tested on a local build of the change before it was merged, with made-up controllers and the provider binary run by hand, including disk pressure and a full disk. The full disk was tested again with v0.2.18-rc.1. Not tested for a controller that GARM knows |
 | `linux/arm64` | `v0.3.0-rc.1` passed the live gate with GARM v0.2.2 on both runner images, without DinD and with a privileged sidecar, and on a non-JIT pool with the Ubuntu 24.04 image |

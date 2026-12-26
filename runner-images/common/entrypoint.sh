@@ -60,6 +60,13 @@ readonly DOCKER_WAIT_SECONDS="${WAIT_FOR_DOCKER_SECONDS:-120}"
 # present and the wait returns immediately.
 readonly EXTERNALS_WAIT_SECONDS="${GARM_EXTERNALS_WAIT_SECONDS:-600}"
 readonly POLL_INTERVAL_SECONDS=1
+
+# The dependency cache settings file the job-started hooks read (ADR-008,
+# Amendments): written here as root before the runner starts, root-owned, mode 0444,
+# in a root-owned directory. Keep the path and the header in sync with
+# read_dep_cache_conf in hooks/job-started.sh and hooks/dep-cache.sh.
+readonly DEP_CACHE_CONF="/etc/garm/dep-cache.conf"
+readonly DEP_CACHE_CONF_HEADER="garm-dep-cache v1"
 # Open-file soft limit the runner and its jobs get (GitHub-hosted runners are
 # around 65536); clamped to the container's hard limit by raise_nofile_soft_limit.
 readonly NOFILE_SOFT_TARGET=65536
@@ -266,6 +273,108 @@ prepare_cache_dirs() {
   done
 }
 
+# prepare_dep_cache owns the dependency cache mount point (GARM_DEP_CACHE_DIR, set
+# by the provider ONLY when a deps volume is mounted, ADR-008) as the runner user.
+# Unlike the caches above, every job of the repository can write this volume, so
+# root touches only the mount root: it checks that the path is a directory and a
+# mount point and chowns that one directory, not recursively and not following a
+# symlink. It never creates, follows or repairs anything inside the volume; the
+# job-started pre-check (hooks/dep-cache.sh) creates the tool directories as the
+# runner user and redirects a tool whose directory is damaged. A path that fails a
+# check is left alone and logged, and the runner still starts: the pre-check then
+# redirects the tools. No-op when GARM_DEP_CACHE_DIR is unset.
+prepare_dep_cache() {
+  local dir="${GARM_DEP_CACHE_DIR:-}"
+  [[ -z "${dir}" ]] && return 0
+  if [[ -L "${dir}" || ! -d "${dir}" ]]; then
+    log "WARNING: dependency cache ${dir} is not a directory; leaving it alone"
+    return 0
+  fi
+  if ! command -v mountpoint >/dev/null 2>&1 || ! mountpoint -q -- "${dir}"; then
+    log "WARNING: dependency cache ${dir} is not a mount point; leaving it alone"
+    return 0
+  fi
+  if ! chown -h -- "${RUNNER_USER}:${RUNNER_USER}" "${dir}"; then
+    log "WARNING: could not own dependency cache ${dir} as ${RUNNER_USER}; leaving it alone"
+    return 0
+  fi
+  log "prepared dependency cache ${dir} (owned by ${RUNNER_USER})"
+}
+
+# dep_cache_conf_content prints the dependency cache settings file from the
+# provider's GARM_DEP_CACHE_* variables: the header, then one key=value line each
+# for the mount point, the tools, the tier, [dep_cache].untrusted and the two trust
+# lists, in that order. A runner without a dependency cache gets the same lines
+# with empty values. It fails when a value holds a line break, which would add a
+# line of its own.
+dep_cache_conf_content() {
+  local line
+  local lines=(
+    "dir=${GARM_DEP_CACHE_DIR:-}"
+    "tools=${GARM_DEP_CACHE_TOOLS:-}"
+    "tier=${GARM_DEP_CACHE_TIER:-}"
+    "untrusted=${GARM_DEP_CACHE_UNTRUSTED:-}"
+    "trusted_events=${GARM_DEP_CACHE_TRUSTED_EVENTS:-}"
+    "untrusted_actors=${GARM_DEP_CACHE_UNTRUSTED_ACTORS:-}"
+  )
+  for line in "${lines[@]}"; do
+    case "${line}" in
+      *$'\n'* | *$'\r'*) return 1 ;;
+    esac
+  done
+  printf '%s\n' "${DEP_CACHE_CONF_HEADER}" "${lines[@]}"
+}
+
+# write_dep_cache_conf writes the dependency cache settings to DEP_CACHE_CONF for the
+# job-started trust gate, on every runner, with or without a dependency cache. The
+# gate reads the file and never the environment, which a job's workflow must not be
+# able to steer; the file is written here, as root, before the runner starts, so no
+# job can have touched it, and it is root-owned and read-only, in a root-owned
+# directory, so no job can change it. The replacement is atomic. Fails CLOSED: the
+# hooks end every job of a runner without a valid file, so a runner that cannot
+# write it never starts.
+write_dep_cache_conf() {
+  local dir="${DEP_CACHE_CONF%/*}" content tmp
+  content="$(dep_cache_conf_content)" \
+    || fail "a GARM_DEP_CACHE_* variable holds a line break; refusing to write ${DEP_CACHE_CONF}"
+  if [[ -L "${dir}" ]] || { [[ -e "${dir}" ]] && [[ ! -d "${dir}" ]]; }; then
+    fail "${dir} is not a directory; cannot write the dependency cache settings"
+  fi
+  { mkdir -p -- "${dir}" && chown root:root -- "${dir}" && chmod 0755 -- "${dir}"; } \
+    || fail "could not prepare ${dir} for the dependency cache settings"
+  tmp="$(mktemp "${dir}/.dep-cache.conf.XXXXXX")" \
+    || fail "could not create a temporary file in ${dir}"
+  if ! { printf '%s\n' "${content}" >"${tmp}" && chown root:root -- "${tmp}" && chmod 0444 -- "${tmp}" \
+    && mv -fT -- "${tmp}" "${DEP_CACHE_CONF}"; }; then
+    rm -f -- "${tmp}"
+    fail "could not write the dependency cache settings to ${DEP_CACHE_CONF}"
+  fi
+  log "wrote the dependency cache settings to ${DEP_CACHE_CONF}"
+}
+
+# refuse_replaced_hook FILE stops a runner with a dependency cache when FILE, the
+# runner's .env, sets ACTIONS_RUNNER_HOOK_JOB_STARTED. The runner sets the variables in
+# that file over the container's own, so an image built on this one could replace the
+# hook with the trust gate where the provider cannot see it (ADR-008). It looks for the
+# name anywhere in the file, and so does not depend on how the runner splits lines; a
+# comment that sets the variable counts too. The runner also reads UTF-16, in which that
+# search finds nothing, so a file with a NUL byte is refused as well. The errors do not
+# name the variable: the provider's credential screen would withhold a name that long.
+# No-op without a dependency cache.
+refuse_replaced_hook() {
+  local file="$1" name="ACTIONS_RUNNER_HOOK_JOB_STARTED" nuls rc=0
+  [[ -n "${GARM_DEP_CACHE_DIR:-}" && -f "${file}" ]] || return 0
+  nuls="$(LC_ALL=C tr -dc '\000' <"${file}" | wc -c)" || nuls=""
+  [[ "${nuls}" =~ ^[[:space:]]*0$ ]] \
+    || fail "${file} holds a NUL byte, as UTF-16 text does, or could not be read, so it cannot be checked for a job-started hook; save it as UTF-8 in the image, or use a pool without dep_cache"
+  grep -qF -- "${name}=" "${file}" || rc=$?
+  case "${rc}" in
+    0) fail "${file} sets a job-started hook, which replaces the one with the dependency cache trust gate; remove that line from the image, or use a pool without dep_cache" ;;
+    1) return 0 ;;
+    *) fail "could not read ${file} to check it for a job-started hook" ;;
+  esac
+}
+
 # raise_nofile_soft_limit lifts the open-file soft limit (RLIMIT_NOFILE) toward
 # NOFILE_SOFT_TARGET while still root. Docker starts containers with a 1024 soft
 # limit (the hard limit is typically 524288), far below the ~65536 a GitHub-hosted
@@ -377,6 +486,13 @@ own_runner_dir_as_runner() {
 # only when RUN_AS_ROOT=true is set deliberately does it run as root with
 # RUNNER_ALLOW_RUNASROOT=1. Fails CLOSED when gosu is missing.
 #
+# The first argument is the registration token; the rest go to config.sh. The
+# token is set in the environment of that command and its children, where the
+# runner reads it in place of --token and masks it in its logs. The entrypoint's
+# own environment never has it. It must not be an argument: any
+# user of the Docker host can read a process's command line, but only root and a
+# user with the same UID and GID can read its environment.
+#
 # config.sh runs BACKGROUNDED, with the function then `wait`-ing on it,
 # rather than as a plain foreground command — deliberately: bash only acts on
 # a trapped signal (the HUP/INT/TERM traps install_non_jit_registration sets
@@ -388,15 +504,16 @@ own_runner_dir_as_runner() {
 # empirically against bash 3.2 and 5.3 — this is not version-specific).
 # `wait`'s own exit status becomes run_config_sh's return value unchanged.
 run_config_sh() {
-  local pid
+  local token="$1" pid
+  shift
   if [[ "${RUN_AS_ROOT:-false}" == "true" ]]; then
     log "RUN_AS_ROOT=true: running config.sh as $(id -un) with RUNNER_ALLOW_RUNASROOT=1"
-    RUNNER_ALLOW_RUNASROOT=1 ./config.sh "$@" &
+    RUNNER_ALLOW_RUNASROOT=1 ACTIONS_RUNNER_INPUT_TOKEN="${token}" ./config.sh "$@" &
     pid=$!
   else
     require_gosu
     log "running config.sh as ${RUNNER_USER} via gosu"
-    gosu "${RUNNER_USER}" ./config.sh "$@" &
+    ACTIONS_RUNNER_INPUT_TOKEN="${token}" gosu "${RUNNER_USER}" ./config.sh "$@" &
     pid=$!
   fi
   wait "${pid}"
@@ -498,7 +615,7 @@ scrub_non_jit_credentials_on_signal() {
 # the file is gone before any job runs: jobs run as the file's owner, and the
 # token would let one register further runners in the scope. The token then
 # lives only in a local, unexported shell variable and, while config.sh runs
-# (before any job starts), in config.sh's argument list. config.sh writes
+# (before any job starts), in config.sh's environment. config.sh writes
 # .runner/.credentials/.credentials_rsaparams into the install dir normally;
 # ONLY after it SUCCEEDS are those files moved onto the tmpfs and replaced with
 # symlinks (move_non_jit_credentials_to_tmpfs), so steady-state credentials are
@@ -544,7 +661,6 @@ install_non_jit_registration() {
   local args=(
     --unattended
     --url "${url}"
-    --token "${token}"
     --name "${RUNNER_NAME:?RUNNER_NAME is required}"
     --work "${RUNNER_WORKDIR:-_work}"
     --disableupdate
@@ -557,7 +673,7 @@ install_non_jit_registration() {
   own_runner_dir_as_runner
 
   log "registering runner via config.sh (non-JIT)"
-  run_config_sh "${args[@]}"
+  run_config_sh "${token}" "${args[@]}"
   # config.sh SUCCEEDED (set -e would have exited into the EXIT-trap scrub
   # otherwise): relocate the generated credentials onto the tmpfs and symlink
   # them, so steady-state credentials are tmpfs-resident like the JIT path.
@@ -602,6 +718,17 @@ main() {
   # runner can write into a fresh, root-owned persistent-cache volume (ADR-003;
   # no-op when the corresponding env is unset).
   prepare_cache_dirs
+
+  # Own the dependency cache mount point (if any); nothing inside it (ADR-008).
+  prepare_dep_cache
+
+  # Refuse to start a runner whose .env replaces the hook with the trust gate
+  # (ADR-008). No-op when GARM_DEP_CACHE_DIR is unset.
+  refuse_replaced_hook "${RUNNER_DIR}/.env"
+
+  # Write the settings the dependency cache trust gate reads, root-owned and
+  # read-only, before the runner (and so any job) starts (ADR-008).
+  write_dep_cache_conf
 
   if [[ "${JIT_CONFIG_ENABLED:-false}" == "true" ]]; then
     install_jit_credentials

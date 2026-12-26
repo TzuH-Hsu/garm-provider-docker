@@ -107,6 +107,9 @@ type RunnerContainerSpec struct {
 	// MemoryBytes is a hard memory limit when > 0, resolved by the caller.
 	MemoryBytes int64
 
+	// NanoCPUs is a hard CPU limit in units of 1e-9 CPUs when > 0, resolved by the caller.
+	NanoCPUs int64
+
 	// WorkspaceVolumeName names the labelled workspace volume; empty means anonymous.
 	// WorkspaceVolumeLabels must be that volume's labels (recreatedVolumeOptions).
 	WorkspaceVolumeName   string
@@ -139,6 +142,12 @@ type RunnerContainerSpec struct {
 	// DiagVolumeName mounts the per-repo diagnostic-logs volume read-write at
 	// RunnerDiagDir. Retention is pruned by the provider, never by this runner.
 	DiagVolumeName string
+
+	// DepCacheVolumeName and DepCacheMountPath are the per-repository dependency cache
+	// (ADR-008), mounted read-write only when both are set. Runner only, like the
+	// toolcache: a container job gets neither the mount nor its variables.
+	DepCacheVolumeName string
+	DepCacheMountPath  string
 }
 
 // BuildRunnerContainer returns the runner's container and host config: the credential
@@ -185,8 +194,14 @@ func BuildRunnerContainer(s RunnerContainerSpec) (*container.Config, *container.
 	if s.DiagVolumeName != "" {
 		host.Mounts = append(host.Mounts, DiagLogsMount(s.DiagVolumeName))
 	}
+	if s.DepCacheVolumeName != "" && s.DepCacheMountPath != "" {
+		host.Mounts = append(host.Mounts, CacheVolumeMount(s.DepCacheVolumeName, s.DepCacheMountPath))
+	}
 	if s.MemoryBytes > 0 {
 		host.Resources.Memory = s.MemoryBytes
+	}
+	if s.NanoCPUs > 0 {
+		host.Resources.NanoCPUs = s.NanoCPUs
 	}
 
 	return cfg, host
@@ -211,6 +226,10 @@ type DindContainerSpec struct {
 
 	// MemoryBytes is the sidecar's memory limit when > 0, resolved by the caller.
 	MemoryBytes int64
+
+	// NanoCPUs is the sidecar's CPU limit in units of 1e-9 CPUs when > 0, resolved by the
+	// caller. The containers a job starts live in the sidecar's cgroup, so they share it.
+	NanoCPUs int64
 
 	// StorageDriver is dockerd's explicit --storage-driver. Autodetection inside a
 	// nested container is unreliable on some host filesystems (ADR-001).

@@ -6,7 +6,7 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
-// CacheVolume is one of this controller's toolcache, pnpm or externals volumes, as a
+// CacheVolume is one of this controller's toolcache, pnpm, externals or deps volumes, as a
 // round listed it. CreatedAt is the daemon's value, kept verbatim to key its events.
 type CacheVolume struct {
 	Name      string
@@ -45,9 +45,10 @@ var reclaimableKinds = map[spec.CacheKind]bool{
 	spec.CacheKindToolcache: true,
 	spec.CacheKindPnpm:      true,
 	spec.CacheKindExternals: true,
+	spec.CacheKindDeps:      true,
 }
 
-// Reclaimable reports whether labels are a toolcache, pnpm or externals volume of
+// Reclaimable reports whether labels are a toolcache, pnpm, externals or deps volume of
 // controllerID, the only volumes a round considers.
 func Reclaimable(labels map[string]string, controllerID string) bool {
 	if labels[spec.LabelManaged] != "true" || labels[spec.LabelCache] != "true" {
@@ -68,7 +69,7 @@ func EvaluateVolumes(vols []CacheVolume, set ProtectionSet, events map[string]Re
 	for _, v := range vols {
 		latest, has := events[volumeKey(v.Name, v.CreatedAt)]
 		d := VolumeDecision{Volume: v}
-		if set.ProtectsVolume(v.Labels) {
+		if set.ProtectsVolume(v.Labels, now) {
 			d.State = VolumeProtected
 			if has && latest.Kind != KindVolumeProtected {
 				d.Write = KindVolumeProtected
