@@ -76,6 +76,10 @@ Earlier versions are described on the
 
 ### Changed
 
+- `[cache] toolcache_path` and `pnpm_store_path` may no longer be at, inside or
+  around `/opt/garm` or `/etc/garm`, where the runner images keep the job-started
+  hook and its settings, and may not hold control characters. Such a config fails
+  to load.
 - The runner images' job-started dispatcher runs `job-started.d` drop-ins
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
@@ -85,6 +89,11 @@ Earlier versions are described on the
   steps that run in a failed job: those with `if: always()` or
   `if: failure()`, and the `pre:` scripts of actions. The behaviour has not
   changed.
+
+### Fixed
+
+- Host GC in `act` mode empties a cache volume in which a job left a file or a
+  symlink named `.garm-trash`. Before, every wipe of that volume was aborted.
 
 ## [0.3.0] - 2026-12-25
 

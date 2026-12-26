@@ -1383,6 +1383,11 @@ race and the stall entirely; it is in GARM v0.2.2.
   through GARM. The runner image of the ADR-006 run predates them.
 - The DinD image cache on a production pool, and a job that fails because its
   slot's daemon was killed mid-job.
+- The trust gate of the Go dependency cache with a pull request from a real fork
+  and with a real Dependabot run. The live test used `pull_request_target` and an
+  account listed in `untrusted_actors` instead; the fork check itself ran only
+  with simulated events. The cache has not run on amd64 or with the Ubuntu 26.04
+  image.
 - Host GC act mode for a controller that GARM knows, and `refuse` through GARM.
   The act mode run used made-up controllers and invoked the binary by hand.
 - Disk pressure and a full disk with the containerd image store. The act mode

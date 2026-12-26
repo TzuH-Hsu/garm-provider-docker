@@ -252,6 +252,7 @@ type fakeContainer struct {
 	id      string
 	name    string
 	image   string
+	imageID string // the content ID of image at create, if it was present
 	labels  map[string]string
 	env     []string
 	created time.Time
@@ -692,6 +693,9 @@ func (f *FakeClient) ContainerCreate(_ context.Context, cfg *container.Config, h
 	}
 	if cfg != nil {
 		c.image = cfg.Image
+		if key, ok := f.findImage(cfg.Image); ok {
+			c.imageID = f.imageID(key)
+		}
 		c.env = append([]string(nil), cfg.Env...)
 		c.cmd = append([]string(nil), cfg.Cmd...)
 		c.entrypoint = append([]string(nil), cfg.Entrypoint...)
@@ -1246,6 +1250,7 @@ func (c *fakeContainer) toContainerJSON() container.InspectResponse {
 		ID:      c.id,
 		Name:    "/" + c.name,
 		Created: c.created.UTC().Format(time.RFC3339Nano),
+		Image:   c.imageID,
 		State:   state,
 		HostConfig: &container.HostConfig{
 			Tmpfs:      cloneLabels(c.tmpfsMounts),

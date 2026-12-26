@@ -211,6 +211,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		return guarded(err)
 	}
 	plan.addCacheRef(dep.volume, dep.labels)
+	plan.runnerImageID = dep.imageID
 
 	// Fetched before the runner exists, so a slow fetch cannot outlive the entrypoint's
 	// credential wait.

@@ -1110,9 +1110,10 @@ with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache
   starts. Remove the line from the image. The same happens when the file holds a
   NUL byte, as UTF-16 text does: save it as UTF-8.
 
-**When a pool gets no cache.** A create never fails because the cache cannot
-be used. It goes on without the mount and logs `dep_cache=ineligible` with one
-`reason`:
+**When a pool gets no cache.** A create that may not use the cache goes on
+without the mount and logs `dep_cache=ineligible` with one `reason` from the
+table. A Docker error while the volume is made or checked, or a runner image tag
+that moves during the create, fails the create instead, and GARM retries it.
 
 | `reason` | Meaning |
 |---|---|
@@ -1195,6 +1196,10 @@ tests that depend only on the module need nothing.
 
 [How it works](how-it-works.md#dependency-cache-experimental) has the check
 that finds a workflow that missed one.
+
+**Mixed versions.** Upgrade every provider that uses the same Docker daemon
+before you set `cache_tier = "untrusted"` on a pool: an older one does not tell
+the tiers apart, as described next.
 
 **Downgrades.** Older binaries reject unknown `extra_specs` keys, and do not
 tell the tiers apart: an older release could mount an untrusted-tier toolcache

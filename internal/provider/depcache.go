@@ -49,6 +49,9 @@ type depCachePlan struct {
 	path   string
 	env    []string
 	labels map[string]string
+
+	// imageID is the image whose trust gate was checked; the runner must run it.
+	imageID string
 }
 
 // depCacheRequest is what planDepCache needs from CreateInstance.
@@ -112,13 +115,35 @@ func (p *Provider) planDepCache(ctx context.Context, req depCacheRequest) (depCa
 	if dc.PoolScoped() {
 		key.PoolKey = spec.DepPoolKey(req.bootstrap.PoolID)
 	}
-	return p.ensureDepCacheVolume(ctx, req, spec.CacheVolumeIdentity{
+	plan, err := p.ensureDepCacheVolume(ctx, req, spec.CacheVolumeIdentity{
 		ControllerID:  p.controllerID,
 		RepoKey:       spec.RepoKey(req.bootstrap.RepoURL),
 		RepoURLDigest: digest,
 		OSKey:         osKey,
 		Tier:          req.tier,
 	}, key)
+	if err != nil {
+		return depCachePlan{}, err
+	}
+	plan.imageID = image.id
+	return plan, nil
+}
+
+// checkRunnerImage fails unless the created runner container runs the image with this ID.
+// A tag can move between the dependency cache's checks and the create, and an image
+// without the trust gate must not get the volume (ADR-008). An empty wantID checks nothing.
+func (p *Provider) checkRunnerImage(ctx context.Context, containerID, wantID string) error {
+	if wantID == "" {
+		return nil
+	}
+	info, err := p.cli.ContainerInspect(ctx, containerID)
+	if err != nil {
+		return fmt.Errorf("failed to read the created runner's image: %w", err)
+	}
+	if info.ContainerJSONBase == nil || info.Image != wantID {
+		return fmt.Errorf("the runner image changed during the create: its dependency cache support was checked on %s", wantID)
+	}
+	return nil
 }
 
 // depCacheStaticReason returns why the allocation is ineligible from the config, its

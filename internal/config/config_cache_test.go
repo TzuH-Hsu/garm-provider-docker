@@ -117,6 +117,10 @@ func TestCacheValidate(t *testing.T) {
 		{name: "/var/run aliases onto the /run socket dir, rejected", mutate: func(c *Cache) { c.ToolcachePath = "/var/run" }, wantErr: true},
 		{name: "/var/run/garm aliases onto the credential tmpfs, rejected", mutate: func(c *Cache) { c.PnpmStorePath = "/var/run/garm" }, wantErr: true},
 		{name: "the bare runner install dir is reserved", mutate: func(c *Cache) { c.ToolcachePath = "/actions-runner" }, wantErr: true},
+		{name: "the job hooks are reserved", mutate: func(c *Cache) { c.ToolcachePath = "/opt/garm/hooks" }, wantErr: true},
+		{name: "the hook settings are reserved", mutate: func(c *Cache) { c.PnpmStorePath = "/etc/garm" }, wantErr: true},
+		{name: "a parent of the hook settings is reserved", mutate: func(c *Cache) { c.ToolcachePath = "/etc" }, wantErr: true},
+		{name: "a control character is rejected", mutate: func(c *Cache) { c.PnpmStorePath = "/opt/pnpm\tstore" }, wantErr: true},
 		{name: "traversal that canonicalizes onto the runner dir rejected", mutate: func(c *Cache) { c.PnpmStorePath = "/actions-runner/x/.." }, wantErr: true},
 	}
 	for _, tt := range tests {

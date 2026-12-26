@@ -390,6 +390,28 @@ func TestDependencyCacheEvictedBeforePinFailsClosed(t *testing.T) {
 	}
 }
 
+// A tag that moves after the provider checked the image for the trust gate must not
+// give the volume to the image it points at now.
+func TestDependencyCacheRunnerImageMovedFailsClosed(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	p, fake, _ := newDepCacheProvider(t)
+	fake.CreateHook = func() {
+		if len(cacheVolsByKind(t, fake, spec.CacheKindDeps)) > 0 {
+			fake.ImageIDs = map[string]string{depCacheTestImage: "sha256:moved"}
+		}
+	}
+
+	_, err := p.CreateInstance(context.Background(), depBootstrap("dep-moved", srv.URL, ""))
+
+	if err == nil || !strings.Contains(err.Error(), "the runner image changed during the create") {
+		t.Errorf("CreateInstance = %v, want it to refuse the moved image", err)
+	}
+	if _, err := fake.ContainerInspect(context.Background(), spec.RunnerContainerName("dep-moved")); err == nil {
+		t.Error("the runner of the moved image is still there")
+	}
+}
+
 // An untrusted-tier pool gets its own deps volume, at the untrusted rotation, and an
 // ungated environment; its toolcache and pnpm store are its own as well.
 func TestUntrustedTierGetsItsOwnCaches(t *testing.T) {
