@@ -226,7 +226,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	if err != nil {
 		return guarded(fmt.Errorf("failed to fetch credentials for %q: %w", instanceName, err))
 	}
-	archive, err := metadata.TarArchive(withReadyMarker(creds))
+	archive, err := metadata.TarArchive(withReadyMarker(withCABundle(creds, bootstrap.CACertBundle)))
 	if err != nil {
 		return guarded(fmt.Errorf("failed to build credential archive for %q: %w", instanceName, err))
 	}
@@ -414,6 +414,15 @@ func withNonce(labels map[string]string, nonce string) map[string]string {
 	out := maps.Clone(labels)
 	out[spec.LabelCreateNonce] = nonce
 	return out
+}
+
+// withCABundle appends the CA bundle that GARM has set, if any. The entrypoint installs
+// it in the runner; an older runner image ignores the file.
+func withCABundle(files []metadata.CredentialFileContent, bundle []byte) []metadata.CredentialFileContent {
+	if len(bundle) == 0 {
+		return files
+	}
+	return append(slices.Clone(files), metadata.CredentialFileContent{Name: metadata.CABundleFile, Bytes: bundle})
 }
 
 // withReadyMarker appends spec.ReadyMarker as the last entry, so tar creates it only

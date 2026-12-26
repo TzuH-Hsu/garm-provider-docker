@@ -98,7 +98,8 @@ Entrypoint tuning, not part of the provider's contract:
 ## Entrypoint steps
 
 1. **Waits.** Wait for `/run/garm/.delivered`, and in DinD modes (`DOCKER_HOST` set) poll `docker info` at the same
-   time. If either fails the other is stopped.
+   time. If either fails the other is stopped. Then install the CA bundle set in GARM, if there is one
+   ([A private certificate authority](#a-private-certificate-authority)).
 2. **Root preparation.** Raise the open-file soft limit to 65536 or the hard limit, whichever is lower (best
    effort). Add the `runner` user to the DinD socket group. Create and chown the mounted cache and diagnostic
    directories, which a fresh named volume mounts as root-owned. Each step does nothing when its variable is unset.
@@ -337,11 +338,17 @@ An image built from another base does not carry the hook until it copies `common
 
 ## A private certificate authority
 
-The CA bundle set in GARM (for the controller or for a set of credentials) is
-used by the provider itself, for its requests to GARM's metadata and callback
-URLs. It is not installed in the runner or in the DinD sidecar. If jobs have to
-trust a private CA, for example because a proxy inspects their HTTPS traffic,
-build an image that has it:
+When GARM has a CA bundle, for the controller or for a set of credentials, the
+provider uses it for its own requests and hands it to the runner. The entrypoint
+installs it in the system's certificate store before the runner connects to
+GitHub, so jobs trust it too. It also sets `NODE_EXTRA_CA_CERTS`, because
+Node.js, which runs JavaScript actions, does not read the system store. A value
+that the image sets for that variable stays. If the bundle cannot be installed,
+the log has a warning and the runner starts without it. A tool that brings its
+own list of CAs, such as Python's `requests`, still needs its own setting.
+
+This needs a runner image that is newer than v0.3.0. With an older one, or to
+trust a CA that GARM does not know, build an image that has it:
 
 ```dockerfile
 FROM ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:...
@@ -350,15 +357,16 @@ RUN update-ca-certificates
 ENV NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/my-ca.crt
 ```
 
-The file must be PEM and its name must end in `.crt`. Node.js, which runs
-JavaScript actions, does not read the system's certificates, so it needs the
-variable. Push the image to a registry the Docker host can pull from and set it
-as `runner_image`, pinned by digest. A container job uses its own image, which
-needs the CA too.
+The file must be PEM and its name must end in `.crt`. Push the image to a
+registry the Docker host can pull from and set it as `runner_image`, pinned by
+digest.
 
-For pulls inside DinD, add the CA to a copy of the `dind_image` in the same way
-(`docker:dind` is Alpine and has `update-ca-certificates`), or, for one
-registry, put it at `/etc/docker/certs.d/<host>/ca.crt` in that image.
+GARM's bundle does not reach two places:
+
+- **A container job** uses its own image, which needs the CA.
+- **Pulls inside DinD.** Add the CA to a copy of the `dind_image` in the same way
+  (`docker:dind` is Alpine and has `update-ca-certificates`), or, for one
+  registry, put it at `/etc/docker/certs.d/<host>/ca.crt` in that image.
 
 ## Build
 

@@ -52,6 +52,11 @@ readonly READY_MARKER=".delivered"
 # as it has read it, so it is never present while a job runs (ADR-002).
 readonly REGISTRATION_TOKEN_FILE="registration-token"
 
+# The CA bundle that GARM has set, delivered next to the credentials when there is one
+# (keep in sync with metadata.CABundleFile), and the directory it is installed in.
+readonly CA_BUNDLE_FILE="ca-bundle.pem"
+readonly CA_INSTALL_DIR="/usr/local/share/ca-certificates/garm"
+
 readonly CRED_WAIT_SECONDS="${GARM_CRED_WAIT_SECONDS:-120}"
 readonly DOCKER_WAIT_SECONDS="${WAIT_FOR_DOCKER_SECONDS:-120}"
 # The externals seed can copy ~380MB on a cold volume (the provider bounds its own
@@ -167,6 +172,34 @@ wait_for_credentials() {
   log "waiting up to ${CRED_WAIT_SECONDS}s for the delivery marker ${CRED_DIR}/${READY_MARKER}"
   wait_for_files "${CRED_WAIT_SECONDS}" "${READY_MARKER}" \
     || fail "timed out waiting for the delivery marker ${CRED_DIR}/${READY_MARKER}"
+}
+
+# install_ca_bundle makes the runner and its jobs trust the CA bundle that GARM has set,
+# as GARM's cloud-init based providers do. No-op without a bundle. A failure only warns:
+# the bundle may matter to the provider alone, and then the runner works without it.
+install_ca_bundle() {
+  local bundle="${CRED_DIR}/${CA_BUNDLE_FILE}"
+  local count output
+  [[ -s "${bundle}" ]] || return 0
+
+  if ! mkdir -p "${CA_INSTALL_DIR}" || ! install -m 0644 "${bundle}" "${CA_INSTALL_DIR}/bundle.pem"; then
+    log "WARNING: could not write ${CA_INSTALL_DIR}; jobs do not trust the CA bundle set in GARM"
+    return 0
+  fi
+  # Node.js does not read the system store. A value set in the image wins.
+  export NODE_EXTRA_CA_CERTS="${NODE_EXTRA_CA_CERTS:-${CA_INSTALL_DIR}/bundle.pem}"
+
+  # One file per certificate: OpenSSL's directory lookup skips a file that holds several.
+  if ! count="$(awk -v dir="${CA_INSTALL_DIR}" '
+      /-----BEGIN CERTIFICATE-----/ { n++; file = sprintf("%s/garm-%03d.crt", dir, n) }
+      file != "" { print > file }
+      /-----END CERTIFICATE-----/ { close(file); file = "" }
+      END { print n + 0 }' "${bundle}")" \
+    || ! output="$(update-ca-certificates 2>&1)"; then
+    log "WARNING: update-ca-certificates failed; only Node.js trusts the CA bundle set in GARM: ${output:-no output}"
+    return 0
+  fi
+  log "installed ${count} CA certificate(s) set in GARM"
 }
 
 # Step 2: Docker readiness, DinD modes only. Independent of, and run
@@ -701,6 +734,9 @@ main() {
   cd "${RUNNER_DIR}"
 
   run_concurrent_waits
+
+  # Trust the CA bundle set in GARM before anything connects to GitHub.
+  install_ca_bundle
 
   # Raise the open-file soft limit while still root, so run.sh and the jobs it
   # spawns inherit it across the gosu drop. Best effort; never fails the runner.
