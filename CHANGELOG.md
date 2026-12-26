@@ -10,13 +10,24 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Security
+
+- On pools with `disable_jit_config`, the runner image passed the registration
+  token to the runner's `config.sh` as a command-line argument, which every local
+  user of the Docker host could read for the seconds that registration takes. The
+  token can register more runners in the same scope while it is valid. It is now
+  passed in that process's environment, which only root and a user with the
+  runner's UID and GID can read. Pools with just-in-time configuration, the
+  default, and scale sets never used this token. Low severity: it takes a local
+  account on the host. If you use such pools, update the runner image.
+
 ### Added
 
 - Optional CPU limits: `runner_cpus` and `dind_cpus` in `[resources]` and
   `[flavors.<name>]`, as quoted numbers such as `"2"` or `"1.5"`. They are hard
   caps, like Docker's `--cpus`, and the ceilings for the new `extra_specs` keys
-  of the same names. Unset means unlimited, as before. Most tools in a job still
-  see every core of the host, so set the parallelism of build tools yourself.
+  of the same names. Unset means unlimited, as before. `nproc` in a job still
+  shows every core of the host, so set the parallelism of build tools yourself.
   Remove the keys from every pool's `extra_specs` before you downgrade: an older
   provider rejects them. See
   [CPU limits](docs/config-reference.md#cpu-limits).
@@ -56,6 +67,19 @@ Earlier versions are described on the
 - A create whose image pull fails partway, for example because the disk is full,
   now fails with the image's name and Docker's reason. Before, the provider took
   the pull for finished, and the create failed later with `No such image`.
+- When the Docker daemon restarted with `live-restore` while a new runner was
+  coming up, GARM was told that the runner had stopped, or could not be
+  confirmed, although it was still running. The runner was then never reported
+  `idle`, so GARM could remove it at its bootstrap timeout. The status watcher
+  now waits for the daemon and goes on until `[status_report] timeout_seconds`.
+- Where GARM's container has no init process, the log said that the runner status
+  watcher had started after that watch was already over, and the message about
+  PID 1 in the log and in `host-gc status` contained a line break.
+- `[dind_cache].untrusted_actors` matches a login whatever its case, as GitHub
+  does. Before, an entry written as `Some-Bot` did not match `some-bot`. The
+  default entries are not affected. This needs the new runner image.
+- `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
+  such as `mona-cat_octo`. Before, the underscore made the config fail to load.
 
 ## [0.3.0] - 2026-12-25
 
