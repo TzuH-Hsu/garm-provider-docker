@@ -43,6 +43,18 @@ Each allocation, in every mode, takes one network from the daemon's
 expect. Exhausting them is a host-level limit, independent of runner and DinD
 resource limits.
 
+## Memory limits and swap
+
+`runner_memory` and `dind_memory` limit RAM. The provider sets no separate swap
+limit, so on a host with swap Docker lets the container use as much swap as its
+memory limit, on top of that limit
+([Docker's resource constraints](https://docs.docker.com/engine/containers/resource_constraints/)).
+With `runner_memory = "8GiB"` a runner can use 8 GiB of RAM and another 8 GiB of
+swap. A container without a memory limit has no swap limit either.
+
+Count the swap when you size a host, or turn swap off there. Turning it off also
+keeps [runner credentials](how-it-works.md#credentials) from being swapped to disk.
+
 ## Traffic from jobs to the host
 
 A job can connect to every service on the Docker host that listens on all
@@ -86,13 +98,14 @@ and the provider does not pass it to the runner.
   with reflink, or btrfs with kernel 5.18 or newer, installs are cheap. On others,
   every install copies the whole `node_modules` tree. See
   [package store installs](package-store-installs.md).
-- **Limited storage:** cache volumes are never deleted automatically, so plan to
-  reclaim them. See [How it works](how-it-works.md#caches).
-  [ADR-007](adr/ADR-007-host-cleanup.md) proposes automatic reclamation. Its
-  rounds run as a detached process, so when GARM runs in a container, start it
-  with an init (`docker run --init`, or `init: true` in Compose), as
-  [install](install.md) already advises for status reporting. Without one the
-  provider still works, but no reclamation round can run.
+- **Limited storage:** by default the provider reclaims no cache volume and no
+  image, so plan to do it by hand ([How it works](how-it-works.md#caches)) or
+  turn on [`[host_gc] mode = "act"`](#host-gc-rounds), which empties superseded
+  cache volumes and removes retired provider images. Host GC rounds run as a
+  detached process, so when GARM runs in a container, start it with an init
+  (`docker run --init`, or `init: true` in Compose), as [install](install.md)
+  already advises for status reporting. Without one the provider still works,
+  but no round can run.
 
 ## Disk space and the build cache
 
@@ -210,7 +223,8 @@ Before turning on `act`:
   [Requirements of `act`](config-reference.md#what-act-deletes).
 - **Keep each pool's `runner_bootstrap_timeout` at most 20 minutes.** The wipe
   protocol assumes a create pins its caches within 20 minutes of its start; a
-  slower create fails closed and GARM retries it. GARM does not pass the value
+  slower create fails closed and GARM retries it. The limit applies to every
+  create, also with host GC and the cache off. GARM does not pass the value
   to providers, so the provider cannot check it.
 - **Runner image tools.** The wipe helper runs from the runner image and needs
   `sh`, `timeout`, `mv`, `rm`, `mkdir` and, for externals volumes, `flock`. The

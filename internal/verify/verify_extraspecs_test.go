@@ -148,6 +148,10 @@ storage_driver = "overlay2"
 [cache]
 enabled = false
 
+# Reserved names, so that only the reserved-name check can reject them in (c) and (d).
+[extra_specs]
+allowed_env = ["RUNNER_EPHEMERAL", "DOCKER_HOST"]
+
 [flavors.big]
 runner_image = "`+flavorTag+`"
 `)
@@ -193,6 +197,7 @@ runner_image = "`+flavorTag+`"
 		}
 		role := dockerOut(t, "inspect", dindName, "-f", "{{index .Config.Labels \"garm.docker/role\"}}")
 		t.Logf("[a] privileged DinD sidecar present (Privileged=%s, role=%s) — dind_mode override took effect", priv, role)
+		assertNoCredentialsInInspect(t, dindName)
 	}
 
 	// The runner is wired to the sidecar's daemon over the shared socket volume.
@@ -205,15 +210,14 @@ runner_image = "`+flavorTag+`"
 	if socketDest != "yes" {
 		t.Errorf("(a) runner has no shared socket mount at %s", spec.DindSocketDir)
 	}
-	// Security: still no host docker.sock mount, no token/metadata in env.
-	mounts := dockerOut(t, "inspect", runnerName, "-f", "{{json .Mounts}}")
-	if strings.Contains(mounts, "/var/run/docker.sock") {
-		t.Errorf("[security] runner has a host docker.sock mount: %s", mounts)
+	// Security: still nothing of the host mounted, and no credential, token or metadata
+	// URL in the configuration.
+	assertOnlyVolumeMounts(t, runnerName)
+	if strings.Contains(env, srv.URL) {
+		t.Errorf("[security] runner env leaks the metadata URL")
 	}
-	if strings.Contains(env, instanceToken) || strings.Contains(env, srv.URL) {
-		t.Errorf("[security] runner env leaks the instance token or metadata URL")
-	}
-	t.Logf("[a] runner DOCKER_HOST=%s + socket mount at %s; no host socket, no creds in env", spec.DindDockerHost, spec.DindSocketDir)
+	assertNoCredentialsInInspect(t, runnerName)
+	assertCredentialsDelivered(t, runnerName)
 
 	// Tear (a) down so the resource assertions below start clean.
 	if _, delCode := runProvider(t, bin, configFile, controllerID, "DeleteInstance", extraSpecsInstance, nil); delCode != 0 {
@@ -239,14 +243,17 @@ runner_image = "`+flavorTag+`"
 	}
 
 	// (c) Reserved overrides are rejected with zero resources.
-	for _, es := range []string{
-		`{"extra_env": {"RUNNER_EPHEMERAL": "false"}}`,
-		`{"image": "attacker/evil:latest"}`,
+	for _, tc := range []struct{ es, reason string }{
+		{`{"extra_env": {"RUNNER_EPHEMERAL": "false"}}`, "may not set the hard-reserved variable"},
+		{`{"image": "attacker/evil:latest"}`, "Additional property image is not allowed"},
 	} {
+		es := tc.es
 		bc := extraSpecsBootstrap(srv.URL, caBundle, es)
-		out, code := runProvider(t, bin, configFile, controllerID, "CreateInstance", "", &bc)
+		out, stderr, code := runProviderIO(t, bin, configFile, controllerID, "CreateInstance", "", &bc)
 		if code == 0 {
 			t.Errorf("(c) reserved override %s unexpectedly succeeded: %s", es, out)
+		} else if !strings.Contains(stderr, tc.reason) {
+			t.Errorf("(c) reserved override %s was rejected for another reason, want %q in:\n%s", es, tc.reason, stderr)
 		} else {
 			t.Logf("[c] reserved override %s rejected (exit=%d)", es, code)
 		}

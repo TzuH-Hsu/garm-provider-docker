@@ -43,7 +43,7 @@ dind_mode = "none"
 # Default: ["none"]. DinD is unavailable on this host until you widen this
 # list yourself, and a pool's extra_specs can never go past it.
 #
-# To enable DinD, widen the ceiling and set dind_image above, for example:
+# To enable DinD, widen the ceiling and set dind_image below, for example:
 #   allowed_dind_modes = ["none", "privileged-sidecar"]
 # Read ADR-001's "Residual risk" section first: privileged-sidecar runs the
 # sidecar with Privileged=true, so a job's own code can take over the host.

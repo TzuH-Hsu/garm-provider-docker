@@ -107,8 +107,8 @@ func (p *Provider) createAndStartRunner(ctx context.Context, cfg *container.Conf
 }
 
 // createAndStartRunnerOnce is one create, revalidate and start attempt. Only a start
-// failure returns a non-empty ID with an error: a container whose caches fail
-// revalidation must never start, so it is removed first.
+// failure returns a non-empty ID with an error: a container whose caches or
+// claim network fail their check must never start, so it is removed first.
 func (p *Provider) createAndStartRunnerOnce(ctx context.Context, cfg *container.Config, hostCfg *container.HostConfig, instanceName string, plan cachePlan) (string, error) {
 	created, err := p.cli.ContainerCreate(ctx, cfg, hostCfg, nil, nil, spec.RunnerContainerName(instanceName))
 	if err != nil {
@@ -125,12 +125,13 @@ func (p *Provider) createAndStartRunnerOnce(ctx context.Context, cfg *container.
 		return "", rerr
 	}
 	// Every wipe hold assumes a create pins its caches within the in-flight deadline
-	// of its claim network; a slower one fails closed (ADR-007).
-	if len(plan.cacheRefs) > 0 {
-		if werr := p.checkCreateWindow(ctx, plan.allocNonce); werr != nil {
-			p.bestEffortRemoveContainer(ctx, created.ID)
-			return "", werr
-		}
+	// of its claim network; a slower one fails closed (ADR-007). A create without caches
+	// needs the check too: the container joins the job network by name, so if this
+	// attempt's allocation was torn down, it would start on the network of a newer create
+	// of the same instance.
+	if werr := p.checkCreateWindow(ctx, plan.allocNonce); werr != nil {
+		p.bestEffortRemoveContainer(ctx, created.ID)
+		return "", werr
 	}
 
 	// The entrypoint now blocks waiting for the delivery marker.

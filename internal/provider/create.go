@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
@@ -255,8 +256,12 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		Labels:              labels,
 		MemoryBytes:         memoryBytes,
 		WorkspaceVolumeName: spec.WorkspaceVolumeName(instanceName, nonce),
-		NetworkName:         spec.JobNetworkName(instanceName),
-		SocketVolumeName:    socketVolumeName,
+		// The labels keep a volume that this create has to recreate, because its
+		// allocation was torn down meanwhile, within reach of every teardown.
+		WorkspaceVolumeLabels: withNonce(identity.WorkspaceVolumeLabels(createdAt), nonce),
+		NetworkName:           spec.JobNetworkName(instanceName),
+		SocketVolumeName:      socketVolumeName,
+		SocketVolumeLabels:    withNonce(identity.SocketVolumeLabels(createdAt), nonce),
 		// A cache-ineligible allocation has a path but no volume: RUNNER_TOOL_CACHE
 		// points inside the container and nothing persistent is mounted.
 		ToolcacheVolumeName: plan.toolcacheVolume,
@@ -377,6 +382,13 @@ func (p *Provider) bestEffortRemoveContainer(ctx context.Context, id string) {
 		slog.WarnContext(rmCtx, "cache-revalidation rollback: failed to remove runner container (continuing)",
 			"resource", "container", "container_id", id, "error", err)
 	}
+}
+
+// withNonce returns labels with the create nonce added.
+func withNonce(labels map[string]string, nonce string) map[string]string {
+	out := maps.Clone(labels)
+	out[spec.LabelCreateNonce] = nonce
+	return out
 }
 
 // withReadyMarker appends spec.ReadyMarker as the last entry, so tar creates it only

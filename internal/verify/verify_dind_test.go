@@ -209,10 +209,8 @@ func TestVerifyDindAllocation(t *testing.T) {
 			t.Errorf("[topology] job volume %q missing: %v", v, err)
 		}
 	}
-	// No host docker.sock on the sidecar either.
-	if m := dockerOut(t, "inspect", dindSidecarName(), "-f", "{{json .Mounts}}"); strings.Contains(m, "/var/run/docker.sock") {
-		t.Errorf("[topology] sidecar has a host docker.sock bind: %s", m)
-	}
+	// The sidecar mounts nothing of the host either, such as its docker.sock.
+	assertOnlyVolumeMounts(t, dindSidecarName())
 	// Shared network namespace (ADR-001): the sidecar joins the runner's namespace,
 	// and only the runner is attached to the job network.
 	assertDindSharesRunnerNetns(t, runnerID, dindSidecarName(), dindJobNetName())
@@ -266,13 +264,8 @@ func TestVerifyDindAllocation(t *testing.T) {
 		t.Logf("[isolation] nested workload is INVISIBLE to the host daemon — fully isolated inside the sidecar")
 	}
 
-	// No host socket is mounted, so the runner cannot reach the host daemon.
-	runnerMounts := dockerOut(t, "inspect", runnerID, "-f", "{{json .Mounts}}")
-	if strings.Contains(runnerMounts, "/var/run/docker.sock") {
-		t.Errorf("[socket] runner has a host docker.sock bind: %s", runnerMounts)
-	} else {
-		t.Logf("[socket] runner mounts carry NO host docker.sock (only the named socket volume): %s", runnerMounts)
-	}
+	// Nothing of the host is mounted, so the runner cannot reach the host daemon.
+	assertOnlyVolumeMounts(t, runnerID)
 
 	// A port the inner daemon publishes is reachable on the runner's 127.0.0.1 and
 	// localhost (shared network namespace, ADR-001).
