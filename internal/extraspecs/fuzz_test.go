@@ -36,7 +36,7 @@ func FuzzParseAndResolve(f *testing.F) {
 		JobHooks:         config.JobHooksFail,
 		Resources:        config.Resources{RunnerMemory: "8GiB", DindMemory: "8GiB", RunnerCPUs: "4", DindCPUs: "4"},
 		Flavors:          map[string]config.Flavor{"small": {RunnerMemory: "1GiB", DindMemory: "1GiB", RunnerCPUs: "1", DindCPUs: "1"}},
-		ExtraSpecs:       config.ExtraSpecsPolicy{AllowedEnv: []string{"ALLOWED"}},
+		ExtraSpecs:       config.ExtraSpecsPolicy{AllowedEnv: []string{"ALLOWED", "RUN_AS_ROOT"}},
 	}
 
 	f.Fuzz(func(t *testing.T, raw []byte) {

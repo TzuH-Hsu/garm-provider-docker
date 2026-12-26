@@ -3,16 +3,19 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func FuzzLoad(f *testing.F) {
-	for _, name := range []string{"config.full.toml", "config.toml"} {
-		if seed, err := os.ReadFile(filepath.Join("..", "..", "examples", name)); err == nil {
-			f.Add(seed)
+	for _, name := range []string{"config.full.toml", "config.minimal.toml"} {
+		seed, err := os.ReadFile(filepath.Join("..", "..", "examples", name))
+		if err != nil {
+			f.Fatal(err)
 		}
+		f.Add(seed)
 	}
-	f.Add([]byte("runner_image = \"r@sha256:0\"\n[resources]\nrunner_memory = \"8GiB\"\n"))
+	f.Add([]byte("runner_image = \"r@sha256:" + strings.Repeat("0", 64) + "\"\n[resources]\nrunner_memory = \"8GiB\"\n"))
 	f.Add([]byte("allow_unpinned_runner_image = true\nrunner_image = \"r\"\n[flavors.x]\nrunner_memory = \"1\"\n"))
 	path := filepath.Join(f.TempDir(), "config.toml")
 

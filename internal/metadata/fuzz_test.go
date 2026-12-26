@@ -1,6 +1,9 @@
 package metadata
 
-import "testing"
+import (
+	"net/netip"
+	"testing"
+)
 
 // FuzzParseTokenURL checks that the instance token only goes over https or to this host.
 func FuzzParseTokenURL(f *testing.F) {
@@ -18,7 +21,10 @@ func FuzzParseTokenURL(f *testing.F) {
 		if u.User != nil || u.Host == "" {
 			t.Errorf("accepted %q", raw)
 		}
-		if u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname())) {
+		// Its own check of the host, so that a looser isLoopbackHost does not pass here too.
+		addr, err := netip.ParseAddr(u.Hostname())
+		local := u.Hostname() == "localhost" || err == nil && addr.Unmap().IsLoopback()
+		if u.Scheme != "https" && (u.Scheme != "http" || !local) {
 			t.Errorf("accepted %q, which sends the token in cleartext", raw)
 		}
 	})
