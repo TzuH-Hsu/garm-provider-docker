@@ -94,7 +94,8 @@ Earlier versions are described on the
   `garm.docker/cache-tier=untrusted` before downgrading.
 - A proxy that GARM has set on a pool or scale set now reaches the runner and its
   DinD sidecar, as `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` in both cases.
-  Before, the provider ignored it. See
+  `localhost` and `127.0.0.1` never go through it. Before, the provider
+  ignored it. See
   [A proxy for the runners](docs/config-reference.md#a-proxy-for-the-runners).
 
 ### Changed

@@ -248,7 +248,9 @@ and, within the [`allowed_env`](#extra_specs-the-extra_env-allowlist) allowlist,
 
 When a pool or scale set has a proxy in GARM (v0.2.2 or later), the runner and
 its DinD sidecar get it as `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, each also
-in lower case. These win over the same names in `extra_specs.extra_env`.
+in lower case. These win over the same names in `extra_specs.extra_env`. The
+provider adds `localhost` and `127.0.0.1` to `NO_PROXY`, so that a job still
+reaches the services it starts itself.
 
 - The runner uses the proxy to reach GitHub, and passes it on to container jobs
   and container actions. The sidecar's `dockerd` pulls through it. If you set
@@ -258,7 +260,9 @@ in lower case. These win over the same names in `extra_specs.extra_env`.
   [A private certificate authority](../runner-images/README.md#a-private-certificate-authority).
 - Every job can read these variables, and so can anyone who can inspect
   containers on the host, including a password in the proxy's URL. The provider
-  does not log them.
+  does not log them. If the host's Docker daemon uses a log driver with the
+  option `env` or `env-regex`, make sure it does not match these names, or the
+  password ends up in the log records.
 - `sudo` drops them, so `sudo apt-get` in a job does not use the proxy unless
   the workflow passes them on, for example with
   `sudo --preserve-env=http_proxy,https_proxy,no_proxy`.

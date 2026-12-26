@@ -587,13 +587,35 @@ func runnerProxyEnv(c params.ProxyConfig) []string {
 	for _, v := range []struct{ name, value string }{
 		{"HTTP_PROXY", c.HTTPProxy},
 		{"HTTPS_PROXY", c.HTTPSProxy},
-		{"NO_PROXY", c.NoProxy},
+		{"NO_PROXY", noProxyWithLoopback(c.NoProxy)},
 	} {
 		if v.value != "" {
 			env = append(env, v.name+"="+v.value, strings.ToLower(v.name)+"="+v.value)
 		}
 	}
 	return env
+}
+
+// noProxyWithLoopback adds the loopback names to a no_proxy list, because a proxy cannot
+// reach a service that a job or its DinD publishes on the runner's own localhost, and
+// curl does not leave them out by itself. A lone "*" stays: curl reads it only then.
+// "::1" is left out, since the GitHub runner splits it at the colons into a host "1".
+func noProxyWithLoopback(list string) string {
+	if strings.TrimSpace(list) == "*" {
+		return list
+	}
+	var entries []string
+	for e := range strings.SplitSeq(list, ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			entries = append(entries, e)
+		}
+	}
+	for _, host := range []string{"localhost", "127.0.0.1"} {
+		if !slices.Contains(entries, host) {
+			entries = append(entries, host)
+		}
+	}
+	return strings.Join(entries, ",")
 }
 
 // mergeExtraEnv appends extra to env in sorted key order, dropping and logging any key

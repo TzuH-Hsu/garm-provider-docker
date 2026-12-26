@@ -40,14 +40,22 @@ func TestCreateInstancePassesGarmProxy(t *testing.T) {
 			name:  "all three",
 			proxy: params.ProxyConfig{HTTPProxy: "http://p:3128", HTTPSProxy: "http://u:" + secret + "@p:3129", NoProxy: "localhost,10.0.0.0/8"},
 			want: []string{
-				"HTTPS_PROXY=http://u:" + secret + "@p:3129", "HTTP_PROXY=http://p:3128", "NO_PROXY=localhost,10.0.0.0/8",
-				"http_proxy=http://p:3128", "https_proxy=http://u:" + secret + "@p:3129", "no_proxy=localhost,10.0.0.0/8",
+				"HTTPS_PROXY=http://u:" + secret + "@p:3129", "HTTP_PROXY=http://p:3128", "NO_PROXY=localhost,10.0.0.0/8,127.0.0.1",
+				"http_proxy=http://p:3128", "https_proxy=http://u:" + secret + "@p:3129", "no_proxy=localhost,10.0.0.0/8,127.0.0.1",
 			},
 		},
 		{
 			name:  "https only",
 			proxy: params.ProxyConfig{HTTPSProxy: "http://p:3129"},
-			want:  []string{"HTTPS_PROXY=http://p:3129", "https_proxy=http://p:3129"},
+			want: []string{
+				"HTTPS_PROXY=http://p:3129", "NO_PROXY=localhost,127.0.0.1",
+				"https_proxy=http://p:3129", "no_proxy=localhost,127.0.0.1",
+			},
+		},
+		{
+			name:  "no_proxy for everything",
+			proxy: params.ProxyConfig{HTTPSProxy: "http://p:3129", NoProxy: "*"},
+			want:  []string{"HTTPS_PROXY=http://p:3129", "NO_PROXY=*", "https_proxy=http://p:3129", "no_proxy=*"},
 		},
 	}
 	for _, tt := range tests {
