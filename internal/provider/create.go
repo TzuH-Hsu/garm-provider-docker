@@ -150,6 +150,13 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		return params.ProviderInstance{}, retErr
 	}
 
+	// The credentials are fetched only after the image pulls. A URL that can never work
+	// must not cost a pull first. The claim comes before this check, so a name that is
+	// already claimed is still reported as a duplicate.
+	if err := metadata.CheckMetadataURL(bootstrap.MetadataURL); err != nil {
+		return guarded(fmt.Errorf("cannot fetch credentials for %q from GARM: %w", instanceName, err))
+	}
+
 	if err := p.topo.CreateWorkspaceVolume(ctx, identity, nonce); err != nil {
 		return guarded(err)
 	}

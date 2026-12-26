@@ -10,6 +10,12 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Changed
+
+- A create whose GARM metadata URL breaks the provider's rule (`https`, or
+  `http` to a loopback address) now fails at once. Before, it failed only after
+  the image pulls.
+
 ### Fixed
 
 - A create whose allocation is removed while it still runs, for example because
