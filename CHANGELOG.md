@@ -16,7 +16,7 @@ Earlier versions are described on the
   token to the runner's `config.sh` as a command-line argument, which every local
   user of the Docker host could read for the seconds that registration takes. The
   token can register more runners in the same scope while it is valid. It is now
-  passed in that process's environment, which only root and a user with the
+  passed in the environment of that command, which only root and a user with the
   runner's UID and GID can read. Pools with just-in-time configuration, the
   default, and scale sets never used this token. Low severity: it takes a local
   account on the host. If you use such pools, update the runner image.

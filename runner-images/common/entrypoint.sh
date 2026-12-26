@@ -378,8 +378,9 @@ own_runner_dir_as_runner() {
 # RUNNER_ALLOW_RUNASROOT=1. Fails CLOSED when gosu is missing.
 #
 # The first argument is the registration token; the rest go to config.sh. The
-# token is set in the environment of that one process, where the runner reads it
-# in place of --token and masks it in its logs. It must not be an argument: any
+# token is set in the environment of that command and its children, where the
+# runner reads it in place of --token and masks it in its logs. The entrypoint's
+# own environment never has it. It must not be an argument: any
 # user of the Docker host can read a process's command line, but only root and a
 # user with the same UID and GID can read its environment.
 #

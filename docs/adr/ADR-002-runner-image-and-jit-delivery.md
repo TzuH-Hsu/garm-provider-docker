@@ -117,10 +117,12 @@ identify a single runner. The entrypoint therefore reads the token and deletes
 long before any job starts. It fails closed: a missing, empty or unreadable token, or a file that cannot be
 removed, stops the runner. The failure and signal traps remove the file too, in case either arrives before the
 read. The token is held in an unexported shell variable and is passed to `config.sh` as
-`ACTIONS_RUNNER_INPUT_TOKEN`, in the environment of that one process. The runner reads every
+`ACTIONS_RUNNER_INPUT_TOKEN`, in the environment of that command only: `gosu`, `config.sh`, the helpers that
+`config.sh` calls and `Runner.Listener` inherit it, and the later `run.sh` does not. The runner reads every
 `ACTIONS_RUNNER_INPUT_*` variable as the argument of that name, masks the token in its logs and removes the
 variable from the environment that its own child processes get (`CommandSettings.cs`, the same in runner
-2.336.0 and 2.338.0).
+2.336.0 and 2.338.0). It loads its `.env` file first, so a derived image must not set
+`ACTIONS_RUNNER_INPUT_TOKEN` there: that value would replace the token.
 
 Earlier versions passed `--token`. That put the token on the command line, which every user of the Docker host
 can read in `/proc/<pid>/cmdline` and which process monitoring may record. `/proc/<pid>/environ` can be read
