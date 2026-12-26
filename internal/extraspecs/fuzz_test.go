@@ -20,18 +20,22 @@ func FuzzParseAndResolve(f *testing.F) {
 		`{"dind_mode": "privileged-sidecar", "job_hooks": "off"}`,
 		`{"runner_install_template": "eA==", "flavor": "small"}`,
 		`{"flavor": "small", "Flavor": "other"}`,
+		`{"runner_cpus": "2", "dind_cpus": "0.5", "flavor": "small"}`,
+		`{"runner_cpus": "0"}`, `{"dind_cpus": "4.01"}`,
+		`{"dep_cache": ["go"], "cache_tier": "untrusted"}`,
 	} {
 		f.Add([]byte(seed))
 	}
 
 	const ceiling, smallCeiling = 8 << 30, 1 << 30
+	const cpuCeiling, smallCPUCeiling = 4_000_000_000, 1_000_000_000
 	cfg := config.Config{
 		RunnerImage:      "runner@sha256:0",
 		DindMode:         config.DindModeNone,
 		AllowedDindModes: []string{config.DindModeNone},
 		JobHooks:         config.JobHooksFail,
-		Resources:        config.Resources{RunnerMemory: "8GiB", DindMemory: "8GiB"},
-		Flavors:          map[string]config.Flavor{"small": {RunnerMemory: "1GiB", DindMemory: "1GiB"}},
+		Resources:        config.Resources{RunnerMemory: "8GiB", DindMemory: "8GiB", RunnerCPUs: "4", DindCPUs: "4"},
+		Flavors:          map[string]config.Flavor{"small": {RunnerMemory: "1GiB", DindMemory: "1GiB", RunnerCPUs: "1", DindCPUs: "1"}},
 		ExtraSpecs:       config.ExtraSpecsPolicy{AllowedEnv: []string{"ALLOWED"}},
 	}
 
@@ -44,15 +48,20 @@ func FuzzParseAndResolve(f *testing.F) {
 		if err != nil {
 			return
 		}
-		limit := int64(ceiling)
+		limit, cpuLimit := int64(ceiling), int64(cpuCeiling)
 		if r.Flavor == "small" {
-			limit = smallCeiling
+			limit, cpuLimit = smallCeiling, smallCPUCeiling
 		} else if r.Flavor != "" {
 			t.Errorf("resolved the unknown flavor %q", r.Flavor)
 		}
 		for name, got := range map[string]int64{"runner": r.RunnerMemoryBytes, "dind": r.DindMemoryBytes} {
 			if got <= 0 || got > limit {
 				t.Errorf("%s memory = %d, want more than 0 and at most %d", name, got, limit)
+			}
+		}
+		for name, got := range map[string]int64{"runner": r.RunnerNanoCPUs, "dind": r.DindNanoCPUs} {
+			if got <= 0 || got > cpuLimit {
+				t.Errorf("%s CPU limit = %d, want more than 0 and at most %d", name, got, cpuLimit)
 			}
 		}
 		if !slices.Contains(cfg.AllowedDindModes, r.DindMode) {

@@ -35,6 +35,20 @@ func FuzzLoad(f *testing.F) {
 	})
 }
 
+func FuzzParseCPUs(f *testing.F) {
+	for _, seed := range []string{"2", "1.5", "0", "0.00", "0.001", "9223372036.854775807", "99999999999", "-1", "1e3"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if n, err := ParseCPUs(s); err == nil && n < 0 {
+			t.Errorf("ParseCPUs(%q) = %d", s, n)
+		}
+		if n, err := ParsePositiveCPUs(s); err == nil && n <= 0 {
+			t.Errorf("ParsePositiveCPUs(%q) = %d, which Docker takes for unlimited", s, n)
+		}
+	})
+}
+
 func FuzzParseByteSize(f *testing.F) {
 	for _, seed := range []string{"8GiB", "512 mib", "0", "9223372036854775807", "8796093022208MiB", "1.5GiB", "-1"} {
 		f.Add(seed)
