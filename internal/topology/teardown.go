@@ -100,6 +100,7 @@ func (m *Manager) runTeardown(ctx context.Context, f filters.Args, scope *teardo
 	list, err := m.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: f})
 	if err != nil {
 		errs = append(errs, fmt.Errorf("failed to list containers for teardown: %w", err))
+		list = nil // the SDK can return part of a list it could not decode
 	}
 	if scope.spareActiveRunner {
 		if err != nil {
@@ -198,28 +199,44 @@ func (m *Manager) stopAndRemove(ctx context.Context, id string) error {
 // daemon answers 409 while another process, such as a sweep in a concurrent create, is
 // removing the same container. That is not yet a removal: a sidecar's daemon may still
 // run, and the caller releases its slot lease next. So a 409 is retried, for at most
-// peerRemovalWait. The retry also takes over if the other removal fails.
+// peerRemovalWait. The retry also takes over if the other removal fails, and that limit
+// ends it too if it hangs.
 func (m *Manager) removeContainer(ctx context.Context, id string) error {
-	deadline := time.NewTimer(m.peerRemovalWait)
-	defer deadline.Stop()
+	err := m.forceRemove(ctx, id)
+	if !cerrdefs.IsConflict(err) {
+		return err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, m.peerRemovalWait)
+	defer cancel()
 	poll := time.NewTicker(peerRemovalPoll)
 	defer poll.Stop()
 	for {
-		err := m.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true})
-		if err == nil || cerrdefs.IsNotFound(err) {
-			return nil
-		}
-		if !cerrdefs.IsConflict(err) {
-			return err
-		}
 		select {
-		case <-ctx.Done():
-			return errors.Join(err, ctx.Err())
-		case <-deadline.C:
+		case <-waitCtx.Done():
+			if ctx.Err() != nil {
+				return errors.Join(err, ctx.Err())
+			}
 			return fmt.Errorf("still not removed after %s: %w", m.peerRemovalWait, err)
 		case <-poll.C:
 		}
+		retryErr := m.forceRemove(waitCtx, id)
+		if retryErr != nil && waitCtx.Err() != nil {
+			continue // cut off by the limit: report the daemon's last answer
+		}
+		if !cerrdefs.IsConflict(retryErr) {
+			return retryErr
+		}
+		err = retryErr
 	}
+}
+
+// forceRemove asks the daemon once to remove a container. One that is gone is a success.
+func (m *Manager) forceRemove(ctx context.Context, id string) error {
+	err := m.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true})
+	if cerrdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // runsSlotDaemon reports whether a job-scoped container can run a dockerd on a DinD

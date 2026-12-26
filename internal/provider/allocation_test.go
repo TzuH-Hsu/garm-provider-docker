@@ -252,10 +252,19 @@ func TestCreateInstanceSweepsStaleAllocationBeforeReuse(t *testing.T) {
 
 // --- a create whose allocation is torn down while it runs --------------------
 
-// pullHookClient runs onPull once, when a create starts to pull an image.
+// pullHookClient runs onPull once, when a create starts to pull an image, and counts the
+// runner containers that are started.
 type pullHookClient struct {
 	*docker.FakeClient
-	onPull func()
+	onPull         func()
+	runnersStarted int
+}
+
+func (c *pullHookClient) ContainerStart(ctx context.Context, id string, opts container.StartOptions) error {
+	if info, err := c.ContainerInspect(ctx, id); err == nil && info.Config.Labels[spec.LabelRole] == spec.RoleRunner {
+		c.runnersStarted++
+	}
+	return c.FakeClient.ContainerStart(ctx, id, opts)
 }
 
 func (c *pullHookClient) ImagePull(ctx context.Context, ref string, opts image.PullOptions) (io.ReadCloser, error) {
@@ -333,6 +342,9 @@ func TestStaleCreateDoesNotJoinNewerGeneration(t *testing.T) {
 		})
 		if err == nil || !strings.Contains(err.Error(), "claim networks with this attempt's nonce") {
 			t.Errorf("CreateInstance = %v, want it to miss its own claim network", err)
+		}
+		if n := p.cli.(*pullHookClient).runnersStarted; n != 0 {
+			t.Errorf("the stale create started its runner %d time(s)", n)
 		}
 		if n := listAll(t, p); n != 0 {
 			t.Errorf("%d container(s) left on the newer generation's network", n)
