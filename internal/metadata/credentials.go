@@ -32,6 +32,10 @@ const RegistrationTokenFile = "registration-token"
 // registrationTokenPath is the metadata path of the non-JIT registration token.
 const registrationTokenPath = "runner-registration-token"
 
+// CABundleFile is the file that carries the CA bundle set in GARM to the entrypoint. It is
+// no credential, but travels with them. entrypoint.sh reads it under this name.
+const CABundleFile = "ca-bundle.pem"
+
 // CredentialFileContent is one fetched credential file, held only in memory.
 type CredentialFileContent struct {
 	Name  string

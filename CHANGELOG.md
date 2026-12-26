@@ -101,6 +101,15 @@ Docker daemon, upgrade all of them before a pool sets `cache_tier`.
   or pnpm store on a trusted pool. Remove both keys from every pool's
   `extra_specs` and remove the volumes labelled
   `garm.docker/cache-tier=untrusted` before downgrading.
+- A proxy that GARM has set on a pool or scale set now reaches the runner and its
+  DinD sidecar, as `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` in both cases.
+  `localhost` and `127.0.0.1` never go through it. Before, the provider
+  ignored it. See
+  [A proxy for the runners](docs/config-reference.md#a-proxy-for-the-runners).
+- The CA bundle set in GARM is installed in the runner, so jobs trust it, as with
+  GARM's cloud providers. Before, only the provider used it. `NODE_EXTRA_CA_CERTS`
+  is set as well, unless the image sets it. This needs the new runner image. See
+  [A private certificate authority](runner-images/README.md#a-private-certificate-authority).
 
 ### Changed
 
@@ -164,6 +173,10 @@ Docker daemon, upgrade all of them before a pool sets `cache_tier`.
   such as `mona-cat_octo`. Before, the underscore made the config fail to load.
 - Host GC in `act` mode empties a cache volume in which a job left a file or a
   symlink named `.garm-trash`. Before, every wipe of that volume was aborted.
+- A repository URL with an empty name, such as `https://github.com/acme/.git`, is
+  rejected. Before, it counted as a repository without a name.
+- A disk reading whose size does not fit in 64 bits is rejected. Before, it could
+  count as negative free space in host GC.
 
 ## [0.3.0] - 2026-12-25
 

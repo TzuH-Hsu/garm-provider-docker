@@ -3,6 +3,7 @@ package hostgc
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -128,7 +129,7 @@ func parseStatLine(line string) (FSReading, error) {
 		nums[i] = n
 	}
 	r := FSReading{Path: f[0], FSID: f[1], BlockSize: nums[0], Blocks: nums[1], Avail: nums[2], Files: nums[3], FreeFiles: nums[4]}
-	if r.BlockSize == 0 || r.Blocks == 0 || r.Avail > r.Blocks || r.FreeFiles > r.Files {
+	if r.BlockSize == 0 || r.Blocks == 0 || r.Avail > r.Blocks || r.FreeFiles > r.Files || r.Blocks > math.MaxInt64/r.BlockSize {
 		return FSReading{}, fmt.Errorf("probe line %q: inconsistent counts", line)
 	}
 	return r, nil

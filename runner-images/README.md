@@ -75,6 +75,7 @@ Always set by the provider:
 | `GARM_DIAG_DIR` | Set when a diagnostic-logs volume is mounted, so the entrypoint owns that directory before dropping privileges. |
 | `GARM_EXTERNALS_SEEDED_MARKER` | Set only when the shared externals volume is mounted. The entrypoint waits for this marker before it starts the runner. |
 | `GARM_JOB_HOOKS` | Always set: `fail`, `warn` or `off`, from the `job_hooks` setting. Read by the [job-started hook](#job-started-hook), not by the entrypoint. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, and the same in lower case | Set when the pool or scale set has a proxy in GARM. The DinD sidecar gets them too. See [A proxy for the runners](../docs/config-reference.md#a-proxy-for-the-runners). |
 
 With npm 11, the `npm_config_` names make every npm or npx call print a harmless "Unknown env config" warning.
 
@@ -97,7 +98,8 @@ Entrypoint tuning, not part of the provider's contract:
 ## Entrypoint steps
 
 1. **Waits.** Wait for `/run/garm/.delivered`, and in DinD modes (`DOCKER_HOST` set) poll `docker info` at the same
-   time. If either fails the other is stopped.
+   time. If either fails the other is stopped. Then install the CA bundle set in GARM, if there is one
+   ([A private certificate authority](#a-private-certificate-authority)).
 2. **Root preparation.** Raise the open-file soft limit to 65536 or the hard limit, whichever is lower (best
    effort). Add the `runner` user to the DinD socket group. Create and chown the mounted cache and diagnostic
    directories, which a fresh named volume mounts as root-owned. Each step does nothing when its variable is unset.
@@ -333,6 +335,42 @@ also gets no [dependency cache](../docs/config-reference.md#dep_cache-dependency
 hook calls the dispatcher, because the provider cannot see that the trust gate still runs. To add a check and keep
 the cache, use a drop-in.
 An image built from another base does not carry the hook until it copies `common/hooks/` and sets the variable.
+
+## A private certificate authority
+
+When GARM has a CA bundle, for the controller or for a set of credentials, the
+provider uses it for its own requests and hands it to the runner. The
+entrypoint installs it in the system's certificate store before the runner
+connects to GitHub, so jobs trust it too. It also sets `NODE_EXTRA_CA_CERTS`,
+because Node.js, which runs JavaScript actions, does not read the system store.
+A value that the image sets for that variable stays. If the bundle cannot be
+installed, the log has a warning and the runner starts without it.
+
+Only certificates are handed over, up to 1 MiB: every job can read them, so
+anything else in the bundle, such as a private key, stays with the provider. A
+tool that brings its own list of CAs, such as Python's `requests`, still needs
+its own setting.
+
+This needs a runner image that is newer than v0.3.0. With an older one, or to
+trust a CA that GARM does not know, build an image that has it:
+
+```dockerfile
+FROM ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:...
+COPY my-ca.crt /usr/local/share/ca-certificates/my-ca.crt
+RUN update-ca-certificates
+ENV NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/my-ca.crt
+```
+
+The file must be PEM and its name must end in `.crt`. Push the image to a
+registry the Docker host can pull from and set it as `runner_image`, pinned by
+digest.
+
+GARM's bundle does not reach two places:
+
+- **A container job** uses its own image, which needs the CA.
+- **Pulls inside DinD.** Add the CA to a copy of the `dind_image` in the same way
+  (`docker:dind` is Alpine and has `update-ca-certificates`), or, for one
+  registry, put it at `/etc/docker/certs.d/<host>/ca.crt` in that image.
 
 ## Build
 

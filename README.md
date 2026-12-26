@@ -235,10 +235,10 @@ provider for my own private repositories, on the first row's setup.
 
 | Setup | Status |
 |---|---|
-| GARM v0.2.2, scale sets, GitHub App, `interface_version` v0.1.0, amd64, Ubuntu 26.04 image, `none` and `privileged-sidecar` | Live-tested with the assets and images of v0.2.19-rc.1, the commit of v0.2.19 |
+| GARM v0.2.2, scale sets, GitHub App, `interface_version` v0.1.0, amd64, Ubuntu 26.04 image, `none` and `privileged-sidecar` | Live-tested with the assets and images of v0.3.0-rc.1, the commit of v0.3.0 |
 | GARM v0.2.1, same setup | Last live-tested on a local build of the v0.2.11 code |
-| Ubuntu 24.04 image, `none` | Live-tested with v0.2.19-rc.1 |
-| Container jobs in `privileged-sidecar` | Live-tested with v0.2.19-rc.1 |
+| Ubuntu 24.04 image, `none` | Live-tested with v0.3.0-rc.1 |
+| Container jobs in `privileged-sidecar` | Live-tested with v0.3.0-rc.1 |
 | DinD image cache (`[dind_cache]`), `privileged-sidecar`, Ubuntu 26.04 image | Live-tested on local builds of the change before it was merged. Later changes to it are unit-tested only, and no published release or runner image with the cache was run. Not tested on a production pool |
 | Go dependency cache (`[dep_cache]`, experimental) and cache trust tiers | Live-tested on an earlier build of the change, on arm64 with the Ubuntu 24.04 image. Not tested: a pull request from a real fork, a real Dependabot run, amd64, the Ubuntu 26.04 image. No published release or runner image with it was run |
 | Host GC rounds, `[host_gc] mode = "log"` (the default) | Live-tested on a local build of the change before it was merged, on the Ubuntu 26.04 image. No published release was run, and `host-gc run` from a timer is not tested |

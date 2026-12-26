@@ -221,6 +221,7 @@ func TestVerifyDepCache(t *testing.T) {
 	if !strings.Contains(log, "dep_cache=mounted") || !strings.Contains(log, "gate=fail") {
 		t.Fatalf("the create did not mount a gated dependency cache:\n%s", log)
 	}
+	t.Run("runner trusts GARM's CA bundle", func(t *testing.T) { verifyCABundle(t, "depcache-a") })
 	t.Run("gate stops untrusted jobs", func(t *testing.T) { verifyDepGateStops(t, lab) })
 	t.Run("runner user cannot change the settings", func(t *testing.T) { verifyDepConf(t) })
 	t.Run("gate passes trusted jobs", func(t *testing.T) { verifyDepGatePasses(t, lab) })
@@ -230,6 +231,19 @@ func TestVerifyDepCache(t *testing.T) {
 	t.Run("damage is redirected", func(t *testing.T) { verifyDepDamage(t, lab) })
 	t.Run("rotation", func(t *testing.T) { verifyDepRotation(t, lab) })
 	t.Run("image without the capability label", func(t *testing.T) { verifyDepUnlabelledImage(t, lab) })
+}
+
+// verifyCABundle checks that the metadata server's self-signed certificate, which GARM's
+// CA bundle holds here, is in the runner's system store and in the runner's environment.
+func verifyCABundle(t *testing.T, name string) {
+	const bundle = "/usr/local/share/ca-certificates/garm/bundle.pem"
+	if out, err := execRunner(name, "openssl", "verify", "-CApath", "/etc/ssl/certs", bundle); err != nil {
+		logs, _ := dockerTry("logs", name)
+		t.Errorf("the system store does not trust the bundle: %v\n%s\n%s", err, out, logs)
+	}
+	if env, err := execRunner(name, "cat", "/proc/1/environ"); err != nil || !strings.Contains(env, "NODE_EXTRA_CA_CERTS="+bundle) {
+		t.Errorf("the runner's environment lacks NODE_EXTRA_CA_CERTS (error %v)", err)
+	}
 }
 
 func verifyDepGateStops(t *testing.T, lab depLab) {
