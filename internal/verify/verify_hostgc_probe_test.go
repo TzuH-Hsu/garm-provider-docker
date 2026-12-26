@@ -22,12 +22,14 @@ const probeHelperImage = "ubuntu:24.04"
 
 // probeDaemonScript mounts a filesystem of type $FS as the daemon's data root and,
 // when $SECOND is set, another one on that directory below it, then starts dockerd.
+// The mount names its type: without one, busybox tries only the filesystems that the
+// host kernel has loaded, and a GitHub-hosted runner has not loaded xfs.
 const probeDaemonScript = `set -e
 apk add -q e2fsprogs xfsprogs
 img() {
   l=$(losetup -f); [ -e "$l" ] || mknod "$l" b 7 "${l#/dev/loop}"
   truncate -s 3G "/var/lib/docker/$1.img"; "mkfs.$FS" -q "/var/lib/docker/$1.img"
-  mkdir -p "$2"; mount -o loop "/var/lib/docker/$1.img" "$2"
+  mkdir -p "$2"; mount -t "$FS" -o loop "/var/lib/docker/$1.img" "$2"
 }
 img a /data
 [ -z "$SECOND" ] || img b "/data/docker/$SECOND"
@@ -92,4 +94,54 @@ func waitForProbeDaemon(t *testing.T, name string) {
 	}
 	logs, _ := dockerTry("logs", "--tail", "20", name)
 	t.Fatalf("the daemon in %s did not start\n%s", name, logs)
+}
+
+// hostGCRoundWait bounds the wait for a detached round. One takes a few seconds; the
+// rest is for a busy daemon.
+const hostGCRoundWait = 60 * time.Second
+
+// TestVerifyHostGCRoundRunsByDefault proves that a call starts a detached host GC round
+// when the config has no [host_gc] block, and that the round finishes: the binary
+// re-executes itself with a hidden argument, and only a real run shows that main
+// dispatches it. The round leaves a result container with its summary (ADR-007).
+func TestVerifyHostGCRoundRunsByDefault(t *testing.T) {
+	controllerID := randControllerID(t)
+	bin := buildProviderBinary(t)
+	imageTag := "garm-hostgc-round-sleep:latest"
+	buildSleepImage(t, imageTag)
+	cfg := noCacheConfig(t, imageTag)
+
+	srv := newMetadataServer(t)
+	defer srv.Close()
+	defer cleanupController(t, controllerID)
+
+	b := bootstrapFor("hostgc-default-01", srv.URL, caBundlePEM(t, srv))
+	if out, code := runProvider(t, bin, cfg, controllerID, "CreateInstance", "", &b); code != 0 {
+		t.Fatalf("CreateInstance exit=%d, want 0; stdout=%s", code, out)
+	}
+
+	// Only a round that ran to its end records its duration: a call that could not start
+	// one writes a result too, with the reason instead.
+	const durationLabel = hostgc.LabelSummaryPrefix + "duration_ms"
+	var results []map[string]string
+	start := time.Now()
+	for time.Since(start) < hostGCRoundWait {
+		results = hostGCResultLabels(t, controllerID)
+		for _, labels := range results {
+			if labels[durationLabel] == "" {
+				continue
+			}
+			summary, _ := hostgc.ResultFields(labels)
+			t.Logf("[host-gc] result found %s after the create; summary: %v", time.Since(start).Round(time.Millisecond), summary)
+			if mode := labels[hostgc.LabelSummaryPrefix+"mode"]; mode != "log" {
+				t.Errorf("[host-gc] the default round ran in mode %q, want log", mode)
+			}
+			if hit := labels[hostgc.LabelSummaryPrefix+"deadline_hit"]; hit != "false" {
+				t.Errorf("[host-gc] the round has deadline_hit=%q, want false", hit)
+			}
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("[host-gc] no result of a finished round within %s; result containers have labels %v", hostGCRoundWait, results)
 }

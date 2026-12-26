@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,7 +35,9 @@ func scriptPath(t *testing.T) string {
 // gitEnv drops every inherited GIT_* variable. A git hook that runs the tests
 // sets GIT_DIR, and the commands below would then change the developer's
 // repository instead of the temporary one. It also ignores the developer's own
-// git config, such as forced tag signing.
+// git config, such as forced tag signing, and turns off the maintenance that git
+// starts in the background after a commit: its lock file comes and goes, which looks
+// like a change to a test that compares a repository's files.
 func gitEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -44,6 +47,7 @@ func gitEnv() []string {
 	}
 	return append(env,
 		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
 		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.invalid",
 		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.invalid")
 }
@@ -159,8 +163,9 @@ func TestInheritedGitEnvironmentIsIgnored(t *testing.T) {
 	if exit != exitOnMain {
 		t.Errorf("exit = %d, want %d\n%s", exit, exitOnMain, out)
 	}
-	if !maps.Equal(before, snapshot(t, other)) {
-		t.Error("the repository named by the inherited GIT_DIR was changed")
+	if after := snapshot(t, other); !maps.Equal(before, after) {
+		t.Errorf("the repository named by the inherited GIT_DIR was changed: files before %q, after %q",
+			slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
 	}
 }
 

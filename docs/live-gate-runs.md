@@ -9,6 +9,10 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
+| [`v0.3.0-rc.1`, host GC on amd64](#v030-rc1-host-gc-on-amd64-2026-12-25), release asset; every case was run by hand | 2026-12-25 | none | not run | not run | not run | not run | not used |
+| [v0.3.0 changes on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), `v0.3.0-rc.1` release asset, also with `--exit-report`; most cases were run by hand, with local provider builds | 2026-12-25 | Ubuntu 24.04 and 26.04, `v0.3.0-rc.1` images, digest-pinned; by hand 24.04 `v0.2.19` with a newer entrypoint | 29 PASS on each | 54 PASS on 24.04, 55 PASS on 26.04, without mirror | 30 PASS | all PASS | d774572 |
+| [`v0.2.19-rc.1`](#release-candidate-v0219-rc1-2026-12-24) release assets | 2026-12-24 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | a1b661a |
+| [`v0.2.18-rc.1`](#release-candidate-v0218-rc1-2026-12-23) release assets; the full-disk and downgrade cases were run by hand | 2026-12-23 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | 6a304e5 |
 | [Host GC, act mode (ADR-007)](#host-gc-act-mode-adr-007-2026-12-22), local provider build of #111 at 4a05368; the host GC cases were run by hand | 2026-12-22 | Ubuntu 26.04, `v0.2.17` image, digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 4a05368 |
 | [Host GC, log mode (ADR-007)](#host-gc-log-mode-adr-007-2026-12-08-to-2026-12-09), local provider build of #110 at 2930558 with Go 1.27.4; the host GC cases were run by hand | 2026-12-08 to 2026-12-09 | Ubuntu 26.04, `v0.2.14` image, digest-pinned | 28 PASS | 59 PASS, with mirror | 30 PASS | all PASS | 2930558 |
 | [DinD image cache (ADR-006)](#dind-image-cache-adr-006-2026-12-06-to-2026-12-07), local provider builds of `feat/dind-slot-trust` from 7c99dfd to 2d0a498 and runner image built from 7c99dfd; the cache cases were dispatched by hand | 2026-12-06 to 2026-12-07 | Ubuntu 26.04, not digest-pinned | not run | 59 PASS, with mirror, without the cache | not run | all PASS | 7c99dfd |
@@ -65,10 +69,244 @@ compare only between runs of the same revision:
   a regression check with the same build. 4a05368 is the last head of #111,
   merged as 45e74aa. No published release asset was run; the runner image was
   the published `v0.2.17` image.
-- The Ubuntu 24.04 image has not been gated since `v0.2.3`.
+- The `v0.3.0-rc.1` run on amd64 used the provider binary by hand, against a
+  second Docker daemon. It ran no job and no step of the script, so it has no
+  counts.
+- The arm64 run is the first with the disk probe check, one PASS more in `none`.
+  In two of the runs on 24.04, `--dind` and `--pool --non-jit`, that check was
+  skipped, because the newest probe result was older than the binary.
+- `v0.2.18-rc.1` and `v0.2.19-rc.1` ran as the draft assets and images of the
+  release candidates. The final releases were built again from the same commits,
+  so their files and image digests differ. `v0.2.18-rc.1` is also the first gate
+  of the Ubuntu 24.04 image since `v0.2.3`.
 
 After the records come the [known upstream issue](#known-upstream-issue) they
 refer to and [what is still unverified](#still-unverified).
+
+## `v0.3.0-rc.1`: host GC on amd64, 2026-12-25
+
+The disk probe of host GC
+([#137](https://github.com/TzuH-Hsu/garm-provider-docker/pull/137)), host GC on a
+full disk, and a downgrade to `v0.2.19` have been run by hand on an amd64 host with
+the draft release asset of `v0.3.0-rc.1`, on 2026-12-25. No job ran. The runs with
+real jobs for this version are those
+[on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25).
+
+**Environment**
+
+- Provider: the candidate's `linux_amd64` release asset, sha256
+  `eef80b73c0f080f69539481a0953a91db63823a2ff7b84e4a0a370e186707ef1`, with its
+  checksum and signature verified. It was invoked by hand with a made-up controller
+  ID, without GARM.
+- A second Docker daemon on the host, in its own network namespace, with the
+  classic overlay2 image store on XFS loopback disks of 6 GB.
+
+**Results**
+
+| Case | Result |
+|---|---|
+| Layers and volumes on one disk | One reading, `both.*`; no `volumes.*` or `layers.*` |
+| Layers on a second disk | `volumes.*` with `counts=yes` and `layers.*` with `counts=advisory`; no `both.*` |
+| One disk with `overlay2.size=2G` | Two readings. `layers.*` gives the 2 GiB limit of one container, not the disk. It is `advisory`, so it does not set the pressure level |
+| Act mode, no free space | The round exits 3 with the daemon's `no space left on device`. No container, volume or image was created or removed, and `ListInstances` still works |
+| After space is freed | The next round has a fresh probe and `pressure=none` |
+| `v0.2.19` on the records of `v0.3.0-rc.1` | `host-gc status` and `ListInstances` work. The next round of `v0.2.19` was not shown to probe again, see below |
+| A copy of a working `v0.2.19` config, which sets no `extra_env` | Accepted without a warning |
+
+- **`overlay2.size`.** This is why `layer_filesystem = "use"` is only for hosts
+  without a per-container size limit: the reading would be of that limit.
+- **Deviation.** The old version's round came 4 minutes after the last probe, inside
+  the 5 minutes in which this config reuses a result. So it did not show a fresh
+  probe by the old version. The case was repeated with a longer wait
+  [on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), where it did.
+- **Not run.** Real jobs with the `linux_amd64` asset and the amd64 runner images,
+  and the round above with a longer wait on amd64.
+
+## v0.3.0 changes on an arm64 host, 2026-12-25
+
+The changes in v0.3.0 have been run against a live GARM and GitHub on an arm64
+host, on 2026-12-25. This is the first recorded run on arm64. It covers runner
+exit reports ([#134](https://github.com/TzuH-Hsu/garm-provider-docker/pull/134)),
+log retention, config checks, `extra_env` and teardown
+([#136](https://github.com/TzuH-Hsu/garm-provider-docker/pull/136)), the host GC
+disk probe ([#137](https://github.com/TzuH-Hsu/garm-provider-docker/pull/137)),
+and `job_hooks` set in the provider config.
+
+The run had two parts:
+
+- **The script**, at d774572
+  ([#163](https://github.com/TzuH-Hsu/garm-provider-docker/pull/163)): `none`,
+  `--dind` and `--exit-report`, each on a scale set, and `--pool --non-jit` on a
+  temporary pool, with the Ubuntu 24.04 image; `none` and `--dind` also with the
+  Ubuntu 26.04 image.
+- **Cases run by hand.** Each was a scale set or pool made by hand and, where it
+  needed one, a job of a small workflow in the test repository.
+
+**Environment**
+
+- GARM v0.2.2 in a container, without a webhook; provider `interface_version`
+  v0.1.0.
+- Docker Engine 29.9.0, arm64, kernel 7.0, the classic overlay2 image store, in
+  a privileged Docker container on Docker Desktop for Mac with 3 GB of memory.
+- The script ran in release mode with the published `v0.3.0-rc.1` files: the
+  `linux_arm64` provider binary (`8b1283cf...`, given as `LOCAL_PROVIDER_BIN`
+  after its checksum was verified) and the runner images, pinned by digest:
+  `garm-runner-noble` (`775f8564...`) and `garm-runner-resolute`
+  (`4912fae2...`). The DinD image was `docker:dind` (`2e5afaf0...`).
+- Provider, by hand: a local build of the three pull requests merged together, and
+  for the last log retention case and later ones a build with the fix below. Apart
+  from comments, its code is that of `main` at 771574d. The `job_hooks` cases used
+  the `linux_arm64` release asset of `v0.3.0-rc.1`, with its checksum verified.
+- Runner image, by hand: `garm-runner-noble:v0.2.19` (Ubuntu 24.04, arm64) with
+  the entrypoint of the changes under test. Its hook files are those of `main`.
+- Downgrade case: the `linux_arm64` release asset of `v0.3.0-rc.1` and a local
+  build of the `v0.2.19` tag, invoked by hand with a made-up controller ID.
+
+**Results of the script**
+
+| Variant | Image | `verify` | Jobs | `postjob` |
+|---|---|---|---|---|
+| `none` | Ubuntu 24.04 | 29 PASS, with the disk probe reported as `both` | succeeded | 2 PASS |
+| `--dind`, without a registry mirror | Ubuntu 24.04 | 54 PASS; the disk probe check was skipped | both succeeded, including the container job | 2 PASS |
+| `none` | Ubuntu 26.04 | 29 PASS, with the disk probe reported as `both` | succeeded | 2 PASS |
+| `--dind`, without a registry mirror | Ubuntu 26.04 | 55 PASS, with the disk probe reported as `both` | both succeeded, including the container job | 2 PASS |
+| `--pool --non-jit` | Ubuntu 24.04 | 30 PASS; the disk probe check was skipped | succeeded | 2 PASS, after the pool was deleted |
+| `--exit-report` | Ubuntu 24.04 | 3 PASS: the exit code and last output in GARM, and the same exit in the provider's log | none needed | skipped by design |
+
+The first job on `none` with Ubuntu 24.04 failed in `pnpm/action-setup`: a case run by hand had left
+a directory of another user in the repository's pnpm cache volume. With its owner
+corrected, the job succeeded.
+
+On the non-JIT pool, GARM had not deleted the finished runner after 120 seconds.
+This is the known limitation that the script names: GARM reports status only for
+JIT runners. Removing the runner through GARM cleaned everything up.
+
+**Results by hand**
+
+| Case | Result |
+|---|---|
+| Runner exits before it listens for jobs, scale set and pool | GARM got `exited with code 7` and the last output about 3 seconds after the exit; the status stayed `installing`. GARM replaced the runner, with never more than one at a time |
+| Runner exits after the status timeout | the timeout message first, then the exit about 4 seconds after it happened |
+| Runner deleted while it starts | no exit was reported, and the watcher ended within 7 seconds |
+| DinD sidecar stopped while the runner starts | the runner ended with code 1 and GARM got the reason, the Docker daemon readiness timeout |
+| Jobs on a scale set and on a pool, also after a status timeout | succeeded; no exit was reported |
+| Unknown config keys | one warning per create, with the count and the names; none on list and delete |
+| Reserved `PYTHONPATH` in `extra_env` | every create failed and named the variable; no container or network was left, and another scale set kept working |
+| Log retention during a job | with 7 days and, after the fix below, with 0 days: the job succeeded and its log on GitHub was complete |
+| Volumes and image layers on one disk | reported once, as `both`, in every round |
+| Volumes and image layers on two disks | reported as `volumes` and `layers`, in both rounds |
+| `v0.2.19` on the host GC records of `v0.3.0-rc.1`, without GARM | `host-gc status` and `ListInstances` work. Its next round, more than 9 minutes later, probed the disk again and ended with `pressure=none`. It reported the one disk as `volumes` and `layers`, which #137 changes to `both` |
+| DinD image cache | the second job reused the slot's images |
+
+`job_hooks` in the provider config, on scale sets, with a 0-byte `pnpm` placed in
+the repository's pnpm cache volume:
+
+| Config | `extra_specs` | Store | Result |
+|---|---|---|---|
+| unset (default `fail`) | none | damaged | job failed at `Set up runner` with the error annotations |
+| `warn` | none | damaged | job succeeded with the warning annotation |
+| `off` | none | damaged | job succeeded with no annotation |
+| `off` | `{"job_hooks":"fail"}` | damaged | job failed at `Set up runner`: the pool's value wins |
+| unset | none | planted file removed | job succeeded with no annotation |
+
+- **Found and fixed.** With `retention_days = 0`, a cleanup during a job deleted
+  log files that the runner had not uploaded yet, and the job's log was missing
+  on GitHub. v0.2.19 does the same. The fix is part of #136: files in the
+  runner's upload folders are now kept for at least 6 days.
+- **GARM restarted in its container.** The status watcher ends with it, as
+  [the config reference](config-reference.md) says, and the runner's status
+  stayed `installing`.
+- **Not run.** The registry mirror check of the script, DinD under
+  Sysbox, webhooks, and the disk probe while a job writes heavily: that job ran
+  out of the test daemon's 3 GB of memory.
+
+## Release candidate `v0.2.19-rc.1`, 2026-12-24
+
+The [live gate](live-gate.md) has been run end to end against a live GARM with
+the draft release assets of `v0.2.19-rc.1`, on 2026-12-24. `v0.2.19` was
+tagged on the same commit, a1b661a. This run covers the repaired runner images
+([#145](https://github.com/TzuH-Hsu/garm-provider-docker/pull/145)): `npm` and
+`npx` in the runner's bundled Node. The provider's code is that of `v0.2.18`, so
+its full-disk and downgrade cases were not repeated.
+
+**Environment**
+
+- GARM v0.2.2 (scale-set dispatch, no webhook); provider `interface_version`
+  v0.1.0.
+- Docker Engine 29.10.2, amd64.
+- Provider: the candidate's `linux_amd64` release asset, sha256
+  `1a466784b8ef0eb738fac5ce64b831ddf4a82e17a3be51c3d7ce75486d311b4a`, with its
+  checksum and signature verified.
+- Runner images, digest-pinned, with actions/runner 2.339.1:
+  - `ghcr.io/tzuh-hsu/garm-runner-noble@sha256:16aff931b8699ec1ae52e168d6c14ba78093bfab515a4e71113470514695dcba`
+  - `ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:ddfca07a0265744bed77ed24d1dddb54905655bb5b63e91e61a6c76e380102f9`
+- DinD image `docker:dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c`
+  and a Docker Hub pull-through mirror.
+
+**Results**
+
+| Variant | `verify` | GitHub jobs | `postjob` |
+|---|---|---|---|
+| Ubuntu 24.04, `none` | 28 PASS, 0 FAIL | succeeded, with `actions/setup-node` and then `pnpm/action-setup` | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `none` | 28 PASS, 0 FAIL | succeeded, with `pnpm/action-setup` on the bundled `npm` | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--dind` + registry mirror | 59 PASS, 0 FAIL | the job and the container job succeeded, with `pnpm/action-setup` on the bundled `npm` | 2 PASS, 0 FAIL |
+
+- **Logs.** The provider log has no errors.
+- **Not run.** `--pool --non-jit`. Host GC was `off` in the gate entry's config.
+
+## Release candidate `v0.2.18-rc.1`, 2026-12-23
+
+The [live gate](live-gate.md) has been run end to end against a live GARM with
+the draft release assets of `v0.2.18-rc.1`, on 2026-12-23. `v0.2.18` was
+tagged on the same commit, 6a304e5. This run covers the new runner version,
+2.339.1 ([#142](https://github.com/TzuH-Hsu/garm-provider-docker/pull/142)), and
+the warning about a disk that is too full for host GC to run
+([#141](https://github.com/TzuH-Hsu/garm-provider-docker/pull/141)).
+
+**What this run missed.** The runner images of this candidate and of `v0.2.18`
+have no `npm` in the runner's bundled Node, so `pnpm/action-setup` fails there in
+a job that has not set up Node.js. No job of this gate used that action. `v0.2.19`
+repairs the images, and the gate's jobs have run the action since then.
+
+**Environment**
+
+- GARM v0.2.2 (scale-set dispatch, no webhook); provider `interface_version`
+  v0.1.0.
+- Docker Engine 29.10.2, amd64.
+- Provider: the candidate's `linux_amd64` release asset, sha256
+  `cfaa4406407e825b52f71479eda34cca9d87f9ce67d75efc2dc010d5495cac2e`, with its
+  checksum and signature verified.
+- Runner images, digest-pinned, with actions/runner 2.339.1:
+  - `ghcr.io/tzuh-hsu/garm-runner-noble@sha256:0da368ab8c57c35d3f54ac6cc7559fef87ab7363a92d972c8501370ec23c1466`
+  - `ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:7d5bcf0390f9af48823a7ad3adb6a34657c02cbc28875ce90c7c24dac18a8ace`
+- DinD image `docker:dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c`
+  and a Docker Hub pull-through mirror.
+- For the full disk: a second daemon with the classic image store and its data on
+  a 6 GiB XFS loop filesystem, as in the
+  [act mode run](#host-gc-act-mode-adr-007-2026-12-22).
+
+**Results**
+
+| Variant | `verify` | GitHub jobs | `postjob` |
+|---|---|---|---|
+| Ubuntu 24.04, `none` | 28 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `none` | 28 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--dind` + registry mirror | 59 PASS, 0 FAIL | the job and the container job succeeded | 2 PASS, 0 FAIL |
+
+The log of every job shows the job-started hook and runner 2.339.1.
+
+| Case, provider run by hand | Result |
+|---|---|
+| Completely full disk, `mode = "log"` and `mode = "act"` with `refuse` | `host-gc run` exits 3 with the warning and its advice, and a create gives the same warning. The create fails and leaves nothing, and `ListInstances` still exits 0 |
+| The same disk with space again | a new round runs and creates get past the disk check |
+| Downgrade to `v0.2.17` | with `mode = "log"`, the config and a DinD spec pass its validation, and `ListInstances` exits 0. A wipe's tombstone and the cache volumes stay |
+
+- **A wrong check.** The first full-disk pass ran in log mode, but one check
+  after it expected the `reclaim=tried` of an act round and failed. The pass in
+  act mode is the one that this check fits, and it passed.
+- **Logs.** The provider log of the GARM runs has no errors.
+- **Not run.** `--pool --non-jit`, and host GC act mode under real jobs: host GC
+  was `off` in the gate entry's config.
 
 ## Host GC, act mode (ADR-007), 2026-12-22
 
@@ -1174,19 +1412,11 @@ race and the stall entirely; it is in GARM v0.2.2.
 
 ## Still unverified
 
-- The Ubuntu 24.04 runner image with `v0.2.4` or `v0.2.5` (it was gated with
-  `v0.2.3`; both releases rebuilt it).
 - Published ports on the runner's `localhost` under `sysbox-runc`, whose
   sidecar keeps its own network namespace (ADR-001, 2026-10-12 amendment).
-- A published runner image that has the #85 entrypoint change. The `950607f`
-  run used an image built locally from the checkout.
-- An arm64 host.
-- The job-started hook on the Ubuntu 24.04 image, which copies the same hook
-  files but was not built or run at 85c5542.
-- `job_hooks` set in the provider config rather than in `extra_specs`, and
-  `off` through GARM (it ran only directly in the image).
-- A pnpm store damaged by a real pnpm run rather than a planted file, the hook
-  under the DinD modes, and a published runner image that carries the hook.
+- The registry mirror check of `scripts/live-gate.sh` on an arm64 host.
+- A pnpm store damaged by a real pnpm run rather than a planted file, and the
+  hook finding a damaged store under the DinD modes.
 - What a pool with an invalid `job_hooks` does when it creates a runner on
   GARM v0.2.1, which does not call `ValidatePoolInfo`.
 - Webhook-driven pool dispatch, and a pool on a JIT provider entry. The pool at
@@ -1203,11 +1433,6 @@ race and the stall entirely; it is in GARM v0.2.2.
   The act mode run used made-up controllers and invoked the binary by hand.
 - Disk pressure and a full disk with the containerd image store. The act mode
   run filled a daemon with the classic image store.
-- The warning about a full disk that stops host GC (#141) on a real full disk.
-- Runner images with actions/runner 2.339.1 (#142), including the job-started
-  hook.
-- Host GC detecting image layers and volumes on one filesystem (`both`); see
-  the ADR-007 run's bugs.
 - Host GC rounds on a slow disk, across a runner image
   upgrade or a flavor change, and `host-gc run` from a timer as the user GARM
   runs as.
