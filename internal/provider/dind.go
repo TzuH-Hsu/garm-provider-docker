@@ -16,11 +16,11 @@ import (
 // container ID. The runner must already be running and the dind image present. In
 // privileged-sidecar mode the sidecar joins runnerID's network namespace, so a port the
 // inner daemon publishes is reachable on the runner's 127.0.0.1; in sysbox-runc mode it
-// keeps its own namespace on the job network (ADR-001). storageDriver and
-// dindMemoryBytes are the values resolved from extra_specs. externalsVolume may be
+// keeps its own namespace on the job network (ADR-001). storageDriver, dindMemoryBytes
+// and dindNanoCPUs are the values resolved from extra_specs. externalsVolume may be
 // empty. root is the data root prepareDindDataRoot chose: a leased slot or a per-job
 // dind-state volume (ADR-006).
-func (p *Provider) startDindSidecar(ctx context.Context, identity spec.AllocationIdentity, nonce, dindMode, storageDriver string, dindMemoryBytes int64, createdAt time.Time, runnerID, externalsVolume string, root dindDataRoot) (string, error) {
+func (p *Provider) startDindSidecar(ctx context.Context, identity spec.AllocationIdentity, nonce, dindMode, storageDriver string, dindMemoryBytes, dindNanoCPUs int64, createdAt time.Time, runnerID, externalsVolume string, root dindDataRoot) (string, error) {
 	instanceName := identity.InstanceName
 
 	privileged, runtime, err := spec.DindRuntimeSelection(dindMode)
@@ -46,6 +46,7 @@ func (p *Provider) startDindSidecar(ctx context.Context, identity spec.Allocatio
 		Image:         p.cfg.DindImage,
 		Labels:        labels,
 		MemoryBytes:   dindMemoryBytes,
+		NanoCPUs:      dindNanoCPUs,
 		StorageDriver: storageDriver,
 		// Config-only, never extra_specs.
 		RegistryMirrors:       p.cfg.RegistryMirrors,

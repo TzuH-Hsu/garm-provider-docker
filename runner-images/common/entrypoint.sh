@@ -486,6 +486,13 @@ own_runner_dir_as_runner() {
 # only when RUN_AS_ROOT=true is set deliberately does it run as root with
 # RUNNER_ALLOW_RUNASROOT=1. Fails CLOSED when gosu is missing.
 #
+# The first argument is the registration token; the rest go to config.sh. The
+# token is set in the environment of that command and its children, where the
+# runner reads it in place of --token and masks it in its logs. The entrypoint's
+# own environment never has it. It must not be an argument: any
+# user of the Docker host can read a process's command line, but only root and a
+# user with the same UID and GID can read its environment.
+#
 # config.sh runs BACKGROUNDED, with the function then `wait`-ing on it,
 # rather than as a plain foreground command — deliberately: bash only acts on
 # a trapped signal (the HUP/INT/TERM traps install_non_jit_registration sets
@@ -497,15 +504,16 @@ own_runner_dir_as_runner() {
 # empirically against bash 3.2 and 5.3 — this is not version-specific).
 # `wait`'s own exit status becomes run_config_sh's return value unchanged.
 run_config_sh() {
-  local pid
+  local token="$1" pid
+  shift
   if [[ "${RUN_AS_ROOT:-false}" == "true" ]]; then
     log "RUN_AS_ROOT=true: running config.sh as $(id -un) with RUNNER_ALLOW_RUNASROOT=1"
-    RUNNER_ALLOW_RUNASROOT=1 ./config.sh "$@" &
+    RUNNER_ALLOW_RUNASROOT=1 ACTIONS_RUNNER_INPUT_TOKEN="${token}" ./config.sh "$@" &
     pid=$!
   else
     require_gosu
     log "running config.sh as ${RUNNER_USER} via gosu"
-    gosu "${RUNNER_USER}" ./config.sh "$@" &
+    ACTIONS_RUNNER_INPUT_TOKEN="${token}" gosu "${RUNNER_USER}" ./config.sh "$@" &
     pid=$!
   fi
   wait "${pid}"
@@ -607,7 +615,7 @@ scrub_non_jit_credentials_on_signal() {
 # the file is gone before any job runs: jobs run as the file's owner, and the
 # token would let one register further runners in the scope. The token then
 # lives only in a local, unexported shell variable and, while config.sh runs
-# (before any job starts), in config.sh's argument list. config.sh writes
+# (before any job starts), in config.sh's environment. config.sh writes
 # .runner/.credentials/.credentials_rsaparams into the install dir normally;
 # ONLY after it SUCCEEDS are those files moved onto the tmpfs and replaced with
 # symlinks (move_non_jit_credentials_to_tmpfs), so steady-state credentials are
@@ -653,7 +661,6 @@ install_non_jit_registration() {
   local args=(
     --unattended
     --url "${url}"
-    --token "${token}"
     --name "${RUNNER_NAME:?RUNNER_NAME is required}"
     --work "${RUNNER_WORKDIR:-_work}"
     --disableupdate
@@ -666,7 +673,7 @@ install_non_jit_registration() {
   own_runner_dir_as_runner
 
   log "registering runner via config.sh (non-JIT)"
-  run_config_sh "${args[@]}"
+  run_config_sh "${token}" "${args[@]}"
   # config.sh SUCCEEDED (set -e would have exited into the EXIT-trap scrub
   # otherwise): relocate the generated credentials onto the tmpfs and symlink
   # them, so steady-state credentials are tmpfs-resident like the JIT path.

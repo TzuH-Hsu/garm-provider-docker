@@ -10,7 +10,7 @@
 # manifest, so the multi-platform build in images.yml resolves the right image
 # per architecture:
 #   docker buildx imagetools inspect myoung34/github-runner:ubuntu-noble
-FROM myoung34/github-runner:ubuntu-noble@sha256:4d2303edec973c741d5608139dd4ac2a73f4da0d37d52b1429928e26a1c05fcc
+FROM myoung34/github-runner:ubuntu-noble@sha256:9f4f9de98801f44c55e937764033e3e2bcc342ae657b2cb49a203c524cfa902d
 
 # garm.docker/os-release is read by the provider at create time and keys the
 # persistent toolcache and pnpm store volumes: contents built on one Ubuntu

@@ -86,7 +86,7 @@ func TestExampleMinimalUsesDocumentedDefaults(t *testing.T) {
 
 // TestExampleFullMatchesDocumentedDefaults asserts that each field
 // config.full.toml marks as its default equals the default in code. Values the
-// example overrides on purpose (runner_memory, dind_image, flavors,
+// example overrides on purpose ([resources], dind_image, flavors,
 // extra_specs.allowed_env) are not checked.
 func TestExampleFullMatchesDocumentedDefaults(t *testing.T) {
 	cfg, err := Load("../../examples/config.full.toml")

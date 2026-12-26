@@ -125,10 +125,12 @@
     "resources": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Container memory limits. No cpu or pids limits by design (ADR-005).",
+      "description": "Container memory and CPU limits. No pids limits by design (ADR-005).",
       "properties": {
         "runner_memory": { "type": "string", "description": "Runner memory ceiling as a human byte size (e.g. \"8GiB\"). Empty means unlimited. Bounds extra_specs.runner_memory." },
-        "dind_memory": { "type": "string", "description": "DinD sidecar memory ceiling. Bounds extra_specs.dind_memory." }
+        "dind_memory": { "type": "string", "description": "DinD sidecar memory ceiling. Bounds extra_specs.dind_memory." },
+        "runner_cpus": { "type": "string", "description": "Runner CPU ceiling as a quoted decimal number of CPUs (e.g. \"2\" or \"1.5\"), at least 0.01 and at most nine decimals. A hard cap, Docker's --cpus. Empty or \"0\" means unlimited. The daemon refuses to create a container with more CPUs than the host has. Bounds extra_specs.runner_cpus." },
+        "dind_cpus": { "type": "string", "description": "DinD sidecar CPU ceiling, shared by the containers a job starts in it. Bounds extra_specs.dind_cpus." }
       }
     },
     "network": {
@@ -149,6 +151,8 @@
         "properties": {
           "runner_memory": { "type": "string", "description": "Per-flavor runner memory ceiling override." },
           "dind_memory": { "type": "string", "description": "Per-flavor dind memory ceiling override." },
+          "runner_cpus": { "type": "string", "description": "Per-flavor runner CPU ceiling override. \"0\" removes the limit that [resources] sets." },
+          "dind_cpus": { "type": "string", "description": "Per-flavor dind CPU ceiling override. \"0\" removes the limit that [resources] sets." },
           "runner_image": { "type": "string", "description": "Per-flavor runner image override, digest-pinned under the same rule as top-level runner_image." }
         }
       }

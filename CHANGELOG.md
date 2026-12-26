@@ -10,8 +10,27 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Security
+
+- On pools with `disable_jit_config`, the runner image passed the registration
+  token to the runner's `config.sh` as a command-line argument, which every local
+  user of the Docker host could read for the seconds that registration takes. The
+  token can register more runners in the same scope while it is valid. It is now
+  passed in that process's environment, which only root and a user with the
+  runner's UID and GID can read. Pools with just-in-time configuration, the
+  default, and scale sets never used this token. Low severity: it takes a local
+  account on the host. If you use such pools, update the runner image.
+
 ### Added
 
+- Optional CPU limits: `runner_cpus` and `dind_cpus` in `[resources]` and
+  `[flavors.<name>]`, as quoted numbers such as `"2"` or `"1.5"`. They are hard
+  caps, like Docker's `--cpus`, and the ceilings for the new `extra_specs` keys
+  of the same names. Unset means unlimited, as before. `nproc` in a job still
+  shows every core of the host, so set the parallelism of build tools yourself.
+  Remove the keys from every pool's `extra_specs` before you downgrade: an older
+  provider rejects them. See
+  [CPU limits](docs/config-reference.md#cpu-limits).
 - An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
   1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
   rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
@@ -79,9 +98,6 @@ Earlier versions are described on the
 - A create whose GARM metadata URL breaks the provider's rule (`https`, or
   `http` to a loopback address) now fails at once. Before, it failed only after
   the image pulls.
-- `[cache] toolcache_path` and `pnpm_store_path` may no longer be at, inside or
-  around `/opt/garm` or `/etc/garm`, where the runner images keep the job-started
-  hook and its settings. Such a config fails to load.
 - The runner images' job-started dispatcher runs `job-started.d` drop-ins
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
@@ -134,8 +150,6 @@ Earlier versions are described on the
   default entries are not affected. This needs the new runner image.
 - `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
   such as `mona-cat_octo`. Before, the underscore made the config fail to load.
-- Host GC in `act` mode empties a cache volume in which a job left a file or a
-  symlink named `.garm-trash`. Before, every wipe of that volume was aborted.
 
 ## [0.3.0] - 2026-12-25
 

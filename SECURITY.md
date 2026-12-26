@@ -79,9 +79,9 @@ These are documented and are not vulnerabilities by themselves:
   Enable the cache only on pools
   whose jobs are all trusted; see the
   [config reference](docs/config-reference.md#dind_cache-dind-image-cache).
-- Runner and DinD containers have no CPU or PID limits, and memory limits only
-  when the operator sets them (`[resources]`). One job can slow down or starve
-  the other jobs on the host.
+- Runner and DinD containers have memory and CPU limits only when the operator
+  sets them (`[resources]`), and never PID limits. Without them, one job can slow
+  down or starve the other jobs on the host.
 
 The README's [security section](README.md#security-and-trust-boundary) and
 [ADR-001](docs/adr/ADR-001-dind-strategy.md) explain the trust model. This
