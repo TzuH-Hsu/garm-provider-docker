@@ -155,6 +155,10 @@ Earlier versions are described on the
   such as `mona-cat_octo`. Before, the underscore made the config fail to load.
 - Host GC in `act` mode empties a cache volume in which a job left a file or a
   symlink named `.garm-trash`. Before, every wipe of that volume was aborted.
+- A repository URL with an empty name, such as `https://github.com/acme/.git`, is
+  rejected. Before, it counted as a repository without a name.
+- A disk reading whose size does not fit in 64 bits is rejected. Before, it could
+  count as negative free space in host GC.
 
 ## [0.3.0] - 2026-12-25
 

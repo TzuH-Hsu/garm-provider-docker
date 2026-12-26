@@ -94,9 +94,14 @@ func ParseEntity(repoURL string) (Entity, error) {
 	}
 
 	segments := strings.Split(path, "/")
+	for _, s := range segments {
+		if strings.TrimSpace(s) == "" {
+			return Entity{}, fmt.Errorf("repo_url %q has an empty path segment", repoURL)
+		}
+	}
 
 	if segments[0] == "enterprises" {
-		if len(segments) != 2 || segments[1] == "" {
+		if len(segments) != 2 {
 			return Entity{}, fmt.Errorf("repo_url %q is not a valid enterprise URL", repoURL)
 		}
 		return Entity{Scope: EntityEnterprise, Enterprise: segments[1]}, nil
