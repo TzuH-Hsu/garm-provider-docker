@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -387,6 +388,31 @@ func TestDependencyCacheEvictedBeforePinFailsClosed(t *testing.T) {
 	}
 	if _, err := p.CreateInstance(context.Background(), depBootstrap("dep-evict", srv.URL, "")); err == nil {
 		t.Fatal("CreateInstance succeeded although its deps volume was removed before the pin")
+	}
+}
+
+// A tag that moves after the provider checked the image for the trust gate must not
+// give the volume to the image it points at now.
+func TestDependencyCacheRunnerImageMovedFailsClosed(t *testing.T) {
+	srv := newJITMetadataServer(t)
+	defer srv.Close()
+	p, fake, _ := newDepCacheProvider(t)
+	fake.CreateHook = func() {
+		if len(cacheVolsByKind(t, fake, spec.CacheKindDeps)) > 0 {
+			fake.ImageIDs = map[string]string{depCacheTestImage: "sha256:moved"}
+		}
+	}
+
+	fake.StartErr = errors.New("the unchecked runner was started")
+	fake.StartErrContainerName = spec.RunnerContainerName("dep-moved")
+
+	_, err := p.CreateInstance(context.Background(), depBootstrap("dep-moved", srv.URL, ""))
+
+	if err == nil || !strings.Contains(err.Error(), "the runner image changed during the create") {
+		t.Errorf("CreateInstance = %v, want it to refuse the moved image", err)
+	}
+	if _, err := fake.ContainerInspect(context.Background(), spec.RunnerContainerName("dep-moved")); err == nil {
+		t.Error("the runner of the moved image is still there")
 	}
 }
 

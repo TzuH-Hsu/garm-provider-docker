@@ -153,7 +153,7 @@ func TestBuildRunnerContainerDisablesIPv6(t *testing.T) {
 }
 
 func TestNamedWorkspaceMount(t *testing.T) {
-	m := NamedWorkspaceMount("test-instance-01-workspace")
+	m := NamedWorkspaceMount("test-instance-01-workspace", nil)
 	if m.Type != mount.TypeVolume {
 		t.Errorf("Type = %q, want volume", m.Type)
 	}
@@ -222,6 +222,19 @@ func TestBuildRunnerContainerMemoryLimit(t *testing.T) {
 	})
 	if host.Resources.Memory != 512<<20 {
 		t.Errorf("Memory = %d, want %d", host.Resources.Memory, 512<<20)
+	}
+}
+
+func TestBuildContainersCPULimit(t *testing.T) {
+	for _, nanoCPUs := range []int64{0, 1_500_000_000} {
+		_, runner := BuildRunnerContainer(RunnerContainerSpec{Image: "x", NanoCPUs: nanoCPUs})
+		if runner.Resources.NanoCPUs != nanoCPUs {
+			t.Errorf("runner NanoCPUs = %d, want %d", runner.Resources.NanoCPUs, nanoCPUs)
+		}
+		_, dind := BuildDindContainer(DindContainerSpec{Image: "x", NanoCPUs: nanoCPUs})
+		if dind.Resources.NanoCPUs != nanoCPUs {
+			t.Errorf("sidecar NanoCPUs = %d, want %d", dind.Resources.NanoCPUs, nanoCPUs)
+		}
 	}
 }
 

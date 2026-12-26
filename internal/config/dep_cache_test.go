@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -92,7 +93,9 @@ func TestLoadDepCacheValidation(t *testing.T) {
 		{name: "path root", body: act + on + `path = "/"`, wantErr: "path"},
 		{name: "path inside toolcache_path", body: act + on + `path = "/opt/hostedtoolcache/deps"`, wantErr: "toolcache_path"},
 		{name: "path equal to toolcache_path", body: act + on + `path = "/opt/hostedtoolcache"`, wantErr: "toolcache_path"},
-		{name: "path containing toolcache_path", body: act + on + `path = "/opt"`, wantErr: "toolcache_path"},
+		{name: "path containing toolcache_path", body: act + "[cache]\ntoolcache_path = \"/srv/tools\"\n" + on + `path = "/srv"`, wantErr: "toolcache_path"},
+		{name: "path hiding the job hooks", body: act + on + `path = "/opt/garm/hooks"`, wantErr: "/opt/garm"},
+		{name: "path with a tab", body: act + on + `path = "/opt/dep\tcache"`, wantErr: "control characters"},
 		{name: "path inside pnpm_store_path", body: act + on + `path = "/opt/pnpm-store/deps"`, wantErr: "pnpm_store_path"},
 		{name: "path in the work directory", body: act + on + `path = "/actions-runner/_work/deps"`, wantErr: "path"},
 		{name: "path in the home directory", body: act + on + `path = "/home/runner/.cache"`, wantErr: "home"},
@@ -264,5 +267,36 @@ func TestDepCacheTrustedEventsAllowlistParity(t *testing.T) {
 		if (loadErr == nil) != want || res.Valid() != want {
 			t.Errorf("%s: loader accepts = %v, schema accepts = %v, want %v", e, loadErr == nil, res.Valid(), want)
 		}
+	}
+}
+
+// TestActorSchemaPatternsMatchTheLoader fails when the actor format changes in the
+// loader but not in both tables of the published schema, or the other way round.
+func TestActorSchemaPatternsMatchTheLoader(t *testing.T) {
+	type array struct {
+		Items struct {
+			Pattern string `json:"pattern"`
+		} `json:"items"`
+	}
+	type table struct {
+		Properties struct {
+			UntrustedActors array `json:"untrusted_actors"`
+		} `json:"properties"`
+	}
+	var schema struct {
+		Properties struct {
+			DindCache table `json:"dind_cache"`
+			DepCache  table `json:"dep_cache"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(JSONSchema()), &schema); err != nil {
+		t.Fatalf("failed to decode the schema: %v", err)
+	}
+	want := dindCacheActorPattern.String()
+	if got := schema.Properties.DindCache.Properties.UntrustedActors.Items.Pattern; got != want {
+		t.Errorf("schema pattern of [dind_cache].untrusted_actors = %q, loader uses %q", got, want)
+	}
+	if got := schema.Properties.DepCache.Properties.UntrustedActors.Items.Pattern; got != want {
+		t.Errorf("schema pattern of [dep_cache].untrusted_actors = %q, loader uses %q", got, want)
 	}
 }

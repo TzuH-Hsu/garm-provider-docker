@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 // Tool names of [dep_cache].allowed_tools and extra_specs.dep_cache (ADR-008).
@@ -280,6 +282,10 @@ func (d DepCache) validateTools() error {
 func (d DepCache) validatePath(cache Cache) error {
 	if err := validateCacheMountPath("path", d.Path); err != nil {
 		return err
+	}
+	// The job-started hook reads the path from a file with one setting per line.
+	if strings.ContainsFunc(d.Path, unicode.IsControl) {
+		return fmt.Errorf("path %q must not contain control characters", d.Path)
 	}
 	others := []struct{ name, path string }{
 		{"toolcache_path", cache.ToolcachePath},

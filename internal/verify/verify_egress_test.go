@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloudbase/garm-provider-common/params"
 
@@ -18,12 +19,12 @@ import (
 // TestVerifyEgressAndIsolation proves that job networks default to
 // internal=false, so the runner keeps egress; that internal=true still blocks it;
 // and that job-to-job isolation comes from each allocation owning its own network,
-// not from the internal flag (ADR-001, Job network). It runs two allocations under
-// one controller ID. One has no [network] block and must report Internal=false and
-// reach the public internet. The other sets [network] internal=true and must report
-// Internal=true and be blocked. The test then checks that they sit on different
-// networks and that the default runner cannot reach the other runner by container
-// IP. Only a real daemon shows real routing and firewalling.
+// not from the internal flag (ADR-001, Job network). It runs three allocations under
+// one controller ID. Two have no [network] block: the first must report Internal=false
+// and reach the public internet. The third sets [network] internal=true and must
+// report Internal=true and be blocked. The first runner must then not reach a port that
+// either of the others serves, by container IP. Only a real daemon shows real routing
+// and firewalling.
 func TestVerifyEgressAndIsolation(t *testing.T) {
 	root := repoRoot(t)
 	controllerID := randControllerID(t)
@@ -44,6 +45,7 @@ func TestVerifyEgressAndIsolation(t *testing.T) {
 
 	const nameDefault = "owner-verify-default"
 	const nameInternal = "owner-verify-internal-true"
+	const namePeer = "owner-verify-default-peer"
 
 	configDir := t.TempDir()
 	defaultConfigFile := filepath.Join(configDir, "default.toml")
@@ -83,11 +85,10 @@ internal = true
 	if internalA != "false" {
 		t.Errorf("[default] job network Internal=%s, want false (default)", internalA)
 	}
-	egressOutA, egressErrA := dockerTry("exec", createdA.ProviderID, "sh", "-c", "wget -qO- -T 6 https://api.github.com/zen")
-	if egressErrA != nil {
-		t.Errorf("[default] runner could NOT reach api.github.com on an internal=false network: %v\n%s", egressErrA, egressOutA)
+	if ok, out := reachesInternet(createdA.ProviderID); !ok {
+		t.Errorf("[default] runner could NOT reach %s on an internal=false network: %s", egressProbeURL, out)
 	} else {
-		t.Logf("[default] egress succeeded, api.github.com/zen replied: %q", strings.TrimSpace(egressOutA))
+		t.Logf("[default] egress succeeded")
 	}
 
 	// Allocation B: internal=true must block egress, so the opt-in still works for
@@ -109,34 +110,66 @@ internal = true
 	if internalB != "true" {
 		t.Errorf("[internal=true] job network Internal=%s, want true (explicit opt-in still honored)", internalB)
 	}
-	_, egressErrB := dockerTry("exec", createdB.ProviderID, "sh", "-c", "wget -qO- -T 6 https://api.github.com/zen")
-	if egressErrB == nil {
-		t.Errorf("[internal=true] runner reached api.github.com on an internal=true network, want blocked")
+	if ok, out := reachesInternet(createdB.ProviderID); ok {
+		t.Errorf("[internal=true] runner reached %s on an internal=true network, want blocked: %s", egressProbeURL, out)
 	} else {
-		t.Logf("[internal=true] egress correctly blocked (wget failed as expected): %v", egressErrB)
+		t.Logf("[internal=true] egress correctly blocked: %s", out)
 	}
 
-	// Isolation: two distinct networks, and no reachability by IP between the
-	// allocations, whatever either one's internal setting.
-	if netA == netB {
-		t.Fatalf("both allocations resolved to the same network name %q", netA)
+	// Allocation C: a second one with the default config. Only between two such
+	// allocations does the separation not depend on the internal flag.
+	bPeer := bootstrapFor(namePeer, srv.URL, caBundle)
+	stdoutC, codeC := runProvider(t, bin, defaultConfigFile, controllerID, "CreateInstance", "", &bPeer)
+	if codeC != 0 {
+		t.Fatalf("CreateInstance(%s) exit=%d, want 0; stdout=%s", namePeer, codeC, stdoutC)
 	}
-	netIDA := dockerOut(t, "network", "inspect", netA, "-f", "{{.Id}}")
-	netIDB := dockerOut(t, "network", "inspect", netB, "-f", "{{.Id}}")
-	t.Logf("[isolation] network A=%s (%s) network B=%s (%s)", netA, netIDA, netB, netIDB)
-	if netIDA == netIDB {
-		t.Errorf("[isolation] both allocations share one network ID %s, want distinct networks", netIDA)
+	var createdC params.ProviderInstance
+	if err := json.Unmarshal([]byte(stdoutC), &createdC); err != nil {
+		t.Fatalf("parse CreateInstance(%s) stdout %q: %v", namePeer, stdoutC, err)
+	}
+	defer runProvider(t, bin, defaultConfigFile, controllerID, "DeleteInstance", namePeer, nil)
+
+	// Isolation: distinct networks, and no reachability by IP from the default
+	// allocation, whatever the other one's internal setting.
+	assertIsolated(t, imageTag, createdA.ProviderID, netA, createdB.ProviderID, netB)
+	assertIsolated(t, imageTag, createdA.ProviderID, netA, createdC.ProviderID, spec.JobNetworkName(namePeer))
+}
+
+// isolationPort is where assertIsolated's target container listens.
+const isolationPort = "8080"
+
+// assertIsolated fails if container from, on network fromNet, can reach a port that
+// container to serves on toNet. A container on toNet must reach that port first:
+// without a listener the request would fail on a shared network too.
+func assertIsolated(t *testing.T, image, from, fromNet, to, toNet string) {
+	t.Helper()
+	fromID := dockerOut(t, "network", "inspect", fromNet, "-f", "{{.Id}}")
+	toID := dockerOut(t, "network", "inspect", toNet, "-f", "{{.Id}}")
+	if fromID == toID {
+		t.Errorf("[isolation] %s and %s are the same network %s, want distinct networks", fromNet, toNet, fromID)
 	}
 
-	ipB := dockerOut(t, "inspect", createdB.ProviderID, "-f",
-		"{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")
-	t.Logf("[isolation] allocation B container IP: %s", ipB)
-	_, crossErr := dockerTry("exec", createdA.ProviderID, "sh", "-c",
-		fmt.Sprintf("wget -qO- -T 4 http://%s/", ipB))
-	if crossErr == nil {
-		t.Errorf("[isolation] allocation A reached allocation B's container %s by IP across separate networks", ipB)
+	dockerOut(t, "exec", "-d", to, "sh", "-c",
+		"while :; do printf 'HTTP/1.0 200 OK\\r\\n\\r\\nok' | nc -l -p "+isolationPort+"; done")
+	url := fmt.Sprintf("http://%s:%s/", dockerOut(t, "inspect", to, "-f",
+		"{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"), isolationPort)
+	var out string
+	var err error
+	for range 10 {
+		if out, err = dockerTry("run", "--rm", "--network", toNet, "--entrypoint", "wget", image, "-qO-", "-T", "2", url); err == nil {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if err != nil {
+		t.Errorf("[isolation] a container on %s itself cannot reach %s, so the check would prove nothing: %v\n%s", toNet, url, err, out)
+		return
+	}
+
+	if out, err := dockerTry("exec", from, "wget", "-qO-", "-T", "4", url); err == nil {
+		t.Errorf("[isolation] the allocation on %s reached %s on %s: %q", fromNet, url, toNet, out)
 	} else {
-		t.Logf("[isolation] allocation A correctly cannot reach allocation B's container %s by IP (per-allocation network separation holds)", ipB)
+		t.Logf("[isolation] the allocation on %s cannot reach %s on %s: %s", fromNet, url, toNet, strings.TrimSpace(out))
 	}
 }
 

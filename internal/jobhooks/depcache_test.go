@@ -166,6 +166,20 @@ func TestDepCacheRedirectsDamage(t *testing.T) {
 			}
 			mustWrite(t, filepath.Join(tr.cache, "go", "build"), "x")
 		}},
+		{"a build cache shard is a file", func(t *testing.T, tr depTree, _ string) {
+			if err := os.MkdirAll(filepath.Join(tr.cache, "go", "build"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(tr.cache, "go", "build", "0a"), "x")
+		}},
+		{"a build cache shard is a symlink", func(t *testing.T, tr depTree, outside string) {
+			if err := os.MkdirAll(filepath.Join(tr.cache, "go", "build"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(tr.cache, "go", "build", "ff")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"go/build is read-only", func(t *testing.T, tr depTree, _ string) {
 			plantGoDirMode(t, tr, "build", 0o555)
 		}},

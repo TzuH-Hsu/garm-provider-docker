@@ -285,6 +285,18 @@ go_owned() {
     [ -z "$(foreign_entry "$cache_dir/go/build" -o -path '*/go/build/*' -prune)" ]
 }
 
+# go_shards_ok: each of the build cache's 256 directories, 00 to ff, is usable or not
+# there yet. The go command creates them all when it opens the cache, and fails on a
+# file or on a directory it cannot use.
+go_shards_ok() {
+  local shard
+  for shard in "$cache_dir"/go/build/[0-9a-f][0-9a-f]; do
+    if [ -e "$shard" ] || [ -L "$shard" ]; then
+      good_dir "$shard" || return 1
+    fi
+  done
+}
+
 # tool_ok TOOL: the tool's directories on the volume are usable.
 tool_ok() {
   case "$1" in
@@ -292,6 +304,7 @@ tool_ok() {
       ensure_dir "$cache_dir/go" &&
         ensure_dir "$cache_dir/go/mod" &&
         ensure_dir "$cache_dir/go/build" &&
+        go_shards_ok &&
         go_owned
       ;;
     *) return 0 ;;

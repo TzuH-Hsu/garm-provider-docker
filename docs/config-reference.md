@@ -41,7 +41,7 @@ GARM_INTERFACE_VERSION=v0.1.1 GARM_COMMAND=GetConfigJSONSchema \
   ./garm-provider-docker
 
 # Validate a pool's extra_specs early: exits non-zero with a descriptive error if it
-# violates the schema, the allowed_dind_modes ceiling, a memory ceiling, the extra_env
+# violates the schema, the allowed_dind_modes ceiling, a memory or CPU ceiling, the extra_env
 # allowlist, or a hard-reserved env name.
 GARM_INTERFACE_VERSION=v0.1.1 GARM_COMMAND=ValidatePoolInfo \
   GARM_CONTROLLER_ID=x GARM_PROVIDER_CONFIG_FILE=/path/config.toml \
@@ -61,6 +61,8 @@ and the `privileged` flag out of this channel: they have no field at all.
 | `dind_mode` | `none` \| `privileged-sidecar` \| `sysbox-runc` | Bounded by the operator's `allowed_dind_modes` **ceiling**: a mode outside that list is rejected. |
 | `runner_memory` | byte-size string (`"4GiB"`, `"512MiB"`, `"2GB"`) | Bounded by the effective configured `runner_memory`. Must be **positive** (a zero value in any form is rejected). **Rejected if it exceeds the ceiling** (reject, not clamp). |
 | `dind_memory` | byte-size string | Bounded by the effective configured `dind_memory`, same rules (positive only, rejected and not clamped). |
+| `runner_cpus` | decimal number of CPUs in a string (`"2"`, `"1.5"`) | Bounded by the effective configured `runner_cpus`. At least `0.01`; zero is rejected. **Rejected if it exceeds the ceiling** (reject, not clamp). |
+| `dind_cpus` | decimal number of CPUs in a string | Bounded by the effective configured `dind_cpus`, same rules. |
 | `storage_driver` | `overlay2` \| `vfs` | Defaults to the configured `storage_driver`. |
 | `job_hooks` | `fail` \| `warn` \| `off` | What the runner image's job-started hook does when a check finds damage. Overrides the configured `job_hooks` for this pool. No ceiling: turning a check off grants no privilege. See [Job hooks](#job-hooks-job_hooks). |
 | `runner_labels` | array of strings | Appended to the runner's labels. **Non-JIT mode only.** With JIT, GARM bakes the label set server-side, so these are inert. |
@@ -89,7 +91,7 @@ they are rejected rather than silently ignored.
 - **`allowed_dind_modes` ceiling, fail-closed by default.** The operator's `allowed_dind_modes` is the final word on `dind_mode`, and it **defaults to `["none"]`**: DinD is unavailable on a host whose config never mentions it, so no pool's `extra_specs.dind_mode` can obtain a privileged sidecar by omission. To enable DinD you must widen the ceiling *and* set `dind_image`, for example `allowed_dind_modes = ["none", "privileged-sidecar"]`. Read ADR-001's "Residual risk" section first: a privileged sidecar is root-equivalent on the host for the jobs that run in it. `dind_mode` itself must be a member of this list, so widening the ceiling is also what makes a non-`none` `dind_mode` load at all. No pool's `extra_specs.dind_mode` can escalate past it.
 - **A DinD mode with no `dind_image` is rejected before any Docker work.** Config load already requires `dind_image` when the *config's own* `dind_mode` is non-`none`, but that cannot see a pool's `extra_specs`. If a pool selects a DinD mode within a widened ceiling on a host that has no `dind_image` set, `CreateInstance` rejects it up front, before the orphan sweep, the claim network, the volumes or the credential fetch, rather than failing at the sidecar image pull with a partial allocation to roll back.
 - **Registry mirrors for the sidecar are provider config only.** Unless its pool uses the [DinD image cache](#dind_cache-dind-image-cache), every DinD job starts with an empty image store. The operator sets `registry_mirrors` and `insecure_registries` in the provider config (see [Registry mirrors for the sidecar](#registry-mirrors-for-the-sidecar)); no `extra_specs` key carries them, so a pool admin cannot redirect a sidecar's pulls.
-- **Memory is positive only and rejected, not clamped.** A `runner_memory`/`dind_memory` over the configured (or flavor-resolved) ceiling is rejected with a clear error; it is never silently reduced. A request at or below the ceiling is accepted, and an unset ceiling (unlimited) accepts any finite request. A **zero** value in any representation (`"0"`, `"0GiB"`, `"0 B"`) is rejected, because Docker treats a 0 memory limit as unset (unlimited), so accepting it would remove the operator's ceiling.
+- **Memory and CPU limits are positive only and rejected, not clamped.** A `runner_memory`, `dind_memory`, `runner_cpus` or `dind_cpus` over the configured (or flavor-resolved) ceiling is rejected with a clear error; it is never silently reduced. A request at or below the ceiling is accepted, and an unset ceiling (unlimited) accepts any finite request. A **zero** value in any representation (`"0"`, `"0GiB"`, `"0 B"`, `"0.0"`) is rejected, because Docker treats a 0 limit as unset (unlimited), so accepting it would remove the operator's ceiling.
 - **`extra_env` is fail-closed through an operator allowlist.** The operator lists the variable names a pool may set in `[extra_specs].allowed_env`, which is **empty** by default. A name not on the list is **rejected**, so by default a pool can inject no extra environment at all.
 - **`extra_env` names must match `^[A-Za-z_][A-Za-z0-9_]*$`.** A key containing `=`, whitespace, non-ASCII characters or a leading digit is rejected. Otherwise the key `JIT_CONFIG_ENABLED=false` would reach Docker as `JIT_CONFIG_ENABLED=false=<value>` and set a reserved variable.
 - **Hard-reserved `extra_env` names are always rejected, even if allowlisted (case-insensitive):**
@@ -136,6 +138,8 @@ This is the exact schema the binary validates against (`internal/extraspecs/sche
     "dind_mode": { "type": "string", "enum": ["none", "privileged-sidecar", "sysbox-runc"] },
     "runner_memory": { "type": "string", "pattern": "^[1-9][0-9]*\\s*(?i:b|kb|mb|gb|kib|mib|gib)?$" },
     "dind_memory": { "type": "string", "pattern": "^[1-9][0-9]*\\s*(?i:b|kb|mb|gb|kib|mib|gib)?$" },
+    "runner_cpus": { "type": "string", "pattern": "^([1-9][0-9]*(\\.[0-9]{1,9})?|0\\.(0[1-9][0-9]{0,7}|[1-9][0-9]{0,8}))$" },
+    "dind_cpus": { "type": "string", "pattern": "^([1-9][0-9]*(\\.[0-9]{1,9})?|0\\.(0[1-9][0-9]{0,7}|[1-9][0-9]{0,8}))$" },
     "storage_driver": { "type": "string", "enum": ["overlay2", "vfs"] },
     "job_hooks": { "type": "string", "enum": ["fail", "warn", "off"] },
     "runner_labels": { "type": "array", "items": { "type": "string", "minLength": 1 } },
@@ -151,7 +155,8 @@ This is the exact schema the binary validates against (`internal/extraspecs/sche
 }
 ```
 
-The memory patterns are positive-only (`^[1-9][0-9]*…`, no leading-zero value), and
+The memory patterns are positive-only (`^[1-9][0-9]*…`, no leading-zero value), the
+CPU patterns start at `0.01`, and
 `extra_env.propertyNames.pattern` enforces the env-name charset; the operator
 allowlist and hard-reserved set are enforced in Go (they cannot be expressed as a
 case-insensitive prefix denylist in JSON Schema under RE2).
@@ -181,6 +186,7 @@ Rejected examples (each fails closed, before any container is created):
 { "dind_mode": "privileged-sidecar" }            // if allowed_dind_modes = ["none"]
 { "runner_memory": "64GiB" }                     // if the ceiling is 8GiB
 { "runner_memory": "0GiB" }                      // zero is not a valid limit
+{ "runner_cpus": 2 }                             // must be a string: "2"
 { "extra_env": { "RUNNER_EPHEMERAL": "false" } } // hard-reserved name
 { "extra_env": { "RUN_AS_ROOT": "true" } }       // hard-reserved: would run the job as root
 { "extra_env": { "MY_CI_FLAG": "on" } }          // if MY_CI_FLAG is not on [extra_specs].allowed_env
@@ -257,7 +263,8 @@ effect in a real config. Every `CreateInstance` logs one warning that names the 
 | `storage_driver` | `overlay2` | `overlay2` or `vfs`. |
 | `job_hooks` | `fail` | `fail`, `warn` or `off`. What the runner image's job-started hook does when a check finds damage. A pool can override it with `extra_specs.job_hooks`. See [Job hooks](#job-hooks-job_hooks). |
 | `registry_mirrors`, `insecure_registries` | empty | See the next section. |
-| `[resources]` `runner_memory`, `dind_memory` | unset (unlimited) | Byte sizes such as `8GiB` or `512MiB`: a whole number with an optional `B`, `KB`, `MB`, `GB` (decimal) or `KiB`, `MiB`, `GiB` (binary) suffix, in any case. `8GB` and `8GiB` are different sizes, and fractions such as `1.5GiB` are rejected. They are the ceilings for `extra_specs`. There are no CPU or PID limits. |
+| `[resources]` `runner_memory`, `dind_memory` | unset (unlimited) | Byte sizes such as `8GiB` or `512MiB`: a whole number with an optional `B`, `KB`, `MB`, `GB` (decimal) or `KiB`, `MiB`, `GiB` (binary) suffix, in any case. `8GB` and `8GiB` are different sizes, and fractions such as `1.5GiB` are rejected. They are the ceilings for `extra_specs`. |
+| `[resources]` `runner_cpus`, `dind_cpus` | unset (unlimited) | A number of CPUs in quotes, such as `"2"` or `"1.5"`: at least `0.01`, at most nine decimals. `"0"` means unlimited, and in a `[flavors.<name>]` table it lifts the `[resources]` cap for that flavor. A hard cap, like Docker's `--cpus`. They are the ceilings for `extra_specs`. See [CPU limits](#cpu-limits). There are no PID limits. |
 | `[network]` `internal` | `false` | Docker's `internal` flag on each job network. `true` leaves the job network without a route to other networks, but a job still reaches services on the Docker host that listen on all interfaces, through the network's gateway address. It is not a way to protect the host: see [traffic from jobs to the host](hosts.md#traffic-from-jobs-to-the-host) for a firewall rule and for what a runner needs with this setting. |
 | `[network]` `enable_job_network` | `true` | Reserved. The network is always created, and a warning is logged if this is `false`. |
 | `[cache]` `enabled` | `true` | Turns the persistent caches off, including the externals volume. JavaScript actions then cannot run in container jobs in DinD modes. |
@@ -273,7 +280,48 @@ effect in a real config. Every `CreateInstance` logs one warning that names the 
 | `[dep_cache]` | off | The per-repository dependency cache (experimental, Go only). See below. |
 | `[logging]` `file` | unset | See below. |
 | `[logging]` `level` | `info` | `debug`, `info`, `warn` (or `warning`), `error`. `GARM_PROVIDER_DOCKER_LOG_LEVEL` overrides it. See below. |
-| `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`. Unset fields use the top-level value. |
+| `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`, `runner_cpus`, `dind_cpus`. Unset fields use the top-level value. |
+
+### CPU limits
+
+Without `runner_cpus` and `dind_cpus`, a job can use every core of the host. To
+keep some for other work:
+
+```toml
+[resources]
+  runner_cpus = "4"
+  dind_cpus   = "2"
+```
+
+- **Each value caps one container.** The job's steps run in the runner.
+  `docker build`, container jobs, service containers and everything else the job
+  starts through Docker run in the sidecar and share `dind_cpus`. One DinD job
+  can therefore use up to `runner_cpus + dind_cpus`.
+- **There is no cap across jobs.** For each pool, multiply that sum by the
+  number of runners GARM may start, add the pools up, and keep the total below
+  the host's CPU count by what the other work needs.
+- **It is a ceiling, not a reservation.** A job at its cap is slowed down, not
+  stopped, and it cannot borrow idle cores.
+- **Most tools still see every core.** They report the host's CPU count, and so
+  does `nproc` before GNU coreutils 9.8. `make -j$(nproc)` on a 16-core host then
+  starts 16 compilers on a 4-CPU cap, which costs memory and can be slower than
+  `-j4`. Set the parallelism in the workflow. Some runtimes, such as Go 1.25 and
+  later and current JVMs, read the limit themselves.
+- **`dind_cpus` needs a private cgroup namespace**, Docker's default on cgroup
+  v2. If the host's daemon sets `default-cgroupns-mode` to `host`, the containers
+  that a job starts can run outside the sidecar's cgroup and exceed the cap.
+- **The value must fit the host.** Docker refuses to create a container with
+  more CPUs than the host has, so every create of that pool fails (see
+  [troubleshooting](troubleshooting.md#creates-fail-range-of-cpus)). The
+  provider does not check this when it loads the config.
+- **The provider's own helper containers are not capped.** They seed, clean and
+  inspect volumes, mostly while a job starts or ends.
+
+**Downgrading.** Remove `runner_cpus` and `dind_cpus` from every pool's
+`extra_specs` first, then install a release without them: an older release
+rejects the unknown keys, and every create on that pool fails. It ignores the
+same keys in `[resources]` and `[flavors.<name>]`, so its containers have no CPU
+limit.
 
 ### Registry mirrors for the sidecar
 
@@ -343,8 +391,8 @@ mirror itself (running a pull-through cache, reachability, TLS) is covered in
 
 ### Flavors
 
-A `[flavors.<name>]` entry overrides `runner_image`, `runner_memory` and/or
-`dind_memory` for the pools whose `extra_specs` select it by name. The usual
+A `[flavors.<name>]` entry overrides `runner_image`, `runner_memory`,
+`dind_memory`, `runner_cpus` and/or `dind_cpus` for the pools whose `extra_specs` select it by name. The usual
 case is running some pools on the Ubuntu 26.04 runner image while the default
 stays on Ubuntu 24.04 (see [`runner-images/README.md`](../runner-images/README.md)):
 
@@ -439,7 +487,9 @@ provider's log instead.
 
 If the runner is not listening in time, it is left `installing`, so GARM's
 `runner_bootstrap_timeout` still reaps it if it never comes up. `idle` is never
-reported early for that reason. Both reports are best-effort: a callback error
+reported early for that reason. A Docker daemon that restarts in the meantime
+with `live-restore` ends neither the runner nor the wait: the watcher asks again
+until `timeout_seconds`. Both reports are best-effort: a callback error
 never affects `CreateInstance`. If the watcher cannot be started, `CreateInstance`
 logs a warning (token redacted) and still succeeds. If the `installing` report
 fails, the watcher does not wait for the runner. A watcher that gives up
@@ -557,7 +607,7 @@ untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
 | `scrub_timeout_seconds` | integer | `300` | `30`–`600`. The scrub helper is killed after this, and the job falls back to a per-job data root. |
 | `untrusted` | string | `"wipe"` | `wipe`: a slot's state carries forward only from a job that attested a trusted ref; any other job's slot is wiped before the next job. `keep`: no trust check, every job's state carries forward. |
 | `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group"]` | GitHub Actions events whose jobs may attest a trusted ref. Each must be one of `push`, `schedule`, `workflow_dispatch`, `merge_group`, `release` or `repository_dispatch`; with any other event the config fails to load. See "Which events may be listed" below. |
-| `untrusted_actors` | array of strings | `["dependabot[bot]", "renovate[bot]"]` | Logins whose jobs never attest a trusted ref, matched against both the actor and the triggering actor. At most 32 GitHub logins, optionally with `[bot]`. |
+| `untrusted_actors` | array of strings | `["dependabot[bot]", "renovate[bot]"]` | Logins whose jobs never attest a trusted ref, matched without regard to case against both the actor and the triggering actor. At most 32 GitHub logins, optionally with `[bot]`. |
 
 The table is validated only when `enabled = true`, and none of its keys can be
 set from `extra_specs`.
@@ -805,9 +855,11 @@ as eligible.
 - **A create that runs too long fails closed.** When a runner create's post-pin
   check (after its cache pin and tombstone checks) runs more than 20 minutes (the
   in-flight create deadline) after its allocation's claim network, by the
-  daemon's clock, the create fails closed and GARM retries. **Keep each pool's
-  `runner_bootstrap_timeout` at most 20 minutes**: GARM does not pass it to
-  providers, and the wipe protocol's windows assume it. When the orphan sweep
+  daemon's clock, the create fails closed and GARM retries. The limit applies to
+  every create, also with `[host_gc]` and `[cache]` off, because past it the
+  orphan sweep may remove an allocation whose runner has not started. **Keep each
+  pool's `runner_bootstrap_timeout` at most 20 minutes**: GARM does not pass it
+  to providers, and the wipe protocol's windows assume it. When the orphan sweep
   tears down an allocation whose runner was created but never started, its
   warning names `runner_bootstrap_timeout`.
 - **Images are removed by reference, never forced.** An eligible image (one
@@ -1110,9 +1162,10 @@ with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache
   starts. Remove the line from the image. The same happens when the file holds a
   NUL byte, as UTF-16 text does: save it as UTF-8.
 
-**When a pool gets no cache.** A create never fails because the cache cannot
-be used. It goes on without the mount and logs `dep_cache=ineligible` with one
-`reason`:
+**When a pool gets no cache.** A create that may not use the cache goes on
+without the mount and logs `dep_cache=ineligible` with one `reason` from the
+table. A Docker error while the volume is made or checked, or a runner image tag
+that moves during the create, fails the create instead, and GARM retries it.
 
 | `reason` | Meaning |
 |---|---|
@@ -1195,6 +1248,10 @@ tests that depend only on the module need nothing.
 
 [How it works](how-it-works.md#dependency-cache-experimental) has the check
 that finds a workflow that missed one.
+
+**Mixed versions.** Upgrade every provider that uses the same Docker daemon
+before you set `cache_tier = "untrusted"` on a pool: an older one does not tell
+the tiers apart, as described next.
 
 **Downgrades.** Older binaries reject unknown `extra_specs` keys, and do not
 tell the tiers apart: an older release could mount an untrusted-tier toolcache

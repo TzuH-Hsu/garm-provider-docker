@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
@@ -150,6 +150,13 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		return params.ProviderInstance{}, retErr
 	}
 
+	// The credentials are fetched only after the image pulls. A URL that can never work
+	// must not cost a pull first. The claim comes before this check, so a name that is
+	// already claimed is still reported as a duplicate.
+	if err := metadata.CheckMetadataURL(bootstrap.MetadataURL); err != nil {
+		return guarded(fmt.Errorf("cannot fetch credentials for %q from GARM: %w", instanceName, err))
+	}
+
 	if err := p.topo.CreateWorkspaceVolume(ctx, identity, nonce); err != nil {
 		return guarded(err)
 	}
@@ -211,6 +218,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		return guarded(err)
 	}
 	plan.addCacheRef(dep.volume, dep.labels)
+	plan.runnerImageID = dep.imageID
 
 	// Fetched before the runner exists, so a slow fetch cannot outlive the entrypoint's
 	// credential wait.
@@ -263,16 +271,19 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 		return guarded(err)
 	}
 
-	memoryBytes := resolved.RunnerMemoryBytes
-
 	cfg, hostCfg := spec.BuildRunnerContainer(spec.RunnerContainerSpec{
 		Image:               runnerImage,
 		Env:                 env,
 		Labels:              labels,
-		MemoryBytes:         memoryBytes,
+		MemoryBytes:         resolved.RunnerMemoryBytes,
+		NanoCPUs:            resolved.RunnerNanoCPUs,
 		WorkspaceVolumeName: spec.WorkspaceVolumeName(instanceName, nonce),
-		NetworkName:         spec.JobNetworkName(instanceName),
-		SocketVolumeName:    socketVolumeName,
+		// The labels keep a volume that this create has to recreate, because its
+		// allocation was torn down meanwhile, within reach of every teardown.
+		WorkspaceVolumeLabels: withNonce(identity.WorkspaceVolumeLabels(createdAt), nonce),
+		NetworkName:           spec.JobNetworkName(instanceName),
+		SocketVolumeName:      socketVolumeName,
+		SocketVolumeLabels:    withNonce(identity.SocketVolumeLabels(createdAt), nonce),
 		// A cache-ineligible allocation has a path but no volume: RUNNER_TOOL_CACHE
 		// points inside the container and nothing persistent is mounted.
 		ToolcacheVolumeName: plan.toolcacheVolume,
@@ -301,7 +312,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bootstrap params.Bootstra
 	// serves the job.
 	var dindID string
 	if dindEnabled {
-		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, createdAt, runnerID, plan.externalsVolume, dindRoot)
+		id, derr := p.startDindSidecar(ctx, identity, nonce, dindMode, resolved.StorageDriver, resolved.DindMemoryBytes, resolved.DindNanoCPUs, createdAt, runnerID, plan.externalsVolume, dindRoot)
 		if derr != nil {
 			return guarded(derr)
 		}
@@ -398,6 +409,13 @@ func (p *Provider) bestEffortRemoveContainer(ctx context.Context, id string) {
 	}
 }
 
+// withNonce returns labels with the create nonce added.
+func withNonce(labels map[string]string, nonce string) map[string]string {
+	out := maps.Clone(labels)
+	out[spec.LabelCreateNonce] = nonce
+	return out
+}
+
 // withReadyMarker appends spec.ReadyMarker as the last entry, so tar creates it only
 // after every credential file is written and the entrypoint never sees a partial set.
 func withReadyMarker(files []metadata.CredentialFileContent) []metadata.CredentialFileContent {
@@ -421,8 +439,7 @@ func (p *Provider) ensureImage(ctx context.Context, imageRef string) error {
 		return fmt.Errorf("failed to pull image %q: %w", imageRef, err)
 	}
 	defer rc.Close()
-	// The pull only finishes once its progress stream is fully drained.
-	if _, err := io.Copy(io.Discard, rc); err != nil {
+	if err := waitForPull(rc); err != nil {
 		return fmt.Errorf("failed to complete pull of image %q: %w", imageRef, err)
 	}
 	p.publishAfterPull(ctx)

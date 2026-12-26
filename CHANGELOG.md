@@ -10,8 +10,27 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Security
+
+- On pools with `disable_jit_config`, the runner image passed the registration
+  token to the runner's `config.sh` as a command-line argument, which every local
+  user of the Docker host could read for the seconds that registration takes. The
+  token can register more runners in the same scope while it is valid. It is now
+  passed in that process's environment, which only root and a user with the
+  runner's UID and GID can read. Pools with just-in-time configuration, the
+  default, and scale sets never used this token. Low severity: it takes a local
+  account on the host. If you use such pools, update the runner image.
+
 ### Added
 
+- Optional CPU limits: `runner_cpus` and `dind_cpus` in `[resources]` and
+  `[flavors.<name>]`, as quoted numbers such as `"2"` or `"1.5"`. They are hard
+  caps, like Docker's `--cpus`, and the ceilings for the new `extra_specs` keys
+  of the same names. Unset means unlimited, as before. `nproc` in a job still
+  shows every core of the host, so set the parallelism of build tools yourself.
+  Remove the keys from every pool's `extra_specs` before you downgrade: an older
+  provider rejects them. See
+  [CPU limits](docs/config-reference.md#cpu-limits).
 - An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
   1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
   rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
@@ -76,6 +95,12 @@ Earlier versions are described on the
 
 ### Changed
 
+- A create whose GARM metadata URL breaks the provider's rule (`https`, or
+  `http` to a loopback address) now fails at once. Before, it failed only after
+  the image pulls.
+- `[cache] toolcache_path` and `pnpm_store_path` may no longer be at, inside or
+  around `/opt/garm` or `/etc/garm`, where the runner images keep the job-started
+  hook and its settings. Such a config fails to load.
 - The runner images' job-started dispatcher runs `job-started.d` drop-ins
   without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
   cannot change later steps' environment. Only the fixed dependency cache
@@ -85,6 +110,51 @@ Earlier versions are described on the
   steps that run in a failed job: those with `if: always()` or
   `if: failure()`, and the `pre:` scripts of actions. The behaviour has not
   changed.
+
+### Fixed
+
+- A create whose allocation is removed while it still runs, for example because
+  its image pull takes more than 20 minutes, no longer leaves a volume without
+  labels behind, which no later cleanup would find. A volume that Docker
+  recreates for a job's container now gets the job's labels, so the create's
+  rollback, the orphan sweep and `RemoveAllInstances` find it, even if the
+  create was killed before its rollback. Earlier releases may have left some:
+  they are named `<instance>-<32 hex>-workspace`, `-socket` or `-dind-state` and
+  have no labels.
+- With `[cache].enabled = false` a create now also fails when it takes more than
+  20 minutes from its claim network to its created runner, as it already did with
+  the cache on, and GARM retries it. Before, such a create could start its runner
+  on the network of a newer create of the same instance, and `DeleteInstance`
+  could not remove the result.
+- `DeleteInstance` no longer fails with `removal of container ... is already in
+  progress` when an orphan sweep is removing the same container. It waits up to 15
+  seconds for that removal to finish. The sweep inside `CreateInstance` and
+  `ListInstances` waits the same way, so these calls can take that much longer
+  for each such container.
+- The orphan sweep no longer removes the network and volumes of a create that
+  took over the instance name just after the sweep found the old allocation
+  abandoned. It removes only the allocation it looked at.
+- The orphan sweep no longer removes a runner that a slow create started just
+  after the sweep listed its allocation. It checks again before it removes
+  anything, and leaves the whole allocation alone if its runner is now active.
+- A create whose image pull fails partway, for example because the disk is full,
+  now fails with the image's name and Docker's reason. Before, the provider took
+  the pull for finished, and the create failed later with `No such image`.
+- When the Docker daemon restarted with `live-restore` while a new runner was
+  coming up, GARM was told that the runner had stopped, or could not be
+  confirmed, although it was still running. The runner was then never reported
+  `idle`, so GARM could remove it at its bootstrap timeout. The status watcher
+  now waits for the daemon and goes on until `[status_report] timeout_seconds`.
+- Where GARM's container has no init process, the log said that the runner status
+  watcher had started after that watch was already over, and the message about
+  PID 1 in the log and in `host-gc status` contained a line break.
+- `[dind_cache].untrusted_actors` matches a login whatever its case, as GitHub
+  does. Before, an entry written as `Some-Bot` did not match `some-bot`. The
+  default entries are not affected. This needs the new runner image.
+- `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
+  such as `mona-cat_octo`. Before, the underscore made the config fail to load.
+- Host GC in `act` mode empties a cache volume in which a job left a file or a
+  symlink named `.garm-trash`. Before, every wipe of that volume was aborted.
 
 ## [0.3.0] - 2026-12-25
 

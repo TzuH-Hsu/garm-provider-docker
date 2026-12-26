@@ -14,7 +14,7 @@
 # manifest, so the multi-platform build in images.yml resolves the right image
 # per architecture:
 #   docker buildx imagetools inspect myoung34/github-runner:ubuntu-resolute
-FROM myoung34/github-runner:ubuntu-resolute@sha256:3d50a85e73549899a8d37c8e9268d209787f7ff87cb6ee7f66a36ccac5d2a248
+FROM myoung34/github-runner:ubuntu-resolute@sha256:3d291a70f29282b8224c63a8282b6d5c4343435b4a20c1c17939f6391dfe6cb4
 
 # garm.docker/os-release is read by the provider at create time and keys the
 # persistent toolcache and pnpm store volumes: contents built on one Ubuntu

@@ -14,6 +14,9 @@ import (
 // cachePlan is one allocation's cache decision, from planCaches (ADR-003). Its zero
 // value mounts nothing and sets no cache env.
 type cachePlan struct {
+	// runnerImageID is the image the runner must run, set with a dependency cache.
+	runnerImageID string
+
 	// toolcachePath is RUNNER_TOOL_CACHE and the toolcache mount target. It is set
 	// whenever the cache feature is on; with an empty toolcacheVolume it is just a
 	// container path.

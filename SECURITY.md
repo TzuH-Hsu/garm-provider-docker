@@ -48,6 +48,9 @@ These are documented and are not vulnerabilities by themselves:
   move to a memory-backed `tmpfs`. On a host with swap, `tmpfs` contents can be
   swapped to disk.
 - Jobs for the same repository share caches, so one job can affect a later one.
+- Nothing limits how much disk a job uses while it runs, in its workspace, its
+  containers' writable layers, its Docker-in-Docker data or the shared cache
+  volumes. One job can fill the host's disk and stop the other jobs.
 - With the opt-in DinD image cache (`[dind_cache]` and a pool's
   `"dind_cache": true`, off by default), a `privileged-sidecar` pool's jobs
   share a persistent Docker data root per slot. The scrub before each job
@@ -76,9 +79,9 @@ These are documented and are not vulnerabilities by themselves:
   Enable the cache only on pools
   whose jobs are all trusted; see the
   [config reference](docs/config-reference.md#dind_cache-dind-image-cache).
-- Runner and DinD containers have no CPU or PID limits, and memory limits only
-  when the operator sets them (`[resources]`). One job can slow down or starve
-  the other jobs on the host.
+- Runner and DinD containers have memory and CPU limits only when the operator
+  sets them (`[resources]`), and never PID limits. Without them, one job can slow
+  down or starve the other jobs on the host.
 
 The README's [security section](README.md#security-and-trust-boundary) and
 [ADR-001](docs/adr/ADR-001-dind-strategy.md) explain the trust model. This
