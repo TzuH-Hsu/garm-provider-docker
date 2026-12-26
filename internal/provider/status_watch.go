@@ -176,7 +176,12 @@ func (p *Provider) startStatusWatcher(ctx context.Context, req statusWatchReques
 			"instance", req.Instance, "pid1", pid1)
 		return p.runInProcessWatcher(ctx, req)
 	}
-	return detachWatcher(ctx, req)
+	if err := detachWatcher(ctx, req); err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "CreateInstance: started the runner status watcher; it reports installing, then idle once the runner is listening for jobs",
+		"instance", req.Instance, "timeout", p.cfg.StatusReport.Timeout())
+	return nil
 }
 
 // knownReapers are PID 1 process names (as /proc/1/comm shows them, at most
@@ -278,14 +283,16 @@ func runStatusWatch(ctx context.Context, p *Provider, req statusWatchRequest, ex
 	if detached {
 		settle = runnerExitSettle
 	}
-
-	ok, viaProcess, waitErr := p.waitRunnerListening(ctx, req.ContainerID, time.Until(req.Deadline))
+	ok, viaProcess, exited, waitErr := p.waitThroughRestarts(ctx, reporter, req, settle)
+	if exited {
+		return
+	}
 	status, message := metadata.RunnerStatusIdle, statusMessageIdle
 	switch {
 	case ok && viaProcess:
 		message = statusMessageIdleViaProcess
-	case !ok && (errors.Is(waitErr, errRunnerStopped) || errors.Is(waitErr, errLogStreamEnded)):
-		if p.reportRunnerExit(ctx, reporter, req, settle) {
+	case !ok && errors.Is(waitErr, errRunnerStopped):
+		if p.reportRunnerExit(ctx, reporter, req, settle, true) {
 			return
 		}
 		status, message = metadata.RunnerStatusInstalling, statusMessageUnconfirmed

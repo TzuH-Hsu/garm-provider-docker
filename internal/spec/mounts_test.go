@@ -153,7 +153,7 @@ func TestBuildRunnerContainerDisablesIPv6(t *testing.T) {
 }
 
 func TestNamedWorkspaceMount(t *testing.T) {
-	m := NamedWorkspaceMount("test-instance-01-workspace")
+	m := NamedWorkspaceMount("test-instance-01-workspace", nil)
 	if m.Type != mount.TypeVolume {
 		t.Errorf("Type = %q, want volume", m.Type)
 	}
