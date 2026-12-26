@@ -16,8 +16,8 @@ implementation; where it and the sections above disagree, the Amendments section
 
 The decision is per tool. Go gets a provider-managed cache volume, keyed by repository, OS release and trust tier,
 behind a fail-closed trust gate. uv is proposed as the second tool on that volume, on the trusted tier only. pip and
-npm are proposed to get no volume: a pull-through proxy, which needs no provider code, covers what a volume would
-save them. [uv, npm and pip](#uv-npm-and-pip) has the measurements and the uv design.
+npm are proposed to get no volume: a pull-through proxy, which needs no provider code, saves the upstream downloads
+that a volume would, though not the wheels that pip builds from source in each job. [uv, npm and pip](#uv-npm-and-pip) has the measurements and the uv design.
 
 ### Revisions
 
@@ -482,7 +482,8 @@ write.
   mounts, so the expected result is a clone on a reflink host and a copy on ext4. An older uv goes from the hard link
   straight to a copy, which the kernel may still turn into a clone on a reflink host (as it does for pnpm).
 - **Eligibility.** Everything that holds for Go, and in addition:
-  - the pool is on the trusted tier (`ValidatePoolInfo` already rejects `uv` elsewhere);
+  - the pool is on the trusted tier. `ValidatePoolInfo` already rejects `uv` elsewhere, and the allocation checks it
+    again and drops `uv` with a reason, because GARM may create a runner without that call;
   - the runner image can prepare it. `garm.docker/dep-cache=1` is on images that know only Go, and on such an image uv
     would silently stay uncached. The images gain a second label, `garm.docker/dep-cache-tools="go uv"`. The provider
     enables the tools that are both requested and listed, reads a missing label as `go`, and logs what it dropped with
@@ -490,6 +491,11 @@ write.
   - no other configuration wins over the system file (the list under Mount and environment). The entrypoint then
     leaves uv out of the `tools=` line of `/etc/garm/dep-cache.conf` and logs why, so the pre-check does not prepare a
     directory nobody uses.
+- **Its own volume name.** A pool with `uv` appends `-uv` to the volume name under [Cache kind and
+  keys](#cache-kind-and-keys). Without it, a Go volume that was filled while `untrusted = "allow"` was set, or by a
+  pool without the gate, would become the uv cache after a config change, and uv would install what an ungated job left
+  there. The loader accepts `uv` only with the gate on, so every job that ever wrote a `-uv` volume passed the gate.
+  The price is a cold Go cache once, when `uv` is added to a pool.
 - **Workflows.** `setup-uv` v7 or later without `enable-cache: true`. With it, the action exports its own
   `UV_CACHE_DIR`, and the job goes back to GitHub's cache without a warning. No `uv cache prune` or `uv cache clean`
   step: uv's own CI guide recommends `uv cache prune --ci` for caches that get uploaded, and on the volume it would
@@ -513,7 +519,8 @@ write.
   way was detected and downloaded again.
 - **Size.** uv never shrinks its cache by itself, and its documentation warns that on a self-hosted runner it "can
   grow unbounded" ([uv in GitHub Actions](https://docs.astral.sh/uv/guides/integration/github/)). Here the epoch
-  bounds it. Plan for the unpacked size of every package version a repository uses in one period. For CUDA builds that
+  bounds it, unless `rotate_days = 0` turns rotation off: then the operator has to raise `generation` or remove the
+  volume by hand. Plan for the unpacked size of every package version a repository uses in one period. For CUDA builds that
   is several gigabytes per PyTorch version, and `rotate_days = 7` suits such a repository better than 30. uv-managed
   Python installs are not in the cache directory (open question 3).
 
@@ -539,7 +546,9 @@ In addition to the uv cases under [Rollout](#rollout):
 9. **Damage.** `<path>/uv` replaced by a symlink, made read-only, and holding root-owned entries after `sudo uv sync`:
    each time the next job is redirected, warns and passes.
 10. **Trust.** A fork pull request on the trusted tier fails before checkout and leaves the `uv` directory unchanged.
-    The loader rejects `uv` with `untrusted = "allow"`, and `ValidatePoolInfo` rejects it on an untrusted-tier pool.
+    The loader rejects `uv` with `untrusted = "allow"`, and `ValidatePoolInfo` rejects it on an untrusted-tier pool. A
+    create that skips `ValidatePoolInfo` gets no uv cache on that tier. After a switch from `untrusted = "allow"` with
+    Go to `"fail"` with Go and uv, the first job starts on an empty volume.
 11. **Go unaffected.** The Go cases pass on a pool with `["go", "uv"]`, on the same volume.
 
 ### Cache kind and keys
