@@ -53,6 +53,11 @@ Earlier versions are described on the
 - Where GARM's container has no init process, the log said that the runner status
   watcher had started after that watch was already over, and the message about
   PID 1 in the log and in `host-gc status` contained a line break.
+- `[dind_cache].untrusted_actors` matches a login whatever its case, as GitHub
+  does. Before, an entry written as `Some-Bot` did not match `some-bot`. The
+  default entries are not affected. This needs the new runner image.
+- `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
+  such as `mona-cat_octo`. Before, the underscore made the config fail to load.
 
 ## [0.3.0] - 2026-12-25
 
