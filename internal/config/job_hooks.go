@@ -9,7 +9,8 @@ import (
 // checks finds damage (ADR-002). The provider passes the resolved value to the
 // runner as GARM_JOB_HOOKS.
 const (
-	// JobHooksFail stops the job before its first step. It is the default.
+	// JobHooksFail fails the job before its first step. It is the default. The runner
+	// still runs the steps that a failed job runs, such as those with if: always().
 	JobHooksFail = "fail"
 	// JobHooksWarn prints the finding and lets the job run.
 	JobHooksWarn = "warn"

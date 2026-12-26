@@ -68,6 +68,8 @@ and the `privileged` flag out of this channel: they have no field at all.
 | `runner_labels` | array of strings | Appended to the runner's labels. **Non-JIT mode only.** With JIT, GARM bakes the label set server-side, so these are inert. |
 | `extra_env` | object of string→string | Extra runner-container env. Governed by an **operator allowlist** and a **hard-reserved** set (see below). |
 | `dind_cache` | boolean | Opts the pool into the DinD image cache. Needs the `[dind_cache]` ceiling and an effective `dind_mode` of `privileged-sidecar`; otherwise `ValidatePoolInfo` rejects it. See [`[dind_cache]`](#dind_cache-dind-image-cache). |
+| `dep_cache` | array of tool names (`go`, `pip`, `uv`, `npm`) | **Experimental.** Opts the pool into the per-repository dependency cache for these tools. Needs the `[dep_cache]` ceiling and every tool in `allowed_tools`, and on the untrusted tier `[host_gc] mode = "act"` and no `pip` or `uv`, and an `extra_env` that does not replace the job-started hook; otherwise `ValidatePoolInfo` rejects it. Only `go` is available in this release. **On a trusted-tier pool the trust gate fails fork pull requests, `pull_request_target`, `issue_comment`, dependency bots and every event not in `trusted_events` before their first step.** See [`[dep_cache]`](#dep_cache-dependency-cache-experimental). |
+| `cache_tier` | `"trusted"` or `"untrusted"` | The pool's cache trust tier. Default `"trusted"`. `"untrusted"` gives the pool its own toolcache, pnpm store and dependency cache, which no trusted-tier pool mounts. It separates nothing on a `privileged-sidecar` pool. See [Trust tiers](#dep_cache-dependency-cache-experimental). |
 
 ### GARM-reserved keys (accepted and ignored)
 
@@ -99,6 +101,7 @@ they are rejected rather than silently ignored.
 
   The provider, the runner-image entrypoint or the interpreter relies on these names. `RUNNER_EPHEMERAL=false` or `DOCKER_HOST=...` would break the single-job teardown model or the DinD socket guarantees. `RUN_AS_ROOT=true` would run the runner and its job as **root**. The entrypoint reads `GARM_CRED_WAIT_SECONDS` and `WAIT_FOR_DOCKER_SECONDS` into Bash arithmetic, where a crafted value is command substitution as root. `SHELLOPTS`, `BASHOPTS` and `PS4` change how Bash runs the entrypoint, tracing included. `BASH_ENV`, `LD_*`, `PATH`, `DOTNET_STARTUP_HOOKS` and the Python names make an interpreter or loader run other code. A non-reserved, allowlisted name that collides with another provider-injected variable is dropped in favour of the provider's value: **provider-injected environment always wins**.
 - **`GARM_JOB_HOOKS` is reserved like every other `GARM_` name.** The runner image's job-started hook reads it, but the provider sets it from the typed `job_hooks` setting (next section), so `extra_env` cannot, even if you allowlist the name.
+- **`ACTIONS_RUNNER_HOOK_JOB_STARTED` is not reserved, but it rules out the dependency cache.** An allowlisted value replaces the runner image's job-started hook, and with it the pnpm store check and the [dependency cache](#dep_cache-dependency-cache-experimental)'s trust gate. `ValidatePoolInfo` therefore rejects a pool that sets it to anything but `/opt/garm/hooks/job-started.sh` together with `dep_cache`, and a runner that would start with another hook, or none, gets no dependency-cache volume.
 
 ### Job hooks (`job_hooks`)
 
@@ -106,7 +109,7 @@ A job can leave a persistent cache, such as the pnpm store, in a state that make
 
 | Value | Effect |
 |---|---|
-| `fail` (default) | The job fails before its first step, with an error annotation that names the cause and the fix. |
+| `fail` (default) | The job fails before its first step, with an error annotation that names the cause and the fix. GitHub then skips the job's steps, except those that also run in a failed job: steps with `if: always()` or `if: failure()`, and the `pre:` scripts of actions. |
 | `warn` | The finding is printed as a warning annotation (never an error) and the job runs. |
 | `off` | The checks do not run. |
 
@@ -141,6 +144,8 @@ This is the exact schema the binary validates against (`internal/extraspecs/sche
     "job_hooks": { "type": "string", "enum": ["fail", "warn", "off"] },
     "runner_labels": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "dind_cache": { "type": "boolean" },
+    "dep_cache": { "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": ["go", "pip", "uv", "npm"] } },
+    "cache_tier": { "type": "string", "enum": ["trusted", "untrusted"] },
     "extra_env": {
       "type": "object",
       "additionalProperties": { "type": "string" },
@@ -272,6 +277,7 @@ effect in a real config. Every `CreateInstance` logs one warning that names the 
 | `[status_report]` `timeout_seconds` | `90` | `0` to `600`. |
 | `[dind_cache]` | off | The DinD image cache. See below. |
 | `[host_gc]` | `mode = "log"` | Host space management. See below. |
+| `[dep_cache]` | off | The per-repository dependency cache (experimental, Go only). See below. |
 | `[logging]` `file` | unset | See below. |
 | `[logging]` `level` | `info` | `debug`, `info`, `warn` (or `warning`), `error`. `GARM_PROVIDER_DOCKER_LOG_LEVEL` overrides it. See below. |
 | `[flavors.<name>]` | none | `runner_image`, `runner_memory`, `dind_memory`, `runner_cpus`, `dind_cpus`. Unset fields use the top-level value. |
@@ -910,10 +916,11 @@ made while rounds reported a `protection` other than `ok`.
 
 A single configured image that is never pulled on the host, for example a
 top-level `runner_image` whose pools use only flavors, holds back the toolcache
-and pnpm volumes of old OS releases in its `generation` and `pnpm_major` for the
-whole host, under `log` and `act`: the provider cannot know which OS its jobs
-will use. Pull it once, or remove it from the config, to end that. Each round
-logs the entry's config key and the images it means.
+and pnpm volumes of old OS releases in its `generation` and `pnpm_major`, and
+the dependency cache volumes of old OS releases that its `[dep_cache]` selects,
+for the whole host, under `log` and `act`: the provider cannot know which OS its
+jobs will use. Pull it once, or remove it from the config, to end that. Each
+round logs the entry's config key and the images it means.
 
 The runner image must provide `sh`, `timeout`, `mv`,
 `rm` and `mkdir`, and `flock` for externals volumes; the provider's runner
@@ -1003,6 +1010,257 @@ and delete nothing else. Nothing `act` did needs undoing: emptied volumes refill
 on use, and removed images are pulled again. Set `mode = "off"` to stop rounds
 entirely; tombstones then expire on their own (above). Calls run the housekeeping inline
 again; the round's containers and volumes stay until removed by hand.
+
+### `[dep_cache]` (dependency cache, experimental)
+
+**Experimental, off by default.** A pool whose jobs download and build the same
+Go modules in every job can keep Go's module cache and build cache in a
+persistent, per-repository volume instead. The provider mounts the volume at
+`path` and sets `GOMODCACHE` and `GOCACHE` under it before the runner starts,
+so `go` uses it with no workflow change beyond the inputs listed below. The
+design is ADR-008 (per-repository language dependency caches). Only `go` is
+implemented in this release; `pip`, `uv` and `npm` are specified but rejected
+by the loader. It takes two switches: the operator ceiling below, and
+`{"dep_cache": ["go"]}` in a pool's `extra_specs`.
+
+```toml
+[dep_cache]
+enabled = true                # operator ceiling; default false
+allowed_tools = ["go"]        # tools a pool may enable; only "go" in this release
+path = "/opt/dep-cache"       # in-runner mount point
+generation = "1"              # salt in the volume names; raise to replace every volume
+rotate_days = 30              # trusted tier: 7-365; 0 turns rotation off
+untrusted_rotate_days = 7     # untrusted tier: 7-365, never off
+scope = "repository"          # or "pool"
+allow_org_shared = false      # organization pools; needs [cache].allow_org_shared too
+untrusted = "fail"            # the trust gate; "allow" turns it off
+trusted_events = ["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]
+untrusted_actors = ["dependabot[bot]", "renovate[bot]"]
+```
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | bool | `false` | The ceiling. With it off, `ValidatePoolInfo` rejects `dep_cache`, and a pool that still has it gets no dependency cache. Needs `[cache].enabled = true`. |
+| `allowed_tools` | array of strings | `["go"]` | Each of `go`, `pip`, `uv`, `npm`, at most once. Any tool other than `go` is rejected as not available in this release. |
+| `path` | string | `"/opt/dep-cache"` | The same rules as `toolcache_path`, and never at, inside or around `toolcache_path`, `pnpm_store_path` or the runner's home directory (`/home/runner`). |
+| `generation` | string | `"1"` | At most 32 characters, starting with a letter or digit, then letters, digits, `.`, `_` or `-`. It is part of every volume name: changing it starts every repository on a new, empty volume and supersedes the old ones. |
+| `rotate_days` | integer | `30` | The trusted tier's period. `7`–`365`, or `0` for no rotation. Rotation on needs `[host_gc] mode = "act"`, so a rotated-out volume is always emptied. |
+| `untrusted_rotate_days` | integer | `7` | The untrusted tier's period. `7`–`365`; it cannot be turned off, because the period is the only bound on what an untrusted job leaves for the next ones. A pool on the untrusted tier with `dep_cache` therefore needs `[host_gc] mode = "act"` (`ValidatePoolInfo` checks it). |
+| `scope` | string | `"repository"` | `"repository"`: one volume per repository, OS release and tier. `"pool"` also keys it by pool, at the cost of a cold cache per pool. |
+| `allow_org_shared` | bool | `false` | Gives organization and enterprise pools a dependency cache. Needs `[cache].allow_org_shared = true` as well, so sharing the toolcache across an organization does not also share every member's module and build caches. |
+| `untrusted` | string | `"fail"` | The trust gate on trusted-tier pools (below). `"allow"` turns it off: untrusted jobs then run on the trusted tier and can write what later trusted jobs use, the risk ADR-003 accepts for the toolcache. |
+| `trusted_events` | array of strings | `["push", "schedule", "workflow_dispatch", "merge_group", "pull_request"]` | Events whose jobs pass the gate, on any branch. At most 32 entries, each one of `push`, `schedule`, `workflow_dispatch`, `merge_group`, `release`, `repository_dispatch` (triggers that need write access to the repository) or `pull_request`, `pull_request_review`, `pull_request_review_comment` (whose payload carries the pull request the gate checks). Every other event is refused, among them `pull_request_target`, `issue_comment`, `issues`, `discussion`, `discussion_comment`, `watch`, `fork`, `check_run`, `check_suite`, `status`, `deployment_status` and `workflow_run`, which a non-collaborator or a fork's pull request can trigger. The runner image applies the same list. |
+| `untrusted_actors` | array of strings | `["dependabot[bot]", "renovate[bot]"]` | Actors whose jobs never pass the gate, checked against both `GITHUB_ACTOR` and `GITHUB_TRIGGERING_ACTOR`. The comparison ignores case, as GitHub logins do. Same format as `[dind_cache]`'s list. Remove a bot to trust it. |
+
+The table is validated only when `enabled = true`, and none of its keys can be
+set from `extra_specs`. `[dind_cache]` keeps its own `trusted_events` and
+`untrusted_actors`: its rule also requires the default branch.
+
+**Trust tiers.** A pool's `extra_specs.cache_tier` is `"trusted"` (the
+default) or `"untrusted"`. It keys the toolcache, the pnpm store and the
+dependency cache: an untrusted-tier pool gets volumes of its own, named with a
+`-u` suffix and labelled `garm.docker/cache-tier=untrusted`, and a
+trusted-tier pool never mounts one of them, including when the untrusted one
+was created first. Trusted-tier volumes keep the names and labels they had
+before this release, so turning the feature on changes nothing for existing
+pools. A tier is what the pool says it is: route only untrusted triggers to an
+untrusted-tier pool. `pip` and `uv` cannot be enabled on the untrusted tier.
+Both tiers on one host is a trade-off: a job in the other pool can cause the
+resource shortage in which the gate cannot hold, so separate them where that
+risk matters (["What the gate cannot do"](#dep_cache-dependency-cache-experimental),
+below).
+
+What the tiers do not separate:
+
+- **Pools with `dind_mode = "privileged-sidecar"`.** Their jobs are
+  root-equivalent on the host ([ADR-001](adr/ADR-001-dind-strategy.md),
+  "Residual risk") and can reach every volume on it, whatever the tier and
+  the repository. Do not run untrusted jobs on such a pool on a host that
+  also holds trusted caches.
+- **Diagnostic logs.** A repository's diagnostic-log volume is not tiered: the
+  jobs of all its pools mount the same one read-write at
+  `/actions-runner/_diag`, so an untrusted job can read, change or delete the
+  logs of trusted ones. The externals volume is not tiered either, but jobs
+  mount it read-only.
+
+**The trust gate.** On a trusted-tier `dep_cache` pool, with the default
+`untrusted = "fail"`, the runner image's `dep-cache.sh` decides before the
+first step whether the job may use the shared cache, whatever `job_hooks`
+says. A job passes when its event is in `trusted_events`, neither its actor nor
+its triggering actor is in `untrusted_actors`, and its event payload is
+readable; a `pull_request`, `pull_request_review` or
+`pull_request_review_comment` payload must carry the pull request, and
+whenever a payload carries one, its head repository must be the repository
+itself. Any other job is refused.
+
+Before it decides, the hook stops (`SIGSTOP`) the runner's `Runner.Worker`, the
+process that would run the job's steps. It continues the Worker only for a job
+that passes, and kills it for one that is refused. So once the hook has stopped
+the Worker, no step of a refused job runs, whatever its condition: not
+`actions/checkout`, not a step with `if: always()`, not the `pre:` script of an
+action. GitHub shows the job as failed within seconds, with this annotation and
+without step logs, and GARM removes the runner as after any job:
+
+```text
+Dependency cache trust gate: This pool shares a persistent dependency cache with the repository's trusted jobs, and this job is not trusted (<reason>), so the runner ends it before its first step, whatever the steps' conditions are. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.
+```
+
+`<reason>` is `event`, `actor`, `fork` or `payload`, or `check_failed` when the
+gate itself failed (a timeout, a crash, a missing `dep-cache.sh` in an image
+that still carries the capability label). Untrusted-tier pools are not gated.
+If the hook does not find the runner's processes by name, which a changed
+runner in a custom image could cause, it kills every process above it but
+PID 1. That ends the container, and GitHub shows a runner that lost contact
+instead of the reason.
+
+What the gate cannot do:
+
+- **Report a hook that was killed.** If something kills the hook itself before
+  it lets the job go on, usually the kernel because memory ran out, the Worker
+  stays stopped. No step runs, but the job looks busy in GitHub until you cancel
+  it or it reaches its `timeout-minutes`; the runner then kills the Worker, and
+  the job ends as cancelled. Cancel such a job, and look for an out-of-memory
+  kill in the host's kernel log.
+- **Act before it runs.** When the runner cannot start the hook, for example
+  because the disk is full, or the hook dies before it has stopped the Worker,
+  the runner fails the job but still runs its `if: always()` steps and `pre:`
+  scripts, with the cache mounted. Putting a pool that takes untrusted jobs
+  without the gate (an untrusted-tier pool, `untrusted = "allow"`, or no
+  `dep_cache`) on the host of a trusted-tier `dep_cache` pool is therefore a
+  trade-off: a job in the other pool can cause the resource shortage in which
+  the gate cannot hold. Separate them where that risk matters.
+
+The gate takes its settings (the mount point, the tier, `untrusted` and the two
+lists) from `/etc/garm/dep-cache.conf`, which the runner image's entrypoint
+writes as root before the runner starts, root-owned and read-only, and never
+from the environment, so no workflow can switch it off. A missing, unreadable
+or malformed file ends every job on the runner in the same way, with or without
+a dependency cache, with an annotation that names the file; use the stock entrypoint, as
+root.
+A workflow that accepts fork or dependency-bot pull requests picks the pool
+with a `runs-on` expression; see [How it works](how-it-works.md#dependency-cache-experimental).
+
+**Who gets a cache.**
+
+- **Repository-scoped entities**, and organization or enterprise ones only
+  with both `allow_org_shared` switches.
+- **Runner images that declare the capability.** The image must carry the
+  label `garm.docker/dep-cache=1`, which also promises the stock
+  entrypoint, `dep-cache.sh` and dispatcher; the images in
+  [`runner-images/`](../runner-images/README.md) do. The volume's OS key
+  follows the toolcache's rule: the `garm.docker/os-release` label, else the
+  image's content ID.
+- **Runners that run the stock job-started hook.** The hook holds the trust
+  gate, so `ACTIONS_RUNNER_HOOK_JOB_STARTED` must be
+  `/opt/garm/hooks/job-started.sh`, from the image or from the pool's
+  `extra_env`, which wins. This holds on both tiers and with
+  `untrusted = "allow"`, because the hook also creates and checks the cache
+  directories. The provider cannot see `/actions-runner/.env` in the image, whose
+  variables the runner applies over the container's: when that file sets
+  `ACTIONS_RUNNER_HOOK_JOB_STARTED` and a dependency cache is mounted, the
+  entrypoint exits with an error that names the file, and the runner never
+  starts. Remove the line from the image. The same happens when the file holds a
+  NUL byte, as UTF-16 text does: save it as UTF-8.
+
+**When a pool gets no cache.** A create that may not use the cache goes on
+without the mount and logs `dep_cache=ineligible` with one `reason` from the
+table. A Docker error while the volume is made or checked, or a runner image tag
+that moves during the create, fails the create instead, and GARM retries it.
+
+| `reason` | Meaning |
+|---|---|
+| `ceiling` | `[cache]` or `[dep_cache]` is off, or a requested tool is no longer in `allowed_tools`. |
+| `scope` | The entity is an organization or enterprise and one of the two `allow_org_shared` switches is off. |
+| `no_pool_id` | `scope = "pool"` and the bootstrap names no pool. |
+| `image_label` | The runner image lacks `garm.docker/dep-cache=1`. |
+| `job_started_hook` | The pool's `extra_env` or the runner image sets `ACTIONS_RUNNER_HOOK_JOB_STARTED` to something other than the stock hook, or the image does not set it. |
+| `host_gc_unavailable` | The tier rotates (always on the untrusted tier), but host GC rounds cannot run from this process: `mode` is not `act`, the provider has no config path to start a round with, or its PID 1 does not reap the round's detached process. Without rounds, each rotation would strand a full volume. |
+
+A mounted create logs one INFO line, `CreateInstance: dependency cache
+resolved`, with `dep_cache=mounted`, `tools`, `cache_tier`, `gate` (`fail`,
+`allow`, or `none` on the untrusted tier), `scope`, `rotate_days`, `epoch`,
+`hit` (the volume already existed) and a `workflow_requirements` pointer to
+the section below. The volume name is logged at DEBUG.
+
+**Volumes, rotation and generation.** A volume is keyed on the repository, the
+runner image's OS release, the tier, `generation`, the tier's rotation and the
+rotation epoch, plus the pool with `scope = "pool"`:
+`garm-cache-deps-<repokey>-<oskey>-<generation>-r<rotate>-e<epoch>[-p<poolkey>][-u]`.
+The epoch is `floor((day + offset) / rotate)`, where `day` comes from the
+Docker daemon's clock and `offset` is derived from the repository URL, so
+repositories roll over on different days. With rotation on, a repository moves
+to a new, empty volume every period, which bounds how long a damaged or
+poisoned cache lives and how far it grows. Each provider entry's protection
+record carries one (generation, tier, rotation) tuple per tier, and the host GC
+round (`act`) empties a superseded volume: one from an older epoch, another
+`generation`, a rotation or tier no record names, an OS release no runner image
+uses, or any `deps` volume once `[dep_cache]` is off. The current epoch and the
+next one are protected, for every OS release while one of the entry's runner
+images was never pulled on the host. As with every cache volume, the provider
+empties volumes and never removes them by name.
+
+To list them:
+
+```bash
+docker volume ls --filter label=garm.docker/cache-kind=deps
+```
+
+When superseded volumes are not being emptied, each round logs one WARN,
+`host GC round: superseded dependency cache volumes are not being emptied`,
+with `protection` and `mode`. With rotation on, it counts keys (repository, OS
+release, tier, generation, rotation, pool) that hold more than one superseded
+volume past the grace, or one at least two periods old (`affected_keys`,
+`superseded_unemptied`, `worst_volume`, `oldest_epoch`); this happens when the
+protection records cannot be trusted or wipes keep failing. Volumes with
+`rotate_days = 0` that a round would empty but does not, because `mode` is not
+`act`, are counted in `superseded_unemptied_no_rotation`. The round skips the
+line when it could not read the volumes or the records.
+
+**Damaged caches.** After the gate, `dep-cache.sh` checks the cache
+directories. When one is a symlink, not a directory, not owned by the runner
+user, not readable, writable and searchable by it, or holds another user's
+entries where Go writes, that job uses a job-local cache under `$RUNNER_TEMP`
+and the job log shows a warning annotation. The volume is replaced at the
+repository's next rotation, or at once for every repository when you raise
+`generation`. The usual cause is a step that runs Go as root with the runner's
+environment (`sudo -E go test`): it leaves root-owned directories in the cache.
+Use `sudo` without `-E`, or build as the runner user and run only the test
+binary with `sudo`.
+
+**Workflow requirements.** The provider cannot change a workflow, and a
+`setup-*` action cannot tell that its cache directory is already persistent.
+Every workflow that runs on a `dep_cache` pool needs:
+
+| Action | Required | If missed |
+|---|---|---|
+| `actions/setup-go` | `cache: false` | It restores its archive over the read-only module directories, which fails as a miss, and its post step uploads the whole persistent cache. |
+| `actions/cache` | no step whose `path` is inside `path` or names `GOMODCACHE` or `GOCACHE` | Same as a setup action's cache. |
+| any step | no `go clean -modcache` or `go clean -cache` | Empties the cache under the repository's concurrent jobs; Go builds running at that moment can fail. |
+| `go test` of anything outside the module, such as a database, an API or another container | `-count=1` | The test can pass without running; see below. |
+
+`GOCACHE` holds test results as well as builds, so they persist across jobs
+too. When the package, the flags, and the files in the module and the
+environment variables that the test read have not changed, `go test ./...`
+prints the earlier job's result, marked `(cached)`, and does not run the test.
+Go cannot see that a service the test talks to has changed or is down. Run
+such tests with `go test -count=1`, which never uses a cached result. Unit
+tests that depend only on the module need nothing.
+
+[How it works](how-it-works.md#dependency-cache-experimental) has the check
+that finds a workflow that missed one.
+
+**Mixed versions.** Upgrade every provider that uses the same Docker daemon
+before you set `cache_tier = "untrusted"` on a pool: an older one does not tell
+the tiers apart, as described next.
+
+**Downgrades.** Older binaries reject unknown `extra_specs` keys, and do not
+tell the tiers apart: an older release could mount an untrusted-tier toolcache
+or pnpm store on a trusted pool when no trusted one exists. Before downgrading
+below the release that adds this feature, remove `dep_cache` and `cache_tier`
+from every pool, then remove the untrusted-tier volumes
+(`docker volume ls --filter label=garm.docker/cache-tier=untrusted`), then
+downgrade. The `deps` volumes stay until removed by hand:
+`docker volume prune -a --filter label=garm.docker/cache-kind=deps`.
 
 ### `[logging]` (persistent log file)
 

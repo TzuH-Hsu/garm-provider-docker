@@ -93,13 +93,16 @@ type result struct {
 }
 
 // runHook runs script the way the runner does, with env as the whole
-// environment apart from PATH.
-func runHook(t *testing.T, script string, env map[string]string) result {
+// environment apart from PATH. The runner passes no args. A shell of its own starts the
+// script: the dispatcher stops, and may kill, the process that started it.
+func runHook(t *testing.T, script string, env map[string]string, args ...string) result {
 	t.Helper()
+	requirePatchedProc(t, script)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "bash", "--noprofile", "--norc", "-e", "-o", "pipefail", script)
+	const parent = `bash --noprofile --norc -e -o pipefail "$0" "$@"; exit "$?"`
+	cmd := exec.CommandContext(ctx, "bash", append([]string{"--noprofile", "--norc", "-c", parent, script}, args...)...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "LC_ALL=C"}
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -308,12 +311,16 @@ func TestPnpmStoreCheck(t *testing.T) {
 
 // stage copies the real dispatcher into a temp tree and returns its path with
 // the (empty) drop-in directory next to it, which is where the dispatcher looks.
+// The copy reads a settings file next to it that says the runner has no
+// dependency cache, the file the entrypoint writes for such a runner.
 func stage(t *testing.T) (dispatcher, dropins string) {
 	t.Helper()
 	requireBash(t)
 	root := t.TempDir()
 	dispatcher = filepath.Join(root, "job-started.sh")
 	mustCopy(t, filepath.Join(hooksDir(t), "job-started.sh"), dispatcher)
+	patchConf(t, dispatcher)
+	writeConfFile(t, confPathFor(dispatcher), confBody(nil))
 	dropins = filepath.Join(root, "job-started.d")
 	if err := os.MkdirAll(dropins, 0o755); err != nil {
 		t.Fatal(err)
@@ -491,6 +498,8 @@ func TestDispatcherAnnotationLevelFollowsMode(t *testing.T) {
 		root := t.TempDir()
 		mustCopy(t, filepath.Join(hooksDir(t), "job-started.sh"), filepath.Join(root, "job-started.sh"))
 		mustCopy(t, filepath.Join(hooksDir(t), "job-started.d", "10-pnpm-store.sh"), filepath.Join(root, "job-started.d", "10-pnpm-store.sh"))
+		patchConf(t, filepath.Join(root, "job-started.sh"))
+		writeConfFile(t, confPathFor(filepath.Join(root, "job-started.sh")), confBody(nil))
 		store := t.TempDir()
 		mustWrite(t, filepath.Join(store, pnpmBinaryRel), "")
 		r := runHook(t, filepath.Join(root, "job-started.sh"), map[string]string{"pnpm_config_store_dir": store, "GARM_JOB_HOOKS": "warn"})
@@ -748,6 +757,8 @@ func TestShippedHooksAsInstalled(t *testing.T) {
 		mustCopy(t, filepath.Join(hooksDir(t), "job-started.d", e.Name()), filepath.Join(root, "job-started.d", e.Name()))
 	}
 	hook := filepath.Join(root, "job-started.sh")
+	patchConf(t, hook)
+	writeConfFile(t, confPathFor(hook), confBody(nil))
 
 	store := t.TempDir()
 	env := func(extra map[string]string) map[string]string {
@@ -812,7 +823,12 @@ func TestDockerfilesInstallTheHooks(t *testing.T) {
 				"COPY --chmod=0755 common/hooks/job-started.sh /opt/garm/hooks/job-started.sh",
 				"COPY --chmod=0755 common/hooks/job-started.d/ /opt/garm/hooks/job-started.d/",
 				"COPY --chmod=0755 common/hooks/slot-trust.sh /opt/garm/hooks/slot-trust.sh",
+				"COPY --chmod=0755 common/hooks/dep-cache.sh /opt/garm/hooks/dep-cache.sh",
 				"ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh",
+				// The dependency cache capability (ADR-008): the label and a
+				// runner-owned, empty mount point.
+				`garm.docker/dep-cache="1"`,
+				"RUN mkdir -p /opt/dep-cache && chown 1001:1001 /opt/dep-cache",
 			} {
 				if !strings.Contains(df, want) {
 					t.Errorf("Dockerfile lacks %q", want)

@@ -124,6 +124,10 @@ func (p *Provider) createAndStartRunnerOnce(ctx context.Context, cfg *container.
 		p.bestEffortRemoveContainer(ctx, created.ID)
 		return "", rerr
 	}
+	if ierr := p.checkRunnerImage(ctx, created.ID, plan.runnerImageID); ierr != nil {
+		p.bestEffortRemoveContainer(ctx, created.ID)
+		return "", ierr
+	}
 	// Every wipe hold assumes a create pins its caches within the in-flight deadline
 	// of its claim network; a slower one fails closed (ADR-007). A create without caches
 	// needs the check too: the container joins the job network by name, so if this

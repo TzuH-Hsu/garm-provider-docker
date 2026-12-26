@@ -75,6 +75,7 @@ type Config struct {
 	StatusReport StatusReport     `toml:"status_report"`
 	Logging      Logging          `toml:"logging"`
 	HostGC       HostGC           `toml:"host_gc"`
+	DepCache     DepCache         `toml:"dep_cache"`
 
 	// UnknownKeys lists the keys Load found in the file and ignored, so a caller can
 	// warn about a misspelled one.
@@ -97,6 +98,7 @@ func Load(path string) (Config, error) {
 		Cache:     defaultCache(),
 		DindCache: defaultDindCache(),
 		HostGC:    defaultHostGC(),
+		DepCache:  defaultDepCache(),
 	}
 
 	md, err := toml.DecodeFile(path, &cfg)
@@ -178,6 +180,9 @@ func (c Config) Validate() error {
 	}
 	if err := c.HostGC.validate(); err != nil {
 		return fmt.Errorf("[host_gc]: %w", err)
+	}
+	if err := c.validateDepCache(); err != nil {
+		return fmt.Errorf("[dep_cache]: %w", err)
 	}
 	if err := c.Logging.validate(); err != nil {
 		return fmt.Errorf("[logging]: %w", err)

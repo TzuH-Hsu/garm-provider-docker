@@ -52,7 +52,8 @@ exec timeout -s KILL "$3" /bin/sh -c "$4" garm-wipe "$1" "$2"
 // wipeScript empties one cache volume by moving every top-level entry into
 // .garm-trash/<id>/ with rename, atomic within the filesystem, then deleting the trash.
 // A tool directory moves with its completion markers inside it, so a tool is either
-// whole or absent. For an externals volume it holds the seed's flock throughout, moves
+// whole or absent. A job can write every kind but externals, so anything at the trash
+// path that is not a directory is unlinked first. For an externals volume it holds the seed's flock throughout, moves
 // the seeded marker first, and writes .garm-wipe-id last. It exits 3 when it stops
 // before its first rename, and 1 on any later failure.
 const wipeScript = `T=` + wipeMountDir + `
@@ -62,13 +63,17 @@ if [ "$KIND" = externals ]; then
   exec 9>"$T/` + externalsSeedLockBasename + `" || exit 3
   flock -w 60 9 || exit 3
 fi
+if [ -L "$T/` + wipeTrashDir + `" ] || { [ -e "$T/` + wipeTrashDir + `" ] && [ ! -d "$T/` + wipeTrashDir + `" ]; }; then
+  rm -f -- "$T/` + wipeTrashDir + `" || exit 3
+fi
 mkdir -p "$T/` + wipeTrashDir + `/$ID" || exit 3
 if [ "$KIND" = externals ] && [ -e "$T/` + externalsSeededMarkerBasename + `" ]; then
   mv -- "$T/` + externalsSeededMarkerBasename + `" "$T/` + wipeTrashDir + `/$ID/" || exit 1
 fi
 for e in "$T"/* "$T"/.[!.]* "$T"/..?*; do
   case "${e##*/}" in
-    ` + wipeTrashDir + `|` + externalsSeedLockBasename + `) continue ;;
+    ` + wipeTrashDir + `) continue ;;
+    ` + externalsSeedLockBasename + `) [ "$KIND" != externals ] || continue ;;
   esac
   if [ -e "$e" ] || [ -L "$e" ]; then
     mv -- "$e" "$T/` + wipeTrashDir + `/$ID/" || exit 1
@@ -100,12 +105,12 @@ type VolumeWipeContainerSpec struct {
 const wipeHelperUser = "0:0"
 
 // BuildVolumeWipeContainer returns the config of the helper that empties one
-// superseded toolcache, pnpm or externals volume (ADR-007, Volume wipes): no network,
+// superseded toolcache, pnpm, externals or deps volume (ADR-007, Volume wipes; ADR-008): no network,
 // only the target volume mounted, and a fixed script under its own timeout. Creating
 // it pins the volume, which the round then revalidates before starting it.
 func BuildVolumeWipeContainer(s VolumeWipeContainerSpec) (*container.Config, *container.HostConfig, error) {
 	switch s.Kind {
-	case CacheKindToolcache, CacheKindPnpm, CacheKindExternals:
+	case CacheKindToolcache, CacheKindPnpm, CacheKindExternals, CacheKindDeps:
 	default:
 		return nil, nil, fmt.Errorf("cache kind %q is never wiped", s.Kind)
 	}

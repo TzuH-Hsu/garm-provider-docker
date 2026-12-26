@@ -1,16 +1,18 @@
 # ADR-008: Per-repository language dependency caches and preinstalled CI tools
 
-Status: Proposed
+Status: Proposed; phase 1 is implemented in pull request
+[#117](https://github.com/TzuH-Hsu/garm-provider-docker/pull/117)
 
-This is a design for a feature that is not implemented. Nothing here changes behaviour. If it is built, it amends
-ADR-002 (a runner image capability label, an entrypoint step, and a fixed job-started pre-check that is the only
-hook code allowed to write `$GITHUB_ENV` and that fails untrusted jobs on trusted-tier pools), ADR-003 (a new
-cache kind keyed like the toolcache, with a rotation epoch, and a trust tier in the key of the toolcache and the
-pnpm store as well; see [Trust tiers](#trust-tiers-and-the-amendment-to-adr-003)), ADR-005 (a new config table
+Phase 1 is the Go cache with the trust tiers and the trust gate, experimental and off by default. The caches for
+pip, uv and npm are not implemented, and the loader rejects them. This ADR amends ADR-002 (a runner image
+capability label, an entrypoint step, and a fixed job-started pre-check that is the only hook code allowed to write
+`$GITHUB_ENV` and that ends untrusted jobs on trusted-tier pools), ADR-003 (a new cache kind keyed like the
+toolcache, with a rotation epoch, and a trust tier in the key of the toolcache and the pnpm store as well; see [Trust tiers](#trust-tiers-and-the-amendment-to-adr-003)), ADR-005 (a new config table
 and the `extra_specs` keys `dep_cache` and `cache_tier`) and [ADR-007](ADR-007-host-cleanup.md) (the new kind
 joins the superseded-volume wipe, and protection records carry the new salt, tier and rotation). It reuses
 ADR-006's `trusted_events` and `untrusted_actors` semantics without changing ADR-006. ADR-004's teardown
-predicate is unchanged.
+predicate is unchanged. The [Amendments](#amendments) section records what changed between the proposal and the
+implementation; where it and the sections above disagree, the Amendments section wins.
 
 The decision is per tool. Go gets a provider-managed cache volume, keyed by repository, OS release and trust tier,
 behind a fail-closed trust gate. pip defaults to a pull-through proxy, which needs no provider code. uv and npm
@@ -71,8 +73,8 @@ Constraints carried over from the earlier decisions:
 Checked against primary sources: the runner at tag `v2.338.2`, `@actions/cache` 6.3.0 (toolkit commit
 `0c3a9c3`), `actions/setup-go` v7.1.0, `actions/setup-node` v7.2.0, `actions/setup-python` v7.1.0,
 `astral-sh/setup-uv` v10.4.2, pip 26.3, uv 0.13.13, npm 11.21.3, Moby `docker-v29.9.2`, the Go, uv, pip and npm
-documentation, ADR-007's phase 1 on `main` (released in `v0.2.15`), and its phase 2 as proposed in pull request
-#111, which is open.
+documentation, ADR-007's phase 1 (released in `v0.2.15`), and its phase 2 (pull request #111, released in
+`v0.2.18`).
 
 1. **The runner overwrites the cache service URL on every step.** The Node and container action handlers set
    `ACTIONS_RUNTIME_TOKEN`, `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL` and, when the service sends them,
@@ -190,8 +192,14 @@ documentation, ADR-007's phase 1 on `main` (released in `v0.2.15`), and its phas
     therefore reaches a toolcache volume only while it is empty.
 11. **Hooks can stop a job and change later steps' environment, but nothing sees step inputs or keeps step logs.**
     If a job-started script exits non-zero, "the job will not run and will be marked as failed", and
-    `continue-on-error` does not apply to it; the dispatcher already relies on this to stop a job before its first
-    step ([`job-started.sh`](../../runner-images/common/hooks/job-started.sh)). Job-started hooks "can also use
+    `continue-on-error` does not apply to it. The first half is not what the runner does: it queues the hook as an
+    ordinary step ([`JobExtension.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/JobExtension.cs#L303-L313)),
+    and after a failed step it still evaluates the condition of every later one
+    ([`StepsRunner.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/StepsRunner.cs#L200-L240)).
+    So an `if: always()` step runs after a failed hook, and so does an action's `pre:` script, whose condition
+    defaults to `always()`
+    ([`ActionManifestManager.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/ActionManifestManager.cs#L458)).
+    The dispatcher's damage checks accept that; the trust gate does not (Trust gate). Job-started hooks "can also use
     environment files"
     ([run scripts](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts)): the
     runner sets up the file commands before the hook and processes them after it, as for any step
@@ -207,10 +215,10 @@ documentation, ADR-007's phase 1 on `main` (released in `v0.2.15`), and its phas
 12. **A self-hosted runner must stay current.** With automatic updates off, the runner must be updated within
     63 days of a newer release, or GitHub stops assigning it jobs
     ([self-hosted runners reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)).
-13. **This ADR depends on ADR-007's phase 2.** Phase 1, log only, is on `main` and was released in `v0.2.15`; its
-    loader rejects `[host_gc].mode = "act"`. Phase 2, which adds `act`, the volume wipe and the wipe helper, is
-    proposed in pull request [#111](https://github.com/TzuH-Hsu/garm-provider-docker/pull/111), which is open.
-    Rotation needs `[host_gc].mode = "act"` and therefore ships only with or after #111. What this ADR relies on:
+13. **This ADR depends on ADR-007's phase 2.** Phase 1, log only, was released in `v0.2.15`; its loader rejects
+    `[host_gc].mode = "act"`. Phase 2, which adds `act`, the volume wipe and the wipe helper, was merged in pull
+    request [#111](https://github.com/TzuH-Hsu/garm-provider-docker/pull/111) and first released in `v0.2.18`.
+    Rotation needs `[host_gc].mode = "act"`. What this ADR relies on:
     - The protection set is a flat union over live records: generations, pnpm majors and OS keys are separate sets,
       so a toolcache volume is protected when its generation is in any record and its OS key is in any record.
     - A round considers only the cache kinds it knows (toolcache, pnpm, externals), and the wipe helper refuses any
@@ -218,9 +226,8 @@ documentation, ADR-007's phase 1 on `main` (released in `v0.2.15`), and its phas
     - `[host_gc].mode` defaults to `log`, which writes records and wipes nothing.
     - A volume is wiped only while the protection set's status is OK, which needs a fresh, complete record from
       every active controller; otherwise every volume stays log-only.
-    - The wipe helper, as proposed in #111, runs as `User "0:0"` explicitly, so an image with a non-root `USER`
-      can still remove read-only directories such as Go's module cache. If #111 changes this before it merges,
-      this ADR's wipe needs the same guarantee from it.
+    - The wipe helper runs as `User "0:0"` explicitly, so with an image whose `USER` is not root it can still
+      remove read-only directories such as Go's module cache.
     - Each superseded volume leaves an empty shell and create-once record volumes (`volume-superseded`, then
       `volume-reclaimed`, and `volume-protected` if it is selected again); neither shells nor records are removed
       automatically.
@@ -452,13 +459,16 @@ too. It applies to every pool with persistent caches, with or without `dep_cache
   candidates it finds and refuses any volume labelled `cache-tier=untrusted`, both when it selects and in post-pin
   revalidation; an untrusted-tier create requires the label. A squatter on either name is routed around as before.
 - **Not tiered.** The externals volume holds no repository data and is mounted read-only. The diagnostic-log
-  volume is not part of this amendment.
+  volume is not part of this amendment: jobs of both tiers mount the repository's one volume read-write, so an
+  untrusted job can read, change or delete the logs of trusted ones. Nothing runs from it.
+- **Not a boundary on `privileged-sidecar` pools.** Their jobs are root-equivalent on the host (ADR-001, "Residual
+  risk") and can reach every volume there, so an untrusted-tier pool in that mode can write the trusted tier's
+  caches. Untrusted jobs do not belong on such a pool on a host with trusted caches.
 - **What a tier is not.** A tier is what the pool says it is. Only the trust gate checks the job against it, and
   only on `dep_cache` pools; a trusted-tier pool without `dep_cache` keeps ADR-003's accepted risk, and extending
   the gate to it is open question 7.
 
-ADR-003 is not edited by this pull request. If this ADR is accepted and built, ADR-003 gains a dated amendment
-that points here, in the release that ships the tier.
+ADR-003 has an amendment that points here.
 
 ### Mount and environment
 
@@ -549,10 +559,10 @@ derived image never runs a job on a cache it cannot use safely.
     reaches the annotation;
   - any other output is dropped;
   - the pre-check's own exit status is read from a status file (or `PIPESTATUS` when it runs outside the output
-    pipe), because `timeout ... | head -c` would hide it. While the trust gate is active, the status decides
-    whether the job runs at all (Trust gate). While it is not, on `124` or `137`, a timeout or the kill after it,
-    the dispatcher prints the fixed line `Dependency cache: pre-check timed out; tools run on the volume
-    unchecked`, and any other status is ignored.
+    pipe), because `timeout ... | head -c` would hide it. On `124` or `137`, a timeout or the kill after it, the
+    dispatcher prints the fixed line `Dependency cache: pre-check timed out; tools run on the volume unchecked`,
+    and any other status is ignored. The trust gate is a separate run of the script with its own time limit, and
+    its status decides whether the job runs at all (Trust gate).
 
   The dispatcher contract for drop-ins (`0`, `10`, anything else) is unchanged; the gate's status belongs to the
   fixed pre-check, not to the drop-in contract.
@@ -566,31 +576,34 @@ derived image never runs a job on a cache it cannot use safely.
 
   This is review plus a test, not a sandbox: a drop-in running as the runner user can still find the file under
   the runner's `_runner_file_commands` directory.
-- **If the pre-check times out** or crashes while the trust gate is active, the job fails (Trust gate). Otherwise
-  nothing is redirected: the job runs on the volume, unchecked, as it would without the pre-check. A damaged
-  directory then makes the tool fail or run uncached, and the next job's pre-check tries again.
+- **If the pre-check times out** or crashes, nothing is redirected: the job runs on the volume, unchecked, as it
+  would without the pre-check. A damaged directory then makes the tool fail or run uncached, and the next job's
+  pre-check tries again. This holds with the trust gate active too: by then the gate has already passed the job.
 
 ### Trust gate
 
 GitHub's ref scoping and read-only tokens (fact 3) cannot be reproduced on a shared read-write volume, and the
-provider does not know the job when it mounts one. What it can do is stop an untrusted job before the job runs any
-step: a job-started script that exits non-zero fails the job, and none of its steps run (fact 11). The gate does
-that, and fails closed. The volume is already mounted when the gate runs, because the provider mounts it before
-GitHub assigns the job, but nothing of the job runs while it is.
+provider does not know the job when it mounts one. What the runner image can do is end an untrusted job before the
+job runs any step, from the job-started hook, which runs before everything the job brings with it. A hook that only
+exits non-zero is not enough, because steps with `if: always()` and `pre:` scripts run after it (fact 11). So the
+hook stops the process that would run them before it decides, and ends that process when it refuses. The volume is
+already mounted by then, because the provider mounts it before GitHub assigns the job. Everything below holds from the
+moment the hook runs; what can happen before that is listed under Gaps.
 
-- **Where it runs.** In `dep-cache.sh`, first, before the pre-check touches the volume, whatever `job_hooks` says.
+- **Where it runs.** The dispatcher runs `dep-cache.sh gate` before anything else, whatever `job_hooks` says.
   It is active when the pool's tier is `trusted` and `[dep_cache].untrusted` is `"fail"`, the default. The provider
-  passes the tier, the mode and the two lists below as provider-injected variables (`GARM_DEP_CACHE_TIER`,
-  `GARM_DEP_CACHE_UNTRUSTED`, `GARM_DEP_CACHE_TRUSTED_EVENTS`, `GARM_DEP_CACHE_UNTRUSTED_ACTORS`), which `extra_env`
-  cannot override (ADR-005) and no step can change before the hook runs. They hold no secret. The payload is read
-  with the image's `jq` or `python3` under a fixed `PATH`, as `slot-trust.sh` does.
+  passes the mount point, the tier, the mode and the two lists below to the container, and the entrypoint, as root and
+  before the runner starts, writes them to `/etc/garm/dep-cache.conf`, root-owned and read-only. The gate reads only
+  that file, never the environment (Amendments). The payload is read with the image's `jq` or `python3` under a fixed
+  `PATH`, as `slot-trust.sh` does.
 - **The rule.** ADR-006's `trusted_events` and `untrusted_actors` semantics, without its default-branch condition.
   A job is trusted when all of these hold:
   - `GITHUB_EVENT_NAME` is in `[dep_cache].trusted_events` (default `push`, `schedule`, `workflow_dispatch`,
-    `merge_group` and `pull_request`);
+    `merge_group` and `pull_request`) and in the runner image's own list of events that may be trusted;
   - neither `GITHUB_ACTOR` nor `GITHUB_TRIGGERING_ACTOR` is in `[dep_cache].untrusted_actors` (default
-    `dependabot[bot]` and `renovate[bot]`);
-  - the event payload at `GITHUB_EVENT_PATH` is readable, and when it carries a pull request,
+    `dependabot[bot]` and `renovate[bot]`), compared without regard to case, as GitHub logins are;
+  - the event payload at `GITHUB_EVENT_PATH` is readable, it carries a pull request if the event is
+    `pull_request`, `pull_request_review` or `pull_request_review_comment`, and when it carries one,
     `pull_request.head.repo.full_name` equals the payload's `repository.full_name`. A fork's pull request fails
     this, and so does one whose head repository no longer exists (`head.repo` is null): a missing field is
     untrusted.
@@ -599,19 +612,61 @@ GitHub assigns the job, but nothing of the job runs while it is.
   who can push a branch can already write the toolcache. ADR-006 also requires the default branch because it keeps
   a privileged daemon's state between jobs; this cache's boundary is the repository and its tier.
 - **Untrusted by default:** `pull_request_target`, `issue_comment`, `workflow_run`, `pull_request_review`,
-  `pull_request_review_comment` and every other event not listed. The loader refuses `pull_request_target` and
-  `issue_comment` in `trusted_events`: the first runs with the base repository's rights for a pull request that
-  may come from a fork, and the second lets anyone who can comment start a job. `workflow_run` may be listed; the
-  fork test then compares `workflow_run.head_repository.full_name` with the payload's repository.
+  `pull_request_review_comment` and every other event not listed. Only events whose trigger needs write access to the
+  repository, and the three pull request events the fork test covers, can be listed; the loader, the JSON schema and
+  the runner image refuse the rest (Amendments). `pull_request_target`, for example, runs with the base repository's
+  rights for a pull request that may come from a fork, and `issue_comment` lets anyone who can comment start a job.
 - **Fail closed.** While the gate is active, the dispatcher lets the job run only when `dep-cache.sh` exits `0`.
   Exit `20` means untrusted, with the first line `Dependency cache: untrusted <reason>`, where `<reason>` is one of
-  `event`, `actor`, `fork` or `payload`. A timeout (`124`, `137`), a crash, any other status, and a missing
-  `dep-cache.sh` while `GARM_DEP_CACHE_DIR` is set fail the job as well. The dispatcher then prints one annotation
-  from a fixed template, with the reason rebuilt from the fixed set or `check_failed` for anything else, and exits
-  `1` without running a drop-in, so "Set up runner" fails, the job is marked failed, and no step runs,
-  `actions/checkout` included: `::error title=Dependency cache trust gate::This pool shares a persistent
-  dependency cache with the repository's trusted jobs, and this job is not trusted (<reason>), so it is stopped
-  before its first step. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.`
+  `config`, `event`, `actor`, `fork` or `payload`. A timeout (`124`, `137`), a crash, any other status, a missing
+  `dep-cache.sh`, a process that cannot be started, and an error or a signal that would end the dispatcher itself
+  before the gate has decided refuse the job as well. A missing or malformed settings file refuses every job, with
+  or without a dependency cache (reason `config`). The dispatcher then ends the job without running a drop-in, with
+  one message from a fixed template, the reason rebuilt from the fixed set or `check_failed` for anything else:
+  `Dependency cache trust gate: This pool shares a persistent dependency cache with the repository's trusted jobs,
+  and this job is not trusted (<reason>), so the runner ends it before its first step, whatever the steps' conditions
+  are. Run untrusted triggers on a pool with cache_tier = "untrusted" or without dep_cache.`
+- **How the hook controls the job.** The runner is two processes: `Runner.Listener` takes one job from GitHub and
+  starts `Runner.Worker` for it, and the Worker runs the hook and then the job's steps. The hook runs as the same
+  user, and nothing of the job has run yet that could interfere.
+  1. Before it does anything else, it walks up from its parent to the Listener and stops the Worker, and anything
+     between the Worker and itself, with `SIGSTOP`. It leaves this out only when the settings file says that there is
+     no gate: no mount point, the untrusted tier, or `untrusted = "allow"`.
+  2. The gate decides. When the job passes, the hook runs ADR-006's `slot-trust.sh`, which deletes a key that no step
+     may read, and then lets the Worker go on with `SIGCONT`. Nothing that goes wrong with that script refuses the job.
+  3. When it does not, the hook writes the reason to the Worker's stderr, sends `SIGKILL`, which ends a stopped
+     process too, and returns only when these processes are dead.
+
+  Steps 1 and 3 use only what bash does itself. When memory or PIDs have run out, no process can be started, and bash
+  ends a script at the first fork that fails; that must not keep the hook from refusing.
+  - **The guarantee:** from the moment the hook has stopped the Worker, no step, no `pre:` or `post:` script and no
+    container of the job runs unless the gate has let the job pass, whatever their conditions are and however the hook
+    ends. This does not depend on how the runner treats a failed hook or a condition. It says nothing about a runner
+    that never gets as far as running the hook (Gaps).
+  - **When the names are not the expected ones:** without a `Runner.Listener` above it, the hook stops and kills the
+    topmost `Runner.Worker` above it and everything below that, and whatever started the Worker stays. Without either,
+    it does so with every ancestor but PID 1, which in the runner images is `run.sh`, so the container ends; GitHub
+    then only sees the runner disappear.
+  - **When the hook dies before it has let the Worker go on,** the Worker stays stopped. The likely cause is the
+    kernel's OOM killer: the runner gives the processes it starts an `oom_score_adj` of 500, but not the Worker
+    ([`ProcessInvoker.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Sdk/ProcessInvoker.cs#L569-L590)),
+    so the hook goes first, and no trap runs on `SIGKILL`. The job then looks busy until someone cancels it or GitHub
+    cancels it at its `timeout-minutes`. The Listener passes the cancellation on, gets no reaction, and after the
+    cancellation timeout, at least 45 seconds, kills the Worker with `SIGKILL`
+    ([`JobDispatcher.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Listener/JobDispatcher.cs#L621-L697)).
+    A stopped process never runs again that way, so no step does. A job that hangs is the price: the other outcome is
+    an untrusted job on the trusted cache.
+  - **While the gate decides and `slot-trust.sh` runs,** for well under a second as a rule, the Worker handles nothing,
+    a cancellation included. It handles one after the hook has let it go on, or the Listener kills it as above. It
+    also does not read the hook's output, so the hook prints nothing in that time: a full pipe would block it.
+  - **What GitHub shows:** the Listener stays alive, sees the Worker exit with a status that is no job result, and
+    completes the job as failed within seconds, with what the Worker wrote to stderr as an annotation of the job
+    ([`JobDispatcher.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Listener/JobDispatcher.cs#L545-L592)).
+    The hook writes the reason there before the kill, so the annotation reads `Dependency cache trust gate: This pool
+    shares ...`. The Worker's own record of the job, its "Set up runner" log and the hook's `::error` line included,
+    is lost.
+  - **What GARM sees:** a runner that finished one failed job. The Listener exits after its one job, the container
+    stops, and GARM removes the instance.
 - **`untrusted = "allow"`** turns the gate off for a provider entry. Untrusted jobs then run on the trusted tier and
   can write what later trusted jobs use, which is ADR-003's accepted risk. The create log line records the mode.
 - **Untrusted-tier pools are not gated**: running untrusted triggers is what they are for. Their volumes are
@@ -643,14 +698,28 @@ GitHub assigns the job, but nothing of the job runs while it is.
   not do this keeps working for trusted triggers and fails for untrusted ones, visibly,
   instead of sharing the trusted cache with them.
 - **Gaps.** The gate covers job code that starts after it. It does not cover:
-  - code an image runs before the hook, such as a runner container hook (`ACTIONS_RUNNER_CONTAINER_HOOKS`) the
-    image configures, which sees the mounted volume before the gate decides, as in ADR-006;
+  - a runner that fails before the hook has stopped the Worker. The runner prepares the hook like any step: it checks
+    that the script exists, writes the event payload and starts bash
+    ([`JobHookProvider.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/JobHookProvider.cs#L41-L92)).
+    When that fails, for example on a full disk, or when something kills bash in its first milliseconds, the hook's
+    step fails and the runner goes on to the `if: always()` steps and `pre:` scripts, with the volume mounted. No code
+    in the hook can help there. The job cannot bring this about itself, because none of it has run yet, but another
+    job on the same host can fill the disk or use up the memory. Putting a pool that takes untrusted jobs without the
+    gate (an untrusted-tier pool, a pool with `untrusted = "allow"`, or one without `dep_cache`) on the host of a
+    trusted-tier `dep_cache` pool is therefore a trade-off: a job in the other pool can cause the resource shortage in
+    which the gate cannot hold. Separate them where that risk matters;
+  - code an image runs before the hook. A runner container hook (`ACTIONS_RUNNER_CONTAINER_HOOKS`) is not such
+    code: the runner calls it when it starts the job's containers, a step that comes after the job-started hook
+    ([`JobExtension.cs`](https://github.com/actions/runner/blob/v2.339.1/src/Runner.Worker/JobExtension.cs#L315-L332));
   - an image without the hook. The capability label blocks this: an image without `garm.docker/dep-cache=1` gets
-    no volume. A derived image that keeps the label but removes or replaces `dep-cache.sh` or the dispatcher is
-    beyond what the provider can check; the documentation says the label promises both. A missing `dep-cache.sh`
-    under the stock dispatcher fails the job;
-  - untrusted code inside a trusted job: a dependency a collaborator merges, a third-party action, or a
-    `workflow_run` chain the operator listed. That is the same-repository boundary;
+    no volume, and neither does a runner whose `ACTIONS_RUNNER_HOOK_JOB_STARTED`, from the pool's `extra_env` or else
+    from the image, is not the stock dispatcher's path. The runner also sets the variables in its `.env` file, over
+    the container's, and the provider cannot see that file: the entrypoint refuses to start a runner with a dependency
+    cache whose `.env` sets the hook or, like UTF-16 text, holds a NUL byte. A derived image that keeps the label and
+    the path but removes or replaces the files behind them, or the entrypoint, is beyond what either can check; the
+    documentation says the label promises all of them. A missing `dep-cache.sh` under the stock dispatcher refuses the job;
+  - untrusted code inside a trusted job: a dependency a collaborator merges, or a third-party action. That is the
+    same-repository boundary;
   - `untrusted = "allow"`, and a pool an operator labels with the wrong tier.
 - **Retiring a touched cache is not part of this decision.** The gate stops untrusted jobs; it does not empty a
   cache that one may have written through a gap or under `allow`. That is follow-up work (taint-and-retire, under
@@ -668,6 +737,7 @@ These are requirements on every workflow that runs on a pool with `dep_cache`:
 | `astral-sh/setup-uv` | v7 or later; no `enable-cache: true`; no `cache-local-path` pointing into the volume with caching on. On v6 and earlier: `cache-local-path: <path>/uv` with caching off | v7+ with `enable-cache: true`: harmless to the volume (it uses a job-local directory), but the job is uncached. v6 and earlier with default inputs: uv silently uses `$HOME/.cache/uv`, uncached. `cache-local-path` into the volume with caching on and `prune-cache: true` (the default from v4 through v8.3.2): `uv cache prune --ci --force` on the shared cache | yes |
 | `actions/cache` | no step whose `path` is inside the volume or names `GOMODCACHE`, `GOCACHE`, `PIP_CACHE_DIR`, `~/.npm` or uv's cache | same as a setup action's cache | no |
 | any step | no `go clean -modcache`, `go clean -cache`, `uv cache clean`, `uv cache prune`, `pip cache purge`, `npm cache verify` (`npm cache clean --force` only removes the job's symlink and is safe) | empties the cache under concurrent jobs of the repository; Go builds running at that moment can fail | yes (`go clean -modcache`) |
+| `go test` of anything outside the module | `-count=1` | `GOCACHE` keeps test results too, and Go does not see external services, so the test can pass as `(cached)` without running | no |
 
 - **The limit.** A `setup-*` action cannot tell that its cache directory is already persistent. The runner sets
   the cache variables after the job's environment (fact 1), so the provider cannot redirect or switch off one
@@ -713,18 +783,18 @@ it needs a size measurement that rotation avoids (Alternatives).
 - **Ownership and the helper:** `cache-kind=deps` joins `toolcache`, `pnpm` and `externals` in the round's
   ownership check and in `BuildVolumeWipeContainer`'s kind switch. The helper already runs as `0:0` (fact 13),
   which it needs: Go's module directories are read-only, and the helper must not depend on the image's `USER`.
-- **Protection records carry tuples, not salts.** Each record gains, when `[dep_cache].enabled` is true, one
-  tuple per tier, `(dep_generation, tier, effective rotation)`. The set keeps these tuples whole. Unlike the flat
+- **Protection records carry tuples, not salts.** Each record gains, when `[dep_cache].enabled` is true, one tuple
+  per tier, `(dep_generation, tier, effective rotation)`. The set keeps these tuples whole. Unlike the flat
   generation set (fact 13), a tuple cannot be assembled from two entries: a `deps` volume is protected only when
   its `dep-generation`, `cache-tier` and `dep-rotate` are one record's tuple, its `os-release` is in the set's OS
-  keys, and its `dep-epoch` equals the epoch the round computes for its `repo-url-digest` and rotation at the
-  round's daemon time, or the one after it (Clock steps). The pool scope adds nothing to the tuple: a pool-scoped
-  volume is protected like the others and becomes superseded at its epoch's end. A repository served by entries
-  with different rotations has one volume per rotation, each protected by its own tuple. The tuple is per provider
-  entry, not per pool: removing
-  `dep_cache` from a repository's pools leaves the current volume protected until its epoch ends, and with
-  `rotate_days = 0` it never ends, so only turning the ceiling off or raising `generation` releases it. Turning
-  `[dep_cache]` off in every provider entry removes the tuples and supersedes every `deps` volume at once.
+  keys or that record has a runner image of unknown OS (ADR-007), and its `dep-epoch` equals the epoch the round
+  computes for its `repo-url-digest` and rotation at the round's daemon time, or the one after it (Clock steps).
+  The pool scope adds nothing to the tuple: a pool-scoped volume is protected like the others and becomes
+  superseded at its epoch's end. A repository served by entries with different rotations has one volume per
+  rotation, each protected by its own tuple. The tuple is per provider entry, not per pool: removing `dep_cache`
+  from a repository's pools leaves the current volume protected until its epoch ends, and with `rotate_days = 0` it
+  never ends, so only turning the ceiling off or raising `generation` releases it. Turning `[dep_cache]` off in
+  every provider entry removes the tuples and supersedes every `deps` volume at once.
 - **Old releases.** A round from a release without this ADR does not consider the `deps` kind, and its helper
   refuses it (fact 13); mixed versions on one host never wipe a `deps` volume early.
 - **Grace and in-flight creates:** a create that computed the old epoch just before the boundary pins it within
@@ -800,8 +870,10 @@ The loader rejects:
 - `allow_org_shared = true` with `[cache].allow_org_shared = false`, which could never take effect.
 - `untrusted` other than `"fail"` or `"allow"`; `scope` other than `"repository"` or `"pool"`.
 - `trusted_events` and `untrusted_actors` that break ADR-006's rules for its lists of the same names (at most 32
-  entries, event names `^[a-z][a-z_]{0,63}$`, GitHub logins optionally with `[bot]`), and `trusted_events` that
-  name `pull_request_target` or `issue_comment` (Trust gate). The lists are separate from `[dind_cache]`'s because
+  entries, GitHub logins optionally with `[bot]`, and events from an allowlist: the ones that need write access to
+  trigger, plus `schedule`). This list may also name `pull_request`, `pull_request_review` and
+  `pull_request_review_comment`, which `[dind_cache]` refuses, because this gate compares the pull request's head
+  repository with the job's own (Trust gate, Amendments). The lists are separate from `[dind_cache]`'s because
   their defaults differ: this one trusts same-repository pull requests.
 - `allowed_tools` names outside `go`, `pip`, `uv` and `npm`.
 - a `path` equal to, inside, or containing `toolcache_path` or `pnpm_store_path`, or `/` or the runner's work or
@@ -814,11 +886,13 @@ defaults to `trusted`. `ValidatePoolInfo` rejects:
 - `dep_cache` when `[dep_cache].enabled` is false or a name is not in `allowed_tools`;
 - `pip` or `uv` in `dep_cache` on an untrusted-tier pool (Decision);
 - `dep_cache` on an untrusted-tier pool unless `[host_gc].mode = "act"`, since that tier always rotates;
+- `dep_cache` next to an `extra_env` that sets `ACTIONS_RUNNER_HOOK_JOB_STARTED` to anything but the stock
+  dispatcher, which holds the trust gate;
 - a `cache_tier` other than `trusted` or `untrusted`.
 
 Its message for a trusted-tier `dep_cache` pool, and the documentation, say that untrusted triggers fail there
 unless the provider entry sets `untrusted = "allow"`, and how to route them (Trust gate). The URL's scope
-(repository or organization), the image label, and
+(repository or organization), the image label, the image's own job-started hook, and
 whether rounds can run at all (ADR-007's `no_reaper` case: no reaping init, so no wipes) are known only at create
 time, so an ineligible create falls back to no volume with an INFO line and never fails, as ADR-006's opt-ins do.
 A create with rotation on where rounds cannot run is ineligible with reason `host_gc_unavailable`.
@@ -826,14 +900,14 @@ A create with rotation on where rounds cannot run is ineligible with reason `hos
 ### Observability
 
 One field set on the existing create log line: `dep_cache=mounted|off|ineligible`, the reason when ineligible
-(`scope`, `image_label`, `ceiling`, `host_gc_unavailable`), the tools, the tier, the gate mode (`fail`, `allow`, or
-`none` on the untrusted tier), the rotation and epoch, and the volume name at DEBUG. A job stopped by the gate shows
-the gate's error annotation, with its reason, at the top of the job's log in GitHub, and fails at "Set up runner"; the
-provider sees only an instance that ran no step. `deps` volumes are listed with `docker volume ls --filter
+(`scope`, `no_pool_id`, `image_label`, `job_started_hook`, `ceiling`, `host_gc_unavailable`), the tools, the tier, the gate mode (`fail`, `allow`, or
+`none` on the untrusted tier), the rotation and epoch, and the volume name at DEBUG. A job the gate ends fails within
+seconds, with the gate's reason as an annotation of the job, and has no step logs; the provider sees only an instance
+that ran no step. `deps` volumes are listed with `docker volume ls --filter
 label=garm.docker/cache-kind=deps`. ADR-007's round counts them with the other cache kinds. A redirect by the
 pre-check shows one warning annotation in the job, from the dispatcher's fixed template, that names the tools and both
-remedies. With the gate off, a pre-check timeout shows the fixed line `Dependency cache: pre-check timed out; tools
-run on the volume unchecked` in the job log; with it on, the timeout fails the job with the reason `check_failed`.
+remedies. A pre-check timeout shows the fixed line `Dependency cache: pre-check timed out; tools run on the volume
+unchecked` in the job log; a gate timeout refuses the job with the reason `check_failed`.
 
 ## Security
 
@@ -884,8 +958,8 @@ run on the volume unchecked` in the job log; with it on, the timeout fails the j
 - **No new input from a workflow** reaches mounts or environment names. `extra_specs.dep_cache` selects among
   operator-allowed tools only, and `extra_specs.cache_tier` between two fixed tiers. The gate reads the event
   payload the runner wrote before the job, and its output reaches the log only through a fixed template.
-- **Jobs with the host's Docker socket** can mount any volume as root, so on such pools this feature adds nothing
-  an attacker lacks.
+- **Jobs with the host's Docker socket or a privileged DinD sidecar** can mount any volume as root, so on such pools
+  this feature adds nothing an attacker lacks, and the tiers separate nothing.
 - **Option (e)** adds no writable shared state: jobs only read from the proxy. Its risk is the proxy itself, which
   every repository on the host trusts for unhashed pip installs, and leaking private packages if it is given
   registry credentials; the documentation restricts it to public upstreams.
@@ -899,7 +973,7 @@ run on the volume unchecked` in the job log; with it on, the timeout fails the j
   and npm jobs reuse downloads and built wheels; installing into a virtual environment or `node_modules` still
   copies from the cache, across mounts, as the pnpm store does (reflink hosts clone; ext4 copies).
 - Workflows on opted-in pools follow the input table above, and workflows that accept fork or bot pull requests
-  route them to an untrusted-tier pool (Trust gate); otherwise those jobs fail at "Set up runner".
+  route them to an untrusted-tier pool (Trust gate); otherwise the gate ends those jobs.
 - Dependency-update bots' pull requests, and pushes the bots make themselves, fail on trusted-tier `dep_cache`
   pools by default and need an untrusted-tier pool or a pool without the cache.
 - pip uses a package proxy (e) by default; its volume is a trusted-tier option after phase 0.
@@ -914,7 +988,7 @@ run on the volume unchecked` in the job log; with it on, the timeout fails the j
 - The runner images gain a directory, a label, an entrypoint step and a fixed job-started pre-check. A
   derived image built `FROM` them inherits all of them.
 - Same-repository state crosses jobs of one tier in more places, behind two explicit opt-ins, a fail-closed gate
-  on the trusted tier, and a loader rule that ties rotation to ADR-007's act mode, which ships with ADR-007's
+  on the trusted tier, and a loader rule that ties rotation to ADR-007's act mode, which came with ADR-007's
   phase 2 (#111).
 - The images' policy stands: toolchains come from `setup-*` through the persistent toolcache.
 
@@ -932,17 +1006,23 @@ run on the volume unchecked` in the job log; with it on, the timeout fails the j
    (a) for them.
 2. The implementation PR must pass these live-gate cases, each with its expected outcome:
    - **Trust gate, untrusted triggers.** On a trusted-tier `dep_cache` pool, with the default `untrusted = "fail"`:
-     a pull request from a fork, and a `pull_request_target` job, each fail at "Set up runner" with the gate's
-     annotation (reasons `fork` and `event`); the job's log shows no step, `actions/checkout` included, and the
-     volume's contents are unchanged. With `job_hooks = "off"` the gate still fails them.
+     a pull request from a fork, and a `pull_request_target` job, each fail within a minute with the gate's text as
+     the job's annotation (reasons `fork` and `event`). The workflow has an `if: always()` step that writes a file to
+     `/opt/dep-cache`, an action with a `pre:` script that does the same, and `actions/checkout`: none of them runs,
+     and the volume's contents are unchanged. The runner's container stops and GARM removes the instance. With
+     `job_hooks = "off"` the gate still ends them. The same workflow on a `push` runs all of its steps.
    - **Trust gate, trusted triggers.** A pull request from a branch of the same repository, a `push` and a
      `workflow_dispatch` pass the gate and run on the volume.
    - **Trust gate, bots.** A Dependabot pull request fails on the trusted-tier pool (reason `actor`) and passes on
      an untrusted-tier pool; with `dependabot[bot]` removed from `untrusted_actors` it passes on the trusted tier.
    - **Trust gate, failing closed.** A missing event payload, a gate held past its timeout, and an image whose
-     `dep-cache.sh` was removed while the label stays each fail the job with reason `payload` or `check_failed`. A
+     `dep-cache.sh` was removed while the label stays each end the job with reason `payload` or `check_failed`. A
      first line that names a reason outside the fixed set produces `check_failed`. With `untrusted = "allow"` a
      fork pull request runs on the trusted tier, and the create line shows `allow`.
+   - **Trust gate, the hook dies.** `SIGKILL` to the hook while the gate decides leaves the Worker stopped and the job
+     in progress. Cancelling the job ends it as cancelled within the cancellation timeout, no `if: always()` step and
+     no `pre:` script runs, and the volume's contents are unchanged. A job the gate lets pass afterwards shows that a
+     Worker that was stopped and continued runs its steps and uploads its logs as usual.
    - **Tiers.** An untrusted-tier pool of a repository gets its own `deps` volume, named with `-u` and labelled
      `cache-tier=untrusted`, and its own toolcache and pnpm volumes; a trusted-tier pool of the same repository
      keeps the existing toolcache and pnpm volumes unchanged and never mounts an untrusted one, including when an
@@ -978,7 +1058,7 @@ run on the volume unchecked` in the job log; with it on, the timeout fails the j
      under `$RUNNER_TEMP`), and passes; the entrypoint log shows no root operation inside the volume; with
      `job_hooks = "off"` the redirect still happens. A pre-check held past its timeout leaves the job on the volume,
      unredirected, and the job's log shows `Dependency cache: pre-check timed out; tools run on the volume unchecked`,
-     on a pool where the gate is off (`allow` or the untrusted tier). A pre-check that prints an extra line, or a tool
+     whether the gate is on or off. A pre-check that prints an extra line, or a tool
      name outside the fixed set, produces no annotation. A drop-in under `job-started.d` sees no `GITHUB_ENV` or
      `GITHUB_PATH`.
    - **Eligibility:** a pool without `dep_cache`, an organization pool without either `allow_org_shared`, a runner
@@ -1142,7 +1222,7 @@ Follow-ups, outside this ADR:
   provider-injected environment), ADR-006 (pool keying, trusted-ref attestation, `trusted_events` and
   `untrusted_actors`, opt-in fallbacks), ADR-007 (superseded-volume wipe, protection records, tombstones, records,
   rounds): phase 1 on `main` (`internal/hostgc/protection.go`, `internal/hostgc/volumes.go`,
-  `internal/hostgc/records.go`, `internal/config/host_gc.go`) and phase 2 in pull request
+  `internal/hostgc/records.go`, `internal/config/host_gc.go`) and phase 2 from pull request
   [#111](https://github.com/TzuH-Hsu/garm-provider-docker/pull/111) (`internal/spec/reclaim.go`,
   `internal/provider/hostgc_wipe.go`). The job-started dispatcher and ADR-006's hook:
   [`job-started.sh`](../../runner-images/common/hooks/job-started.sh),
@@ -1226,7 +1306,85 @@ RunsOn, Ubicloud and Blacksmith get the runner to use their URL, which they do n
 can be verified by a third party, which the cache server's documentation says it does; the cost estimate for
 option (b), which is arithmetic, not a measurement; whether setup-uv v5 behaves like v6, which was checked only
 at v6.0.0; BuildJet's shutdown, which is cited from a competitor's post; how GitLab resolved issue #547332, whose
-state its public page does not show; when a runner container hook that an image configures runs relative to the
-job-started hook, which is taken from ADR-006 and not checked here; and whether
+state its public page does not show; what GitHub shows of a job whose Worker the gate killed, or whose Worker stays
+stopped because the hook died, which is read from the runner's source and is a gate case; and whether
 GitHub ever sends a `pull_request` payload without `head.repo` other than for a deleted fork, which the gate treats
 as untrusted either way.
+
+## Amendments
+
+- **The gate's settings come from a root-owned file, not the environment (phase 1).** Trust gate said the provider
+  passes the tier, the mode and the two lists as provider-injected variables. The provider still sets them on the
+  container, but the gate no longer reads them: the runner entrypoint, as root and before the runner starts, writes
+  them with the mount point and the tools to `/etc/garm/dep-cache.conf`, root-owned, mode `0444`, in a root-owned
+  `0755` directory, on every runner (with empty values when there is no dependency cache), and refuses to start
+  when a value holds a line break or the file cannot be written. The dispatcher and `dep-cache.sh` read only that
+  file, with the same reader. The actions/runner job-started hook does not receive the workflow's or the job's
+  `env:` (the hook handler starts from an empty environment map and adds only the `github` and `runner` context
+  variables, over the runner process's own environment), so no job could override the variables today; the file
+  makes the gate independent of that runner behaviour. A missing or unreadable file, one not owned by root or
+  writable by anyone else, one in a directory anyone else can write, one over 8 KiB, and one with a wrong header,
+  a missing, extra or reordered line or a value outside its charset all end the job before its first step, with
+  or without a dependency cache, with an annotation naming the file (reason `config`). Environment and file cannot
+  disagree in effect, because the environment is never read: the file wins. Failing closed on a disagreement was
+  rejected because it would let anything that can set a variable in the hook's environment fail jobs, while
+  ignoring the environment removes that input altogether.
+- **`trusted_events` is an allowlist (phase 1).** Trust gate and Configuration refused only `pull_request_target`
+  and `issue_comment`, so an operator could list an event a non-collaborator can trigger (`issues`, `discussion`,
+  `discussion_comment`, `watch`, `fork`, `check_run`, `check_suite`, `status`, `deployment_status`, ...). The loader
+  and the JSON schema now accept only `push`, `schedule`, `workflow_dispatch`, `merge_group`, `release` and
+  `repository_dispatch`, whose triggers need write access to the repository, and `pull_request`,
+  `pull_request_review` and `pull_request_review_comment`, whose payload carries the pull request the fork test
+  checks. `workflow_run` is no longer accepted: a fork pull request's workflow can trigger it and it runs with the
+  base repository's rights, so the `workflow_run.head_repository` test is gone. The runner image's gate also
+  refuses any event outside the same list, whatever the file says.
+- **A pull request event without a pull request fails closed (phase 1).** For `pull_request`,
+  `pull_request_review` and `pull_request_review_comment` the payload must carry a `pull_request` object;
+  otherwise the reason is `payload`. Before, such a payload (`{}`, or one GitHub sends without the pull request)
+  passed the fork test, which only ran when a pull request was present. A pull request whose head repository is
+  missing or differs is still `fork`.
+- **The pre-check also tests access (phase 1).** Directory preparation checked the type and the owner of each
+  directory. A job of the repository could still leave a cache the next jobs cannot write, and they then failed in
+  the tool, instead of running uncached, until the next rotation. Two ways were seen on a real runner. A `chmod`
+  takes the write or search right from a directory: the pre-check now also requires that the runner user can read,
+  write and search each directory it prepares, which a read-only file system fails too. And `sudo -E go build`,
+  since runner images have passwordless sudo, leaves root-owned directories below them: the pre-check now also
+  looks for another user's entry where the go command writes, that is in `go/mod` down to the extracted modules,
+  which are only read, and the first level of `go/build`. Each of the two searches is limited to 2 seconds, and one
+  that runs out counts as finding nothing: a cache too large to search in time is not a damaged one.
+- **The gate and the pre-check have separate time limits (phase 1).** Both ran in one call of `dep-cache.sh` with
+  one limit of 10 seconds, and while the gate was active a timeout failed the job with `check_failed`. The limits on
+  the two owner searches did not rule that out: `timeout` ends a search with a signal, and a process that waits for
+  a stalled disk does not act on one, so a very large cache or a slow disk could fail a job the gate had already
+  found trusted. The dispatcher now runs `dep-cache.sh gate` (30 seconds) and then `dep-cache.sh precheck` (10
+  seconds). The gate reads only the settings file and the event payload, never the volume, and a timeout there
+  still refuses the job. A pre-check that times out leaves the job on the volume, unchecked.
+- **No volume without the stock hook (phase 1).** An operator can allowlist `ACTIONS_RUNNER_HOOK_JOB_STARTED` for
+  `extra_env`, and a pool that then set its own hook got the trusted volume with no gate in front of it. Such a pool
+  is now rejected by `ValidatePoolInfo`, and a create whose runner would not run the stock dispatcher, because of the
+  pool or because of the image, falls back to no volume with reason `job_started_hook`, as every other ineligible
+  create does. Reserving the name was rejected: replacing the hook is documented and harmless without this cache. No
+  other variable a pool can set gets around the gate: `BASH_ENV`, `ENV`, `IFS`, `PATH`, `LD_*`, `NODE_OPTIONS`,
+  `RUNNER_*` and `GARM_*` are hard-reserved (ADR-005), the runner sets the `GITHUB_*` names over the container's, and
+  the settings come from a file.
+- **The hook stops the runner's Worker, and a refusal ends it (phase 1).** The gate exited 1 and relied on the
+  runner to run no step after a failed hook. The runner does not do that (fact 11), so a fork's pull request could run
+  an `if: always()` step on the mounted trusted volume and leave whatever it liked for the next trusted build. Killing
+  the Worker only on a refusal was not enough either: a hook that was itself killed first, or that could not start a
+  process any more, left the Worker to go on. Trust gate now describes what the hook does. The alternatives, and why
+  they were not taken:
+  - *Make the cache unreachable from the hook.* The container has no right to unmount, and jobs have passwordless
+    sudo in it, so whatever the hook changed in the container a later step could change back.
+  - *Mount the cache only once trust is known.* Docker cannot add a mount to a running container, GitHub assigns the
+    job after the container has started, and the provider is not running then.
+  - *Mount it read-only, or not at all, where untrusted triggers can arrive.* That is what the untrusted tier and a
+    pool without `dep_cache` are for. The provider cannot know which triggers reach a pool, so this cannot replace a
+    check of the job itself, and a trusted tier that cannot write its cache has none.
+  - *Hold the job when the Worker cannot be found.* That leaves the process alive that runs the steps, and it is then
+    up to the runner that it starts none when the held hook is stopped.
+  - *End the whole runner, the Listener included.* The guarantee is the same, but nothing is left to report the job:
+    GitHub shows it as running until it gives up on the runner, with no reason. This is only the last resort, for a
+    runner whose processes have other names.
+  - *Watch the hook from a second process that kills the Worker when the hook dies.* The job would then fail at once
+    instead of looking busy. But the kernel can kill the second process as well, so the Worker has to be stopped
+    anyway, and the second process is one more thing to get right for a rare case.

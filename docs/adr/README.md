@@ -14,7 +14,7 @@ amendment it carries.
 | [ADR-005](ADR-005-config-and-extra-specs-schema.md) | The provider config and the `extra_specs` schema, and their trust tiers | Accepted |
 | [ADR-006](ADR-006-dind-image-cache.md) | A cross-job image cache for DinD runners | Accepted |
 | [ADR-007](ADR-007-host-cleanup.md) | Automatic Docker host space management | Accepted; phases 1 (log only) and 2 (`mode = "act"`, opt-in) implemented |
-| [ADR-008](ADR-008-language-dependency-caches.md) | Per-repository language dependency caches, keyed by trust tier, with a fail-closed trust gate | Proposed |
+| [ADR-008](ADR-008-language-dependency-caches.md) | Per-repository language dependency caches, keyed by trust tier, with a fail-closed trust gate | Proposed; phase 1 (Go) implemented in #117 |
 
 The status line at the top of each record is authoritative; update this table
 when a record's status changes.
