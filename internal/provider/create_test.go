@@ -383,7 +383,7 @@ func TestEnsureImageReadsPullStream(t *testing.T) {
 // it must not carry the signature.
 func TestEnsureImageHidesSignedURLs(t *testing.T) {
 	p, fake := newTestProvider(t)
-	p.cli = &pullStreamClient{FakeClient: fake, stream: `{"error":"Get \"https://blobs.example.com/a?se=1&sig=SECRET1\": dial tcp: i/o timeout; retried https://blobs.example.com/b?sig=SECRET2 twice"}`}
+	p.cli = &pullStreamClient{FakeClient: fake, stream: `{"error":"Get \"https://blobs.example.com/a?se=1&sig=SECRET1\": dial tcp: i/o timeout; retried https://blobs.example.com/b?sig=SECRET2 twice; failed to parse Location header \"https://blobs.example.com/c%zz?user=o'neil&sig=SECRET3 x\\\"SECRET4\": invalid URL escape"}`}
 
 	err := p.ensureImage(context.Background(), "ghcr.io/example/runner@sha256:deadbeef")
 	if err == nil {
@@ -394,7 +394,7 @@ func TestEnsureImageHidesSignedURLs(t *testing.T) {
 			t.Errorf("the error carries %q: %v", secret, err)
 		}
 	}
-	for _, want := range []string{"https://blobs.example.com/a", "https://blobs.example.com/b", "dial tcp: i/o timeout", "twice"} {
+	for _, want := range []string{"https://blobs.example.com/a", "https://blobs.example.com/b", "https://blobs.example.com/c", "dial tcp: i/o timeout", "twice", "invalid URL escape"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error lacks %q: %v", want, err)
 		}

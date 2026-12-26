@@ -30,12 +30,18 @@ func (m pullMessage) failure() string {
 	}
 }
 
-// urlQuery matches an http(s) URL that has a query, up to the next space or quote.
-var urlQuery = regexp.MustCompile(`(https?://[^\s"'?]+)\?[^\s"']*`)
+var (
+	// quotedURLQuery matches a URL that Go printed with %q and that has a query, up to
+	// the closing quote: such a query can hold spaces, apostrophes and escaped quotes.
+	quotedURLQuery = regexp.MustCompile(`("https?://[^"?]+)\?(?:[^"\\]|\\.)*`)
+	// urlQuery matches any other URL that has a query, up to the next space or quote.
+	urlQuery = regexp.MustCompile(`(https?://[^\s"'?]+)\?[^\s"']*`)
+)
 
 // hideURLQueries removes the queries of the URLs in s. Registries redirect layer
 // downloads to signed URLs, and the daemon quotes the URL when a download fails.
 func hideURLQueries(s string) string {
+	s = quotedURLQuery.ReplaceAllString(s, "${1}?...")
 	return urlQuery.ReplaceAllString(s, "${1}?...")
 }
 
