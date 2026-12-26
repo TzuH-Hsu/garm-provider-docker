@@ -68,12 +68,24 @@ func WorkspaceMount() mount.Mount {
 
 // NamedWorkspaceMount returns the workspace backed by the labelled per-job volume
 // name, so teardown and the sweep can remove it as a resource of its own (ADR-004).
-func NamedWorkspaceMount(name string) mount.Mount {
+func NamedWorkspaceMount(name string, labels map[string]string) mount.Mount {
 	return mount.Mount{
-		Type:   mount.TypeVolume,
-		Source: name,
-		Target: RunnerWorkDir,
+		Type:          mount.TypeVolume,
+		Source:        name,
+		Target:        RunnerWorkDir,
+		VolumeOptions: recreatedVolumeOptions(labels),
 	}
+}
+
+// recreatedVolumeOptions returns the mount options that make the daemon put labels on the
+// volume if it is missing and the container's create recreates it. Without them that
+// volume has no labels, and no label-scoped cleanup finds it (ADR-004). An existing volume
+// keeps its own labels.
+func recreatedVolumeOptions(labels map[string]string) *mount.VolumeOptions {
+	if len(labels) == 0 {
+		return nil
+	}
+	return &mount.VolumeOptions{Labels: labels}
 }
 
 // CacheVolumeMount returns a cache volume mounted read-write at target. Setup actions
@@ -96,7 +108,9 @@ type RunnerContainerSpec struct {
 	MemoryBytes int64
 
 	// WorkspaceVolumeName names the labelled workspace volume; empty means anonymous.
-	WorkspaceVolumeName string
+	// WorkspaceVolumeLabels must be that volume's labels (recreatedVolumeOptions).
+	WorkspaceVolumeName   string
+	WorkspaceVolumeLabels map[string]string
 
 	// NetworkName, when set, is the container's only network: a user-defined
 	// NetworkMode also keeps it off the default bridge (ADR-001).
@@ -104,7 +118,9 @@ type RunnerContainerSpec struct {
 
 	// SocketVolumeName, in DinD modes, mounts the socket volume at DindSocketDir, the only
 	// runner-to-daemon channel: never a host socket, never TCP (ADR-001).
-	SocketVolumeName string
+	// SocketVolumeLabels must be that volume's labels (recreatedVolumeOptions).
+	SocketVolumeName   string
+	SocketVolumeLabels map[string]string
 
 	// ToolcacheVolumeName/ToolcacheMountPath and PnpmVolumeName/PnpmMountPath are the
 	// repo-keyed caches, each mounted read-write only when both its name and path are set.
@@ -136,7 +152,7 @@ func BuildRunnerContainer(s RunnerContainerSpec) (*container.Config, *container.
 
 	workspace := WorkspaceMount()
 	if s.WorkspaceVolumeName != "" {
-		workspace = NamedWorkspaceMount(s.WorkspaceVolumeName)
+		workspace = NamedWorkspaceMount(s.WorkspaceVolumeName, s.WorkspaceVolumeLabels)
 	}
 
 	mounts := []mount.Mount{workspace}
@@ -148,7 +164,7 @@ func BuildRunnerContainer(s RunnerContainerSpec) (*container.Config, *container.
 		Sysctls: map[string]string{RunnerIPv6Sysctl: "1"},
 	}
 	if s.SocketVolumeName != "" {
-		host.Mounts = append(host.Mounts, SocketVolumeMount(s.SocketVolumeName))
+		host.Mounts = append(host.Mounts, SocketVolumeMount(s.SocketVolumeName, s.SocketVolumeLabels))
 		// dockerd makes the socket group-owned by DindSocketGID. GroupAdd covers a process
 		// running as the container's user directly (RUN_AS_ROOT); the entrypoint adds the
 		// runner user to the same GID so gosu's initgroups keeps it when dropping privileges.
@@ -220,16 +236,23 @@ type DindContainerSpec struct {
 	NetworkName string
 
 	// SocketVolumeName backs the socket mount, the only runner-to-daemon channel. Required.
-	SocketVolumeName string
+	// SocketVolumeLabels must be that volume's labels (recreatedVolumeOptions).
+	SocketVolumeName   string
+	SocketVolumeLabels map[string]string
 
 	// DindStateVolumeName backs dockerd's per-allocation data root, so layers never leak
-	// across jobs. Required.
-	DindStateVolumeName string
+	// across jobs. Required. DindStateVolumeLabels must be that volume's labels
+	// (recreatedVolumeOptions), and empty when it is a DinD slot (ADR-006): a slot is not
+	// the job's to remove, and a recreated one must not pass for a validated slot.
+	DindStateVolumeName   string
+	DindStateVolumeLabels map[string]string
 
 	// WorkspaceVolumeName, when set, mounts the runner's workspace volume at
 	// RunnerWorkDir. The daemon resolves a nested `docker run -v "$PWD":/work` bind source
 	// in the sidecar's filesystem, so it must see the same files as the runner.
-	WorkspaceVolumeName string
+	// WorkspaceVolumeLabels must be that volume's labels (recreatedVolumeOptions).
+	WorkspaceVolumeName   string
+	WorkspaceVolumeLabels map[string]string
 
 	// ExternalsVolumeName, when set, mounts the shared externals volume read-only at
 	// RunnerExternalsDir, for the same reason: a job container's /__e is a bind of that
