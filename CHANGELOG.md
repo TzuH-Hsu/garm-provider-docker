@@ -10,13 +10,22 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+**Before you upgrade:** check that `[cache] toolcache_path` and
+`pnpm_store_path` are not at, inside or around `/opt/garm` or `/etc/garm`.
+Such a config no longer loads; the default paths are fine. Update the runner
+images together with the provider if you have pools with `disable_jit_config`,
+the DinD image cache or the new dependency cache. If several providers share one
+Docker daemon, upgrade all of them before a pool sets `cache_tier`.
+
 ### Security
 
 - On pools with `disable_jit_config`, the runner image passed the registration
   token to the runner's `config.sh` as a command-line argument, which every local
   user of the Docker host could read for the seconds that registration takes. The
   token can register more runners in the same scope while it is valid. It is now
-  passed in that process's environment, which only root and a user with the
+  passed in the environment of that command, which only root and a user with the
   runner's UID and GID can read. Pools with just-in-time configuration, the
   default, and scale sets never used this token. Low severity: it takes a local
   account on the host. If you use such pools, update the runner image.
@@ -26,8 +35,8 @@ Earlier versions are described on the
 - Optional CPU limits: `runner_cpus` and `dind_cpus` in `[resources]` and
   `[flavors.<name>]`, as quoted numbers such as `"2"` or `"1.5"`. They are hard
   caps, like Docker's `--cpus`, and the ceilings for the new `extra_specs` keys
-  of the same names. Unset means unlimited, as before. `nproc` in a job still
-  shows every core of the host, so set the parallelism of build tools yourself.
+  of the same names. Unset means unlimited, as before. Most tools in a job still
+  see every core of the host, so set the parallelism of build tools yourself.
   Remove the keys from every pool's `extra_specs` before you downgrade: an older
   provider rejects them. See
   [CPU limits](docs/config-reference.md#cpu-limits).
@@ -61,12 +70,12 @@ Earlier versions are described on the
   to refuse a job, instead of only failing; the job fails within seconds with
   the reason as its annotation. A hook that is itself killed first, for example
   when memory runs out, leaves a job that looks busy until it is cancelled or
-  times out, and runs no step. The gate runs whatever `job_hooks` says. `trusted_events` may list only `push`,
-  `schedule`, `workflow_dispatch`, `merge_group`, `release`,
-  `repository_dispatch`, `pull_request`, `pull_request_review` and
-  `pull_request_review_comment`; the loader, the schema and the runner image
-  refuse every other event, `pull_request_target`, `issue_comment` and
-  `workflow_run` included. The gate reads its settings only from
+  times out, and runs no step. The gate runs whatever `job_hooks` says.
+  `trusted_events` may list only `push`, `schedule`, `workflow_dispatch`,
+  `merge_group`, `release`, `repository_dispatch`, `pull_request`,
+  `pull_request_review` and `pull_request_review_comment`; the loader, the
+  schema and the runner image refuse every other event, `pull_request_target`,
+  `issue_comment` and `workflow_run` included. The gate reads its settings only from
   `/etc/garm/dep-cache.conf`, which the entrypoint writes as root before the
   runner starts, root-owned and read-only, never from the environment; the
   hook ends every job on a runner whose file is missing or malformed, and the
@@ -96,8 +105,8 @@ Earlier versions are described on the
 ### Changed
 
 - A create whose GARM metadata URL breaks the provider's rule (`https`, or
-  `http` to a loopback address) now fails at once. Before, it failed only after
-  the image pulls.
+  `http` to a loopback address) now fails before any image pull. Before, it
+  failed only after the pulls.
 - `[cache] toolcache_path` and `pnpm_store_path` may no longer be at, inside or
   around `/opt/garm` or `/etc/garm`, where the runner images keep the job-started
   hook and its settings. Such a config fails to load.
@@ -150,7 +159,7 @@ Earlier versions are described on the
   PID 1 in the log and in `host-gc status` contained a line break.
 - `[dind_cache].untrusted_actors` matches a login whatever its case, as GitHub
   does. Before, an entry written as `Some-Bot` did not match `some-bot`. The
-  default entries are not affected. This needs the new runner image.
+  default list is unchanged. This needs the new runner image.
 - `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
   such as `mona-cat_octo`. Before, the underscore made the config fail to load.
 - Host GC in `act` mode empties a cache volume in which a job left a file or a
@@ -675,7 +684,8 @@ with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.19...v0.3.0
 [0.2.19]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...v0.2.19
 [0.2.18]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.17...v0.2.18
