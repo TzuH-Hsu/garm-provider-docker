@@ -9,6 +9,7 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
+| [`v0.4.0-rc.1`](#release-candidate-v040-rc1-2026-12-27) release assets; the CPU limit and config cases were run by hand | 2026-12-27 | Ubuntu 24.04 and 26.04, digest-pinned | 30 PASS on each | 61 PASS, 26.04 only, with mirror | 32 PASS, 26.04 | all PASS | 731be4a |
 | [`v0.3.0-rc.1`](#release-candidate-v030-rc1-on-amd64-2026-12-26) release assets; the downgrade case was run by hand | 2026-12-26 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | ef5fc32 |
 | [`v0.3.0-rc.1`, host GC on amd64](#v030-rc1-host-gc-on-amd64-2026-12-25), release asset; every case was run by hand | 2026-12-25 | none | not run | not run | not run | not run | not used |
 | [v0.3.0 changes on an arm64 host](#v030-changes-on-an-arm64-host-2026-12-25), `v0.3.0-rc.1` release asset, also with `--exit-report`; most cases were run by hand, with local provider builds | 2026-12-25 | Ubuntu 24.04 and 26.04, `v0.3.0-rc.1` images, digest-pinned; by hand 24.04 `v0.2.19` with a newer entrypoint | 29 PASS on each | 54 PASS on 24.04, 55 PASS on 26.04, without mirror | 30 PASS | all PASS | d774572 |
@@ -76,13 +77,76 @@ compare only between runs of the same revision:
 - The arm64 run is the first with the disk probe check, one PASS more in `none`.
   In two of the runs on 24.04, `--dind` and `--pool --non-jit`, that check was
   skipped, because the newest probe result was older than the binary.
-- `v0.2.18-rc.1`, `v0.2.19-rc.1` and `v0.3.0-rc.1` ran as the draft assets and
-  images of the release candidates. The final releases were built again from the
+- `v0.2.18-rc.1`, `v0.2.19-rc.1`, `v0.3.0-rc.1` and `v0.4.0-rc.1` ran as the draft
+  assets and images of the release candidates. The final releases were built again from the
   same commits, so their files and image digests differ. `v0.2.18-rc.1` is also
   the first gate of the Ubuntu 24.04 image since `v0.2.3`.
 
 After the records come the [known upstream issue](#known-upstream-issue) they
 refer to and [what is still unverified](#still-unverified).
+
+## Release candidate `v0.4.0-rc.1`, 2026-12-27
+
+The [live gate](live-gate.md) has been run end to end against a live GARM with
+the draft release assets of `v0.4.0-rc.1`, on 2026-12-27, on an amd64 host.
+`v0.4.0` was tagged on the same commit, 731be4a.
+
+**Environment**
+
+- GARM v0.2.2 (scale-set dispatch, no webhook; one pool for the non-JIT case);
+  provider `interface_version` v0.1.0; Docker Engine 29.10.2.
+- Provider: the candidate's `linux_amd64` release asset, sha256
+  `dc28e21a0a1c03b26c0929d57af7464479c41d11b35288f6256066f5006cadb9`, with its
+  checksum and signature verified.
+- Runner images, digest-pinned:
+  - `ghcr.io/tzuh-hsu/garm-runner-noble@sha256:8289fba0058e6b6a871c64247bae355adebb5431a81a19ecb6fa5ae71c9a8f67`
+  - `ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:c505ee25a17d14b5a302b5daaea5103f21f7f896210ee9cbbb0f1e8846ab5f76`
+- DinD image `docker:dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c`
+  and a Docker Hub pull-through mirror.
+
+**Results**
+
+| Variant | `verify` | GitHub jobs | `postjob` |
+|---|---|---|---|
+| Ubuntu 24.04, `none` | 30 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `none` | 30 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--dind` + registry mirror | 61 PASS, 0 FAIL | the job and the container job succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--pool --non-jit` | 32 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+
+- **Skipped check.** The script skipped its disk probe check in `none` and
+  `--pool --non-jit`, because host GC was `off` in the gate entry's config.
+- **Non-JIT registration token.** While the non-JIT runner registered, a normal
+  user on the host sampled the command lines of all processes. The registration
+  command was seen in 1,191 samples, and none contained a token.
+- **CPU limits.** By hand, on a DinD flavor with `runner_cpus = "1"` and
+  `dind_cpus = "1"`: a job kept four processes busy in the runner and four in a
+  nested container. Both containers had `cpu.max` `100000 100000`, and each used
+  1.00 CPU over 30 seconds.
+- **Upgrade.** By hand, without a job: a config in use with `v0.2.19` loaded
+  without a change and without a warning, and `ValidatePoolInfo` accepted the
+  `extra_specs` in use with it.
+- **Downgrade.** By hand, without a job: `v0.3.0` and `v0.2.19` reject
+  `runner_cpus` and `dep_cache` in `extra_specs`, and accept the pool again once
+  the keys are removed.
+- **Rejected values.** `ValidatePoolInfo` rejects a `runner_cpus` above the
+  operator's value, and an `extra_env` value with a line break.
+- **Logs.** The provider log has no errors.
+
+**Live test suite.** All 38 tests of the `dockerverify` suite passed on the same
+commit, with none skipped, in a
+[GitHub-hosted run](https://github.com/TzuH-Hsu/garm-provider-docker/actions/runs/51964812681)
+on amd64 with Docker Engine 29.4.2. They use a provider and runner images built
+from the checkout, simulated GARM calls and simulated jobs, not a live GARM. They
+cover these additions of `v0.4.0`:
+
+- the Go dependency cache with the Ubuntu 24.04 image: reuse offline, concurrent
+  jobs, tiers, damage, rotation, and the trust gate with simulated events;
+- a CA bundle from GARM, in the runner's system store and environment;
+- a proxy from GARM, which the DinD daemon uses for its pulls.
+
+**Not run.** A proxy or a CA bundle set in a live GARM, the Go dependency cache
+in a real job on amd64, and a Docker daemon restart while a new runner is
+watched.
 
 ## Release candidate `v0.3.0-rc.1` on amd64, 2026-12-26
 
@@ -1476,8 +1540,11 @@ race and the stall entirely; it is in GARM v0.2.2.
 - The trust gate of the Go dependency cache with a pull request from a real fork
   and with a real Dependabot run. The live test used `pull_request_target` and an
   account listed in `untrusted_actors` instead; the fork check itself ran only
-  with simulated events. The cache has not run on amd64 or with the Ubuntu 26.04
-  image.
+  with simulated events. On amd64 the cache ran only in the live test suite, not in
+  a real job, and it has not run with the Ubuntu 26.04 image.
+- A proxy and a CA bundle that come from a live GARM. The live test suite passes
+  both with simulated GARM calls.
+- A restart of the Docker daemon while a new runner is watched.
 - Host GC act mode for a controller that GARM knows, and `refuse` through GARM.
   The act mode run used made-up controllers and invoked the binary by hand.
 - Disk pressure and a full disk with the containerd image store. The act mode

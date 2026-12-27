@@ -25,7 +25,7 @@ Give it only to GARM's service user, and treat that user, and anyone who can
 act as it, as a host administrator.
 
 **Engine versions.** The [recorded live gate runs](live-gate-runs.md) used
-Docker Engine 29.x (29.9.0 to 29.10.1) on amd64 hosts. Earlier Engine releases
+Docker Engine 29.x (29.9.0 to 29.10.2) on amd64 hosts. Earlier Engine releases
 have not been tested. The provider's Docker client negotiates the API version
 with the daemon when it connects, so a daemon whose API is older than the
 client's is spoken to at the daemon's version.
