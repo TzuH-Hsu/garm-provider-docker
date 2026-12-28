@@ -1,14 +1,15 @@
 //go:build dockerverify
 
-// Package verify is the live-daemon integration suite. It sits behind the
-// `dockerverify` build tag, so `go test ./...` skips it: it needs a real Docker
-// daemon, builds and pulls images, and needs outbound internet access from the
-// Docker host, because it checks real egress to api.github.com instead of
-// reading a network's Internal flag. Run it explicitly:
+// Package verify holds the live-daemon integration suite. The live tests sit
+// behind the `dockerverify` build tag, so `go test ./...` skips them: they need a
+// real Docker daemon, build and pull images, and need outbound internet access
+// from the Docker host, because they check real egress to api.github.com instead
+// of reading a network's Internal flag. Only no_exec_test.go runs without the tag.
+// Run the live tests explicitly:
 //
 //	go test -tags dockerverify -v -run TestVerifyAllocation ./internal/verify/
 //
-// The tests drive the real provider binary, built here, against a local fake
+// The live tests drive the real provider binary, built here, against a local fake
 // metadata HTTPS server and a small sleep-entrypoint runner image. Each test
 // scopes what it creates to a unique controller ID, tears it down at the end, and
 // checks that containers it did not create are untouched.

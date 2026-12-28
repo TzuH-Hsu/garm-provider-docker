@@ -31,7 +31,8 @@ import (
 // FakeClient is an in-memory Client for tests that need no Docker daemon. Where the
 // real daemon's behavior would otherwise hide a bug, the fake follows it; the method
 // docs say where. An Err field without a comment is returned by the method it is named
-// after, such as PullErr by ImagePull.
+// after, such as PullErr by ImagePull; StartErr, InspectErr and RemoveErr are for the
+// container methods.
 type FakeClient struct {
 	mu     sync.Mutex
 	nextID int

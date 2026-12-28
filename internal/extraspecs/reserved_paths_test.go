@@ -13,7 +13,8 @@ import (
 )
 
 // Package config keeps its own list of the paths package spec mounts, because neither
-// imports the other. This package imports both, so the comparison is here.
+// imports the other. This package imports both, so it checks that config rejects the
+// paths below. Add a new mount path in package spec to the list here too.
 func TestConfigRejectsCachePathsAtReservedMounts(t *testing.T) {
 	load := func(t *testing.T, key, mountPath string) error {
 		t.Helper()
