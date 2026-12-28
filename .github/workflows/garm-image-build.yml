@@ -1,0 +1,107 @@
+# Builds the provider the way GARM's own container image builds the providers
+# it bundles, and lints the workflows. Neither job is a required check.
+#
+# The build follows the provider loop in GARM's Dockerfile at v0.2.2:
+# https://github.com/cloudbase/garm/blob/v0.2.2/Dockerfile
+# Compare the two when GARM releases a new version.
+name: GARM image build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: garm-image-build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build as in GARM's image
+    # Not ubuntu-slim: the job needs a Docker daemon.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # GARM's Dockerfile uses the moving tags `golang:alpine` and `busybox`.
+    # These are pinned, so a break caused by a newer image shows up only after
+    # a bump. No update bot reads these two lines; bump them by hand.
+    env:
+      GOLANG_IMAGE: docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa
+      BUSYBOX_IMAGE: docker.io/library/busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+    steps:
+      # Full history and tags, because the version comes from `git describe`.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the version
+        run: |
+          version="$(git describe --tags --match='v[0-9]*' --dirty --always)"
+          echo "PROVIDER_VERSION=${version}" >> "$GITHUB_ENV"
+
+      # Same packages, linker flags and upx step as GARM's builder stage.
+      - name: Build in golang:alpine
+        run: |
+          mkdir -p "${RUNNER_TEMP}/out"
+          docker run --rm \
+            -e PROVIDER_VERSION \
+            -v "${GITHUB_WORKSPACE}:/build/garm-provider-docker:ro" \
+            -v "${RUNNER_TEMP}/out:/out" \
+            -w /build/garm-provider-docker \
+            "$GOLANG_IMAGE" sh -exc '
+              apk add --no-cache musl-dev gcc libtool m4 autoconf g++ make libblkid util-linux-dev git linux-headers upx curl jq
+              git config --global --add safe.directory /build/garm-provider-docker
+              go build \
+                -ldflags="-linkmode external -extldflags \"-static\" -s -w -X main.Version=$PROVIDER_VERSION" \
+                -o /out/garm-provider-docker .
+              upx /out/garm-provider-docker
+            '
+
+      # GetVersion loads the config but does not contact Docker.
+      - name: Run GetVersion in busybox
+        run: |
+          got="$(docker run --rm --network none \
+            -e GARM_COMMAND=GetVersion \
+            -e GARM_INTERFACE_VERSION=v0.1.0 \
+            -e GARM_CONTROLLER_ID=check \
+            -e GARM_PROVIDER_CONFIG_FILE=/config.toml \
+            -v "${GITHUB_WORKSPACE}/examples/config.minimal.toml:/config.toml:ro" \
+            -v "${RUNNER_TEMP}/out/garm-provider-docker:/opt/garm/providers.d/garm-provider-docker:ro" \
+            "$BUSYBOX_IMAGE" /opt/garm/providers.d/garm-provider-docker)"
+          echo "GetVersion: ${got}"
+          if [ "$got" != "$PROVIDER_VERSION" ]; then
+            echo "expected ${PROVIDER_VERSION}" >&2
+            exit 1
+          fi
+
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Bump the version and the checksum together. The checksum is the
+    # linux_amd64 line of the release's checksums file.
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint
+        run: |
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+
+      # Also runs shellcheck, which the runner image has, on every `run:` step.
+      - name: Run actionlint
+        run: '"${RUNNER_TEMP}/actionlint" -color'
