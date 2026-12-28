@@ -1497,6 +1497,12 @@ way.
 
 ## Amendments
 
+- **The runner images set a default `UV_CACHE_DIR`.** The entrypoint points uv at `.uv-cache` on the job's workspace
+  volume when the variable has no value, so that uv can hard-link into the job's environment
+  ([`package-store-installs.md`](../package-store-installs.md#uv)). That directory is job-local, so `setup-uv` may prune
+  and upload it. The variable beats the system file, so when uv joins the dependency cache, the entrypoint has to check
+  uv's eligibility before it sets this default, and leave it unset on a runner whose uv cache is on the volume. A
+  pre-check redirect still wins, because `$GITHUB_ENV` overrides the container's environment.
 - **The gate's settings come from a root-owned file, not the environment (phase 1).** Trust gate said the provider
   passes the tier, the mode and the two lists as provider-injected variables. The provider still sets them on the
   container, but the gate no longer reads them: the runner entrypoint, as root and before the runner starts, writes

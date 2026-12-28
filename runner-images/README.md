@@ -32,8 +32,8 @@ start cold whenever it is rebuilt.
 `runner_image` must be pinned by digest. Resolve the digest of a published image with
 `docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-runner-noble:<tag>` (or
 `skopeo inspect docker://ghcr.io/tzuh-hsu/garm-runner-noble:<tag>`), and use the multi-arch index digest it
-prints, so one reference works on `linux/amd64` and `linux/arm64`. The `linux/arm64` images are built by the
-release workflow and have not been verified end to end.
+prints, so one reference works on `linux/amd64` and `linux/arm64`. Images for both have passed the
+live gate, but `linux/arm64` is not run for every release; see the [verification status](../README.md#verification-status).
 
 ## Why a custom entrypoint
 
@@ -93,6 +93,7 @@ Entrypoint tuning, not part of the provider's contract:
 | `GARM_CRED_WAIT_SECONDS` | `120` | How long to wait for the `.delivered` marker. |
 | `WAIT_FOR_DOCKER_SECONDS` | `120` | How long to wait for the Docker daemon, in DinD modes. |
 | `GARM_EXTERNALS_WAIT_SECONDS` | `600` | How long to wait for the externals marker. On a warm volume it is already there. |
+| `UV_CACHE_DIR` | `<work directory>/.uv-cache` | uv's cache, on the job's workspace volume so that uv can hard-link. A value from the image, the pool or the workflow wins. See [`package-store-installs.md`](../docs/package-store-installs.md#uv). |
 | `RUN_AS_ROOT` | unset | `true` runs the runner, and so the job, as root. If unset and `gosu` is missing, the entrypoint refuses to start. `extra_specs` cannot set it. |
 
 ## Entrypoint steps
@@ -118,12 +119,13 @@ Entrypoint tuning, not part of the provider's contract:
      with the token in that process's environment (`ACTIONS_RUNNER_INPUT_TOKEN`), and only after it succeeds move
      the generated files onto the tmpfs and replace them with symlinks. Linking before `config.sh` would leave
      dangling links, and the runner's `configure` step crashes on one (`FileNotFoundException`, exit 134). A trap
-     removes credential files and the registration token if the read or `config.sh` fails. The live gate has run
-     this path through a real GARM pool, with an image built from the checkout, when the token was still passed as
+     removes credential files and the registration token if the read or `config.sh` fails. In the live gate of
+     `v0.4.0-rc.1` this path ran in a real GARM pool with the Ubuntu 26.04 image, and the token was not passed as
      `--token` (see [recorded runs](../docs/live-gate-runs.md)).
-4. **Externals wait.** If `GARM_EXTERNALS_SEEDED_MARKER` is set, wait for it, so the runner never starts on a
+4. **uv cache.** Set `UV_CACHE_DIR` to `.uv-cache` in the work directory, unless it already has a value.
+5. **Externals wait.** If `GARM_EXTERNALS_SEEDED_MARKER` is set, wait for it, so the runner never starts on a
    half-seeded externals tree.
-5. **Start.** Drop to the `runner` user with `gosu` and `exec ./run.sh` in the foreground, so it receives signals.
+6. **Start.** Drop to the `runner` user with `gosu` and `exec ./run.sh` in the foreground, so it receives signals.
    Without `gosu` and without `RUN_AS_ROOT`, the entrypoint exits with an error and does not run as root.
 
 The script never echoes credential contents.
