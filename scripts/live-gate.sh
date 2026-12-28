@@ -1,330 +1,21 @@
 #!/usr/bin/env bash
 #
-# scripts/live-gate.sh - end-to-end real-job gate for garm-provider-docker.
+# scripts/live-gate.sh - the end-to-end release check, for maintainers.
 #
-# Points the provider at a real GARM instance and a throwaway test
-# repository running a trivial echo workflow, and walks the full
-# lifecycle - CreateInstance -> JIT registration -> job runs ->
-# DeleteInstance -> runner confirmed gone from GitHub - while checking the
-# headline safety property (no host Docker socket, no GARM credentials, no
-# GitHub App key visible on the runner) and the two ADR-002 verification
-# items (exec-tar-into-tmpfs credential delivery, actions/runner
-# symlink-compat) along the way.
+# Runs a real GitHub job through a real GARM and this provider, from CreateInstance to
+# the runner's removal from GitHub, and checks the runner on the way: no host Docker
+# socket, no GARM credentials and no GitHub App key.
 #
-# v0.2.0 is the recorded failing baseline against GARM v0.2.x. An end-to-end
-# pass is claimed for a published release only once its release asset passes
-# this gate in release mode. The default release is v0.2.13, a pin that is not
-# necessarily the newest: its code passed as a local build at c409929, but its
-# release asset has no recorded run yet (docs/live-gate-runs.md). The last release asset recorded
-# is v0.2.5, on the Ubuntu 26.04 runner image with both variants. Older
-# releases passed older revisions of the gate: v0.2.4 the revision before the
-# registry mirror check, v0.2.3 the revision before the
-# shared-network-namespace and published-port checks, v0.2.2 the revision
-# before --runner-image was added, and v0.2.1 an earlier revision (it fails
-# the IPv6 checks added for v0.2.2). For an unpublished release use
-# --from-source. The script keeps dind_mode=none as its own default (the
-# smallest, most portable slice). DinD is a deliberate operator opt-in:
-# privileged-sidecar is the optional --dind variant, and sysbox-runc is not
-# covered (see docs/live-gate.md).
+# docs/live-gate.md is the runbook, with the modes, the environment variables and what
+# each check proves. docs/live-gate-runs.md has the recorded results. --help lists the
+# commands and flags. In release mode --version is required, so that every result names
+# the release it is for.
 #
-# See docs/live-gate.md for the full runbook: prerequisites, what each check
-# proves, and a troubleshooting table, and docs/live-gate-runs.md for recorded
-# results. This script only prints instructions and runs read-mostly checks;
-# it never modifies GARM's own config or your
-# GitHub repository for you - those steps are always a manual, confirmed
-# action, by design.
-#
-# Two modes (see PROVIDER_SOURCE below):
-#   release    (default) Downloads the published vX.Y.Z release binary for
-#               this host's OS/arch, verifies it against the release's
-#               SHA256SUMS, and pins runner_image to the published
-#               ghcr.io/tzuh-hsu/garm-runner-<RUNNER_IMAGE_NAME> image
-#               (garm-runner-noble by default) BY DIGEST
-#               (resolved at run time via `docker buildx imagetools
-#               inspect`) - so this run validates exactly what a real
-#               operator installs, with digest-pin enforcement left ON
-#               (no allow_unpinned_runner_image).
-#   source     Builds the provider binary and the runner image from this
-#               checkout: a local `go build`, a local `docker build` of
-#               runner-images/noble (or runner-images/resolute with
-#               --runner-image resolute), and
-#               allow_unpinned_runner_image=true (required for a mutable
-#               local tag). For development against uncommitted changes.
-#               With LOCAL_PROVIDER_BIN and LOCAL_PROVIDER_SHA256 (see
-#               below) the `go build` is skipped: that pre-built binary is
-#               staged instead, after its sha256 matches, and only the
-#               runner image is built here. For a host without a Go
-#               toolchain.
-#
-# A third combination is a variant of release mode: a LOCAL provider binary
-# gated against the PUBLISHED runner image. Set LOCAL_PROVIDER_BIN and
-# LOCAL_PROVIDER_SHA256 (see below) and preflight stages that binary instead
-# of downloading the release asset, after checking it against the expected
-# sha256 (it is never run unverified). Everything else stays release mode, in
-# particular the digest-pinned runner_image. It is meant for a pre-tag gate
-# on a host where building the runner image is not acceptable.
-#
-# Two dispatch targets (see GARM_TARGET below):
-#   scaleset   (default) Creates a GARM SCALE SET: GARM long-polls GitHub's
-#               message queue for jobs, so NO inbound webhook is needed and
-#               the GARM host can sit behind a NAT. The workflow targets the
-#               scale set by NAME in `runs-on`. Provider JIT delivery is
-#               forced on for scale sets.
-#   pool       Creates a webhook-driven pool. Needs
-#               GitHub to be able to reach GARM's webhook endpoint.
-#
-# Two topology variants (see GATE_VARIANT below):
-#   none       (default) dind_mode=none: the smallest, most portable slice.
-#   dind       Optional: allowed_dind_modes=["none","privileged-sidecar"], a
-#               "dind" flavor (runner 6GiB / dind 4GiB), extra_specs that
-#               select privileged-sidecar, and a test workflow that runs
-#               `docker run` and `docker build` inside the job. NOTE:
-#               privileged-sidecar runs a Privileged=true daemon on this
-#               host (ADR-001 "Residual risk") - use a disposable VM.
-#               With GATE_REGISTRY_MIRROR set (see below) it also checks the
-#               sidecar's registry mirror (opt-in; docs/live-gate.md).
-#
-# One more opt-in variant, --non-jit (GATE_NON_JIT=1, requires --pool), gates
-# the non-JIT registration path, which scale sets never reach because GARM
-# forces JIT for them. It uses a pool on an ADDITIONAL [[provider]] entry
-# (PROVIDER_NAME, default docker_gate_nonjit) that sets disable_jit_config =
-# true, and the pool keeps min-idle-runners 1: GARM's own loop then creates
-# the runner without any webhook, and that idle runner pulls the queued job
-# from GitHub, so a host behind a NAT works. Step 4 requires the runner to
-# have JIT disabled and /run/garm/registration-token to be gone once it has
-# registered. Not combinable with --dind. See docs/live-gate.md.
-#
-# A third opt-in variant, --exit-report (GATE_EXIT_REPORT=1, scale set only),
-# gates the report of a runner that exits before it listens for jobs (since
-# v0.3.0). Its scale set keeps min-idle-runners 1 and passes one variable that
-# makes the runner image's entrypoint fail right after the credentials arrive,
-# so no job, workflow or special image is needed. Step 4 requires the exit code
-# and the last output in GARM and in the provider's log. Not combinable with
-# --pool, --dind or --non-jit. See docs/live-gate.md.
-#
-# Assumptions:
-#   - You are on a Linux Docker host (or macOS + Docker Desktop),
-#     linux/amd64 or linux/arm64.
-#   - A GARM server is ALREADY RUNNING and reachable, with garm-cli
-#     installed and authenticated against it (docs/live-gate.md).
-#   - You have already registered a throwaway GitHub repository with GARM
-#     (`garm-cli repo add ...`) to point the demo pool at.
-#
-# Secrets: this script never reads, generates, or prints a GitHub PAT/App
-# key, a GARM API token, or a runner bearer token. garm-cli's own stored
-# profile supplies GARM authentication; nothing sensitive is ever passed on
-# argv or committed to an env var this script echoes. `verify` compares the
-# runner's credential files with its environment inside the runner container and
+# The script never changes GARM's config or a GitHub repository: it prints those steps
+# and waits. It never reads, generates or prints a GitHub PAT or App key, a GARM API
+# token or a runner token; garm-cli authenticates with its own stored profile. `verify`
+# compares the runner's credential files with its environment inside the container and
 # gets back only variable names, file names and lengths.
-#
-# Usage:
-#   scripts/live-gate.sh [-y|--yes] [--from-source] [--version vX.Y.Z] [--pool] [--dind]
-#                      [--non-jit] [--exit-report] [--runner-image noble|resolute] [COMMAND]
-#
-# COMMAND (default: all):
-#   preflight   Step 0: environment checks; obtain the provider binary +
-#               runner image (release: download+verify / resolve digest;
-#               source: build both locally); generate a demo provider
-#               config.toml; smoke-test the binary against it; install
-#               the binary, config, gate-modes (and the --from-source
-#               runner image tag) only after every step succeeded
-#   config      Step 1: print the config.toml [[provider]] snippet to
-#               register with GARM, and pause for confirmation
-#   pool        Step 2: print the garm-cli scaleset add (or, with --pool,
-#               pool add) command for your test repo, and pause for
-#               confirmation
-#   watch       Step 3: watch docker ps / garm-cli runner list; print the
-#               sample workflow yaml to trigger
-#   verify      Step 4 (a-d): PASS/FAIL checks against the live runner
-#               container, job network, and workspace volume
-#   postjob     Step 4 (e): PASS/FAIL checks after the job has finished
-#   cleanup     Print manual cleanup commands
-#   all         Run every step above, in order
-#
-# Flags:
-#   -y, --yes       Auto-confirm every pause (non-interactive)
-#   --from-source   Build the provider binary and runner image from this
-#                   checkout instead of using a published release
-#                   (equivalent to PROVIDER_SOURCE=source)
-#   --version vX.Y.Z
-#                   Release to validate in the default "release" mode
-#                   (equivalent to PROVIDER_VERSION=vX.Y.Z). Ignored with
-#                   --from-source. Default: v0.2.13
-#   --pool          Dispatch via a webhook-driven pool instead of a scale set
-#                   (equivalent to GARM_TARGET=pool)
-#   --dind          Run the DinD variant (privileged-sidecar) instead of
-#                   dind_mode=none (equivalent to GATE_VARIANT=dind)
-#   --non-jit       Gate the non-JIT registration path through a pool on a
-#                   separate [[provider]] entry with disable_jit_config =
-#                   true (equivalent to GATE_NON_JIT=1). Requires --pool;
-#                   not combinable with --dind.
-#   --exit-report   Gate the report of a runner that exits before it listens
-#                   for jobs (equivalent to GATE_EXIT_REPORT=1). Scale set
-#                   only; not combinable with --dind or --non-jit. Needs a
-#                   provider from v0.3.0 on; verify skips an older release.
-#   --runner-image noble|resolute
-#                   Runner image to gate: the Ubuntu 24.04 image (default)
-#                   or the Ubuntu 26.04 one (equivalent to
-#                   RUNNER_IMAGE_NAME=...). Release mode needs a release
-#                   that publishes that image (garm-runner-resolute exists
-#                   from v0.2.3 on).
-#   -h, --help      Show usage
-#
-# Environment variables (all optional unless noted - see docs/live-gate.md):
-#   GARM_URL              Base URL of the running GARM server. Informational
-#                          only (Step 0 reachability probe); garm-cli itself
-#                          authenticates via its own stored profile.
-#                          Default: http://localhost:8080
-#   REPO                  GARM repo identifier (UUID from `garm-cli repo
-#                          list`, or "owner/name") of the THROWAWAY test
-#                          repository. Required for pool/watch/all.
-#   PROVIDER_SOURCE       "release" (default) or "source" - see the two
-#                          modes above. --from-source sets this to "source".
-#   PROVIDER_VERSION      The vX.Y.Z release to download and validate in
-#                          "release" mode (also selects the
-#                          ghcr.io/tzuh-hsu/garm-runner-<RUNNER_IMAGE_NAME>
-#                          tag whose digest gets resolved). Ignored in
-#                          "source" mode.
-#                          Default: v0.2.13
-#   LOCAL_PROVIDER_BIN, LOCAL_PROVIDER_SHA256
-#                          Optional, and only together: the absolute path of a
-#                          pre-built provider binary (executable, for this
-#                          host's OS/arch) and the lowercase hex sha256 you
-#                          expect it to have. Preflight copies the file into
-#                          its private staging directory, hashes the COPY and
-#                          dies on any mismatch (the binary is never run
-#                          unverified), then stages it instead of obtaining
-#                          one itself. Works in both modes:
-#                          - "release" mode: replaces the release asset and
-#                            its SHA256SUMS download. PROVIDER_VERSION then
-#                            only selects the published runner image tag whose
-#                            digest is pinned (digest-pin enforcement stays
-#                            ON); that release need not publish a binary yet.
-#                          - "source" mode (--from-source): replaces the local
-#                            `go build`, so the host needs no Go toolchain
-#                            (cross-compile the binary elsewhere). The runner
-#                            image is still built locally and
-#                            allow_unpinned_runner_image stays true.
-#                          The generated config and the preflight summary say a
-#                          local binary was used, and the expected sha256 is
-#                          remembered with the other modes (the path is not).
-#                          A result recorded from such a run must name the
-#                          commit the binary was built from and its sha256
-#                          (docs/live-gate.md).
-#   GARM_TARGET           "scaleset" (default) or "pool" - see above.
-#   GATE_VARIANT          "none" (default) or "dind" - see above.
-#   GATE_NON_JIT          "0" (default) or "1": the --non-jit variant (see
-#                          above); needs GARM_TARGET=pool. Remembered with the
-#                          other modes. With it set, PROVIDER_NAME defaults to
-#                          docker_gate_nonjit and POOL_TAGS to garm-gate-nonjit.
-#   GATE_EXIT_REPORT      "0" (default) or "1": the --exit-report variant (see
-#                          above); needs GARM_TARGET=scaleset. Remembered with
-#                          the other modes.
-#   SCALESET_NAME         Scale set name (= the workflow's runs-on value).
-#                          Default: garm-docker-gate-<6 random hex>, generated
-#                          once and remembered in the config dir so every
-#                          step agrees on it. Scale set labels/names cannot
-#                          be changed after creation.
-#   SCALESET_ID           GARM's scale set ID, for `scaleset runner list` and
-#                          cleanup. Looked up by name from `garm-cli scaleset
-#                          list` when unset.
-#   POOL_ID               Pool mode only, REQUIRED for `verify` and `watch`
-#                          unless GATE_INSTANCE is set: GARM's pool ID
-#                          (`garm-cli pool list --repo ...`). The gate's
-#                          runners are looked up in that pool
-#                          (`garm-cli runner list <id>`); the repo's other
-#                          pools are never treated as the gate's own.
-#   GATE_INSTANCE         The GARM instance name (= the runner container's
-#                          garm.docker/instance-name label) of THIS gate's
-#                          runner; several names may be given, separated by
-#                          commas or spaces. `verify` normally reads it from
-#                          GARM's runner list for the gate's scale set or
-#                          pool; set this to skip that lookup (it must then
-#                          match exactly one container). `verify` and `watch`
-#                          record every gate instance they see in the config
-#                          dir, and `postjob` checks teardown of ALL of them
-#                          (names given here are added to that set, but one
-#                          that was never recorded and has nothing on this host
-#                          is reported as unproven, not as torn down). The
-#                          --dind sample workflow runs two jobs, each on its
-#                          own ephemeral runner, so `postjob` requires 2
-#                          instances there (1 otherwise) and fails if fewer
-#                          are known. Every container, network and volume
-#                          check is scoped to the gate's own instances, so
-#                          the gate can share a Docker host with other GARM
-#                          scale sets and pools. There is no "newest runner"
-#                          fallback: zero or several matches is a failure.
-#   DIND_IMAGE_SOURCE     Mutable reference whose digest is resolved and
-#                          pinned as dind_image in the dind variant.
-#                          Default: docker:dind
-#   GATE_REGISTRY_MIRROR  Optional, dind variant only: a Docker Hub mirror the
-#                          generated config passes to the sidecar as
-#                          registry_mirrors, e.g. http://mirror.lan.example:5000
-#                          (a bare http(s) origin). When set, the sample
-#                          workflow gains a step asserting `docker info` lists
-#                          the mirror, and `verify` checks the sidecar's
-#                          dockerd flags, `docker info`, and that a pull of
-#                          GATE_MIRROR_PULL_IMAGE is observed at the mirror.
-#                          Needs a provider build that has registry_mirrors
-#                          (preflight checks the config schema). Remembered
-#                          with the other modes. Unset: no mirror check at all.
-#   GATE_INSECURE_REGISTRY
-#                          Optional, with GATE_REGISTRY_MIRROR: a host[:port]
-#                          passed as insecure_registries. Leave it unset for an
-#                          http:// mirror (dockerd needs no entry for one);
-#                          set it for an https mirror with an untrusted
-#                          certificate. Remembered with the other modes.
-#   GATE_MIRROR_LOG_CONTAINER
-#                          Optional: name of the mirror's container on this
-#                          host. `verify` then checks its access log
-#                          (docker logs --since just before the pull) for the
-#                          pulled repository, the authoritative proof that the
-#                          pull went through the mirror. Without it `verify`
-#                          reads the mirror's /v2/_catalog instead. Not
-#                          remembered; give it to the `verify` step.
-#   GATE_MIRROR_PULL_IMAGE
-#                          Docker Hub official image (name:tag) that `verify`
-#                          pulls through the mirror. Default: nginx:alpine-slim
-#   PROVIDER_NAME        Name this provider is registered under in GARM's
-#                          config.toml [[provider]] section.
-#                          Default: docker_demo (docker_gate_nonjit with
-#                          --non-jit)
-#   PROVIDER_INTERFACE_VERSION
-#                         interface_version printed in Step 1's [[provider]]
-#                          snippet: "v0.1.0" (default) or "v0.1.1". Keep
-#                          v0.1.0 on GARM <= v0.2.1 (see step_config and
-#                          docs/live-gate.md); switch to v0.1.1 once a GARM
-#                          release includes cloudbase/garm#878.
-#   PROVIDER_BIN_DIR      Directory the provider binary is downloaded/built
-#                          into. Default: <repo>/bin
-#   PROVIDER_CONFIG_DIR   Directory the generated demo provider config.toml
-#                          is written into. Default: ${TMPDIR:-/tmp}/garm-provider-docker-demo
-#   RUNNER_IMAGE_NAME     "noble" (default) or "resolute": which runner image
-#                          (runner-images/<name>, ghcr.io/tzuh-hsu/garm-runner-<name>)
-#                          the gate builds or pins. --runner-image sets it.
-#   RUNNER_IMAGE_TAG      Local tag for the runner image build. "source"
-#                          mode only. Default: garm-runner-<RUNNER_IMAGE_NAME>:demo
-#   OS_ARCH               Runner OS architecture: "amd64" or "arm64".
-#                          Auto-detected from `uname -m` when unset. If set,
-#                          it must equal the host's architecture (the
-#                          provider does no cross-architecture runner
-#                          selection); the script exits otherwise. It
-#                          selects the release binary asset in "release"
-#                          mode.
-#   POOL_TAGS             Comma-separated tags applied to the pool; matched
-#                          by the sample workflow's runs-on.
-#                          Default: docker,garm-demo (garm-gate-nonjit with
-#                          --non-jit, so no other job lands on that pool)
-#   POOL_IMAGE, POOL_FLAVOR
-#                          Values for garm-cli pool add's required --image/
-#                          --flavor flags. Informational only for this
-#                          provider (see Step 2's own note).
-#   WATCH_INTERVAL_SECONDS, WATCH_MAX_ITERATIONS
-#                          Step 3 poll cadence and bounded loop length
-#                          (0 = run until Ctrl+C). Defaults: 5, 120. With
-#                          --exit-report they bound the wait in Step 4 instead.
-#   POST_JOB_WAIT_SECONDS Step 4(e) bounded wait for GARM's DeleteInstance
-#                          to remove the runner container. Default: 300.
 set -uo pipefail
 
 # Everything this script creates (state directories, the generated provider
@@ -361,7 +52,8 @@ EXPL_PROVIDER_NAME="${PROVIDER_NAME:-}"
 EXPL_POOL_TAGS="${POOL_TAGS:-}"
 
 PROVIDER_SOURCE="${PROVIDER_SOURCE:-release}"
-PROVIDER_VERSION="${PROVIDER_VERSION:-v0.2.13}"
+# Required in release mode (require_provider_version); there is no default.
+PROVIDER_VERSION="${PROVIDER_VERSION:-}"
 
 # The checkout identity (git describe) that source-mode preflight built the
 # binary and/or runner image from. It is a recorded value, not a mode the
@@ -369,7 +61,7 @@ PROVIDER_VERSION="${PROVIDER_VERSION:-v0.2.13}"
 # later steps label the run from it. Deliberately not read from the environment.
 SOURCE_BUILD_ID=""
 
-# A pre-built local binary (see the header; release or source mode): the path is
+# A pre-built local binary (docs/live-gate.md; release or source mode): the path is
 # used by preflight only; the expected sha256 is a remembered mode so later steps
 # can still tell that a local binary is installed.
 LOCAL_PROVIDER_BIN="${LOCAL_PROVIDER_BIN:-}"
@@ -407,7 +99,7 @@ RELEASE_BASE_URL="https://github.com/${RELEASE_REPO_SLUG}/releases/download"
 
 POOL_TAGS="${POOL_TAGS:-docker,garm-demo}"
 
-# Dispatch target and topology variant (see the header comment).
+# Dispatch target and topology variant (docs/live-gate.md).
 GARM_TARGET="${GARM_TARGET:-scaleset}"
 GATE_VARIANT="${GATE_VARIANT:-none}"
 # The non-JIT variant: a pool on its own [[provider]] entry with
@@ -502,9 +194,9 @@ NOT_CHECKED=""
 
 # --- Small helpers -----------------------------------------------------------
 
-log()  { printf '[demo] %s\n' "$*" >&2; }
-warn() { printf '[demo][WARN] %s\n' "$*" >&2; }
-die()  { printf '[demo][ERROR] %s\n' "$*" >&2; exit 1; }
+log()  { printf '[live-gate] %s\n' "$*" >&2; }
+warn() { printf '[live-gate][WARN] %s\n' "$*" >&2; }
+die()  { printf '[live-gate][ERROR] %s\n' "$*" >&2; exit 1; }
 ok()   { printf '  PASS  %s\n' "$*"; }
 bad()  { printf '  FAIL  %s\n' "$*"; VERIFY_FAILED=1; }
 
@@ -539,7 +231,7 @@ confirm() {
     return 0
   fi
   local _confirm_input
-  read -r -p "[demo] Press Enter to continue once done (Ctrl+C to abort)... " _confirm_input || true
+  read -r -p "[live-gate] Press Enter to continue once done (Ctrl+C to abort)... " _confirm_input || true
 }
 
 # tags_to_yaml_array turns a comma-separated tag list ("docker,garm-demo")
@@ -566,6 +258,12 @@ tags_to_yaml_array() {
 
 require_repo() {
   [[ -n "${REPO}" ]] || die "REPO is not set. export REPO=<garm-repo-id-or-owner/name> (see 'garm-cli repo list') and re-run."
+}
+
+# require_provider_version stops a release-mode run that does not name its release.
+require_provider_version() {
+  [[ "${PROVIDER_SOURCE}" != "release" || -n "${PROVIDER_VERSION}" ]] \
+    || die "release mode needs the release to gate: pass --version vX.Y.Z (or set PROVIDER_VERSION), or use --from-source. Later steps read the version that preflight saved in PROVIDER_CONFIG_DIR (${PROVIDER_CONFIG_DIR})."
 }
 
 # --- Input validation --------------------------------------------------------
@@ -595,7 +293,7 @@ validate_inputs() {
   local name_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
   local path_re='^/[A-Za-z0-9._/+@-]*$'
   require_format PROVIDER_NAME "${PROVIDER_NAME}" '^[A-Za-z0-9][A-Za-z0-9_-]*$' "${MAX_NAME_LEN}" "letters, digits, '_' and '-'"
-  require_format PROVIDER_VERSION "${PROVIDER_VERSION}" "${name_re}" "${MAX_NAME_LEN}" "letters, digits, '.', '_' and '-'"
+  [[ -z "${PROVIDER_VERSION}" ]] || require_format PROVIDER_VERSION "${PROVIDER_VERSION}" "${name_re}" "${MAX_NAME_LEN}" "letters, digits, '.', '_' and '-'"
   require_format PROVIDER_SOURCE "${PROVIDER_SOURCE}" '^(release|source)$' 16 "'release' or 'source'"
   require_format POOL_TAGS "${POOL_TAGS}" '^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$' 256 "comma-separated tags of letters, digits, '.', '_' and '-'"
   require_format POOL_IMAGE "${POOL_IMAGE}" '^[A-Za-z0-9][A-Za-z0-9._:/@-]*$' 256 "letters, digits and '._:/@-'"
@@ -1859,15 +1557,9 @@ step_config() {
     interface_version = "${PROVIDER_INTERFACE_VERSION}"
 
 EOF
-  log "interface_version defaults to v0.1.0 here (override with"
-  log "PROVIDER_INTERFACE_VERSION=v0.1.1). On GARM <= v0.2.1, GARM's own v0.1.1"
-  log "ListInstances wrapper inverts its error check (if err == nil in"
-  log "runner/providers/v0.1.1/external.go), so every successful list is"
-  log "reported as 'returned error: %!s(<nil>)' and GARM's runner"
-  log "reconciliation keeps failing. Fixed upstream by cloudbase/garm#878"
-  log "(commit 488cf98b), not in any GARM release as of 2026-10-11. GARM v0.2.1"
-  log "never calls the v0.1.1-only self-description methods, so v0.1.0 loses"
-  log "nothing; switch to v0.1.1 once a GARM release includes #878."
+  log "interface_version defaults to v0.1.0, which works with GARM v0.2.1 and v0.2.2."
+  log "PROVIDER_INTERFACE_VERSION=v0.1.1 needs GARM v0.2.2 or later, which contains the"
+  log "fix cloudbase/garm#878; see docs/garm-contract.md."
   log "The provider runs on THIS host and fetches runner credentials from GARM's"
   if is_non_jit; then
     log "metadata URL: that URL must be reachable from this host. GitHub never needs"
@@ -3940,8 +3632,9 @@ Flags:
   --from-source       Build the provider binary + runner image from this checkout
                        instead of downloading/pinning a published release
                        (equivalent to PROVIDER_SOURCE=source)
-  --version vX.Y.Z    Release to validate in the default "release" mode
-                       (equivalent to PROVIDER_VERSION=vX.Y.Z). Default: v0.2.13
+  --version vX.Y.Z    Release to validate (equivalent to PROVIDER_VERSION=vX.Y.Z).
+                       Required for preflight and all in release mode; ignored
+                       with --from-source
   --pool              Dispatch via a webhook-driven pool instead of the default
                        scale set (equivalent to GARM_TARGET=pool). Needs GitHub
                        to be able to reach GARM's webhook endpoint.
@@ -3970,9 +3663,8 @@ published, digest-pinned runner image) or running `go build` (--from-source,
 which still builds the runner image locally, so no Go toolchain is needed).
 
 Optional registry mirror check (with --dind): set GATE_REGISTRY_MIRROR to a
-Docker Hub mirror origin (e.g. http://mirror.lan.example:5000); see the
-GATE_* variables in this script's header and docs/live-gate.md. Unset, no
-mirror check runs.
+Docker Hub mirror origin (e.g. http://mirror.lan.example:5000); see
+docs/live-gate.md. Unset, no mirror check runs.
 
 The modes chosen for preflight (or all) are remembered, so later single steps
 (pool, watch, verify, ...) use them without repeating the flags; an explicit
@@ -3991,7 +3683,7 @@ while [[ $# -gt 0 ]]; do
     -y|--yes) ASSUME_YES=1; shift ;;
     --from-source) PROVIDER_SOURCE="source"; EXPL_PROVIDER_SOURCE="source"; shift ;;
     --version)
-      [[ $# -ge 2 ]] || die "--version requires an argument, e.g. --version v0.2.13"
+      [[ $# -ge 2 ]] || die "--version requires an argument, e.g. --version vX.Y.Z"
       PROVIDER_VERSION="$2"
       EXPL_PROVIDER_VERSION="$2"
       shift 2
@@ -4033,6 +3725,8 @@ main() {
       ;;
     *) load_saved_modes; validate_modes ;;
   esac
+  # cleanup only prints commands, so it also works without a version.
+  [[ "${COMMAND}" == "cleanup" ]] || require_provider_version
   validate_registry_gate
   validate_non_jit
   validate_exit_report

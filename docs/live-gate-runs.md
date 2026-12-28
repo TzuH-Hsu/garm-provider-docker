@@ -1,5 +1,8 @@
 # Live gate: recorded runs
 
+This page is for maintainers. Users need only the
+[verification status](../README.md#verification-status).
+
 Each section below records one run of the [live gate](live-gate.md), newest
 first. A record says what that run covered and nothing more, and it is not
 rewritten when the gate changes, so read it with the revision of the script it
