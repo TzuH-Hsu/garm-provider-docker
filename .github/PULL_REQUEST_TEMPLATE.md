@@ -1,3 +1,5 @@
+<!-- 60 to 200 words are enough for most changes. Link an issue or ADR for the design. -->
+
 ## Problem
 
 <!-- What is wrong or missing? Link the issue if there is one. -->
@@ -6,9 +8,15 @@
 
 <!-- What did you change, and why this way? -->
 
+## Upgrade notes
+
+<!-- What must an operator do or check? For a breaking change, put ! in the title and start a line with "BREAKING CHANGE:". Otherwise write "None". -->
+
 ## Testing
 
-<!-- What did you run? Say if you ran the dockerverify suite or a real GARM job. -->
+<!-- What did you run beyond CI? Say if you ran the dockerverify suite or a real GARM job. -->
+
+Not tested:
 
 ## AI tools
 

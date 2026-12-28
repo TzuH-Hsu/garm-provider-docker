@@ -5,7 +5,8 @@
 - **Security problems:** see [SECURITY.md](SECURITY.md).
 - **GARM itself:** [cloudbase/garm](https://github.com/cloudbase/garm).
 
-Start with the [README](README.md) and the
+Start with the [README](README.md), then
+[troubleshooting](docs/troubleshooting.md) and the
 [configuration reference](docs/config-reference.md).
 
 When you ask for help, include:

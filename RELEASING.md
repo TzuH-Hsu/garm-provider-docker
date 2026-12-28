@@ -18,9 +18,45 @@ A release has three parts, all from the same tag:
 ## Versions
 
 Tags are `vMAJOR.MINOR.PATCH`, following [Semantic Versioning](https://semver.org/).
-Before `v1.0.0`, a minor release may include breaking changes. A tag with a
-hyphen, such as `v0.3.0-rc.1`, becomes a pre-release: it builds and publishes
-everything except `:latest`, so it rehearses the whole path.
+The largest change in the release decides the number:
+
+| Release | Contains |
+|---|---|
+| Patch | Fixes only |
+| Minor | Features and behaviour changes. Before `v1.0.0`, also anything breaking, including a fix that rejects input accepted before |
+| Major | Breaking changes from `v1.0.0` on. Only the maintainer decides on a major release, including `v1.0.0` itself |
+
+Replacing the binary and re-pinning the runner images is the normal upgrade, not
+a breaking change.
+
+Security fixes are not backported. They go into the next release, so a user may
+have to take a minor release to get one.
+
+### Release candidates
+
+A tag with a hyphen, such as `v0.3.0-rc.1`, builds the same files and images as
+a full release but never moves `:latest`. Use one when the published files
+themselves need a test before the full release. Check its draft as in
+[Publish](#publish), and publish it as a pre-release before you run the
+[end-to-end test with a real GARM (live gate)](docs/live-gate.md) on it, so that
+anyone can download the files a result refers to.
+
+### Deprecation
+
+Before a config key, an `extra_specs` field or an accepted value is removed or
+rejected, at least one minor release accepts it, logs a warning and lists it
+under `Deprecated` in the changelog. A security fix may skip this; its release
+page then says so at the top.
+
+### Towards v1.0.0
+
+There is no date. `v1.0.0` needs all of these:
+
+- The live gate has passed with GARM's provider interface `v0.1.1`.
+- Two minor releases in a row had no breaking change to the config or
+  `extra_specs`.
+- Every feature labelled experimental is either stable or named as not covered
+  by the compatibility promise.
 
 ## Before the tag
 
@@ -30,11 +66,16 @@ everything except `:latest`, so it rehearses the whole path.
    (`[X.Y.Z]: .../compare/vPREV...vX.Y.Z`, with `[Unreleased]` now comparing
    from `vX.Y.Z`). Call out breaking changes, config keys that changed, and
    anything an operator must do when upgrading.
-2. **CI on `main`.** The commit you will tag must have passed the
+2. **Security advisory.** For each vulnerability the release fixes, draft a
+   [security advisory](https://github.com/TzuH-Hsu/garm-provider-docker/security/advisories)
+   with the affected and fixed versions, and keep it private until the release
+   is out. Until then, public text such as the pull request and the changelog
+   describes the change without the vulnerability.
+3. **CI on `main`.** The commit you will tag must have passed the
    `build, vet, fmt, unit tests, shellcheck` check and the `govulncheck`
    check. A repository ruleset requires both for any `v*` tag, so a tag on a
    commit without them is refused.
-3. **Live gate.** For a change that touches the runner lifecycle, the runner
+4. **Live gate.** For a change that touches the runner lifecycle, the runner
    images or GARM compatibility, run the [live gate](docs/live-gate.md) on the
    commit you will tag, with a binary built from it (see
    [Release mode with a locally built binary](docs/live-gate.md#release-mode-with-a-locally-built-binary)
@@ -42,7 +83,7 @@ everything except `:latest`, so it rehearses the whole path.
    [Recording a result](docs/live-gate.md#recording-a-result). A result from a
    local build proves that commit, not the release assets, which do not
    exist yet.
-4. **Dry runs (optional).** Both workflows have a `workflow_dispatch` dry run
+5. **Dry runs (optional).** Both workflows have a `workflow_dispatch` dry run
    that builds everything and publishes nothing:
 
    ```sh
@@ -90,13 +131,22 @@ version number is then used up: tag a commit on `main` with the next one.
 ## Publish
 
 1. Open the draft release. Check that it has both binaries, `SHA256SUMS` and
-   the `.sigstore.json` bundle.
-2. Check the generated notes. They list the pull requests merged since the
-   previous tag and link the full diff, and that is enough: the release's
-   narrative record, including upgrade and downgrade notes, is its section of
-   [`CHANGELOG.md`](CHANGELOG.md). If readers of the release page need those
-   notes in front of them, paste the section, and write its links as absolute
-   URLs on the tag, because relative links do not resolve there.
+   the `.sigstore.json` bundle. Do not replace a file after publishing; a broken
+   one means a new patch release.
+2. Write the top of the release page by hand, above the generated notes:
+
+   - one sentence on what the release is for; a patch release or a release
+     candidate may stop there;
+   - **Before you upgrade**, if there is anything to do or check;
+   - three to six highlights for a minor release, each saying what a user gains;
+   - each security fix, with its severity and who is affected. Its advisory link
+     is added in step 5;
+   - a link to the version's section of `CHANGELOG.md` at the tag, which is the
+     full record.
+
+   Use absolute URLs, because relative links do not resolve there. Check that the
+   generated list starts at the previous full release, not at a release
+   candidate, and fold it in a `<details>` block.
 3. Check that the images exist:
 
    ```sh
@@ -110,6 +160,9 @@ version number is then used up: tag a commit on `main` with the next one.
    images to `:vX.Y.Z`. It first checks that every `:vX.Y.Z` exists and moves
    none of them if one is missing. Publishing a pre-release does not move
    `:latest`.
+5. If the release fixes a vulnerability, publish its advisory right after the
+   release. Link it from the release page, and open a pull request that adds an
+   entry with the link under `Security` in that version's changelog section.
 
 The draft has to be published by a person: a release created by the
 workflow's own token does not start other workflows, so `promote-latest`
