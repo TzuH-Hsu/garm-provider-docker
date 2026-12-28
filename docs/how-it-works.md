@@ -68,11 +68,11 @@ keyed by normalized repository URL, generation, pnpm major version and the
 image's `garm.docker/os-release` label. Org-shared caches are opt-in
 (`allow_org_shared`).
 
-Cache volumes are never deleted automatically, because Docker has no atomic
-label-qualified volume delete. By default the garbage collection pass only logs
-what it finds; with `[host_gc] mode = "act"`, [host GC rounds](#host-gc-rounds)
-empty superseded cache volumes but keep the volumes themselves. To reclaim space
-by hand, at a quiet moment:
+By default the garbage collection pass only logs what it finds and reclaims no
+cache volume. With `[host_gc] mode = "act"`, [host GC rounds](#host-gc-rounds)
+empty superseded cache volumes and remove retired provider images. The emptied
+volumes themselves stay, because Docker has no atomic label-qualified volume
+delete. To reclaim space by hand, at a quiet moment:
 
 ```sh
 docker volume prune -a \
@@ -230,6 +230,10 @@ provider uses it to fetch `.runner`, `.credentials` and `.credentials_rsaparams`
 which reach the runner only through a memory-backed `tmpfs` at `/run/garm`,
 streamed in with `docker exec` after the container is created. They are never in
 the environment or in the container's writable layer.
+
+This keeps the credentials off the disk, not away from the job. Job code can read
+these three files, because the runner needs them and the job runs as the same
+user.
 
 There are two exceptions to keeping credentials in memory:
 

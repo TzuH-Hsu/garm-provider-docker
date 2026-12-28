@@ -1,21 +1,29 @@
 # garm-provider-docker - minimal example config.
 #
-# This is the smallest file that produces a valid configuration: every key
-# besides runner_image is optional and falls back to its default (see
-# docs/config-reference.md).
-#
-# Result: dind_mode "none" (no DinD sidecar, no privileged container),
-# docker_host = unix:///var/run/docker.sock, storage_driver = "overlay2",
-# persistent caches enabled at their ADR-003 defaults, and
-# [network].internal = false (job containers have normal internet egress).
+# runner_image is the only required key. Every other key has a default; see
+# docs/config-reference.md. With the defaults, jobs get no Docker daemon and no
+# privileged container, caches persist per repository, and memory and CPU are
+# not limited.
 #
 # A test (internal/config/examples_test.go) loads this file with the real
 # loader.
 
-# Required: the runner image this provider creates job containers from.
-# Must be pinned by a sha256 digest (name@sha256:<64-hex>) unless
-# allow_unpinned_runner_image is set (dev-only escape hatch - never set it
-# in a real deployment). Replace the placeholder digest below with the digest
-# of ghcr.io/tzuh-hsu/garm-runner-noble that you resolve (see "Image digests"
-# in runner-images/README.md) or with your own derived image.
-runner_image = "ghcr.io/tzuh-hsu/garm-runner-noble@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+# The image for runner containers, pinned by digest. Replace the placeholder
+# digest with the one this command prints, where <tag> is the provider's
+# release tag:
+#
+#   docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-runner-resolute:<tag> \
+#     --format '{{.Manifest.Digest}}'
+#
+# allow_unpinned_runner_image turns the digest check off. It is for development
+# only.
+runner_image = "ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+
+# Optional: limit each runner. runner_memory times the number of runners GARM may
+# start must fit in the host's RAM: 4GiB with --max-runners 2 needs 8 GiB. On a
+# host with swap, a runner can use as much swap again. A job that needs more
+# memory than its limit is killed.
+#
+# [resources]
+#   runner_memory = "4GiB"
+#   runner_cpus = "2"

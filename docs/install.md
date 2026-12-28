@@ -8,8 +8,8 @@ Each `vX.Y.Z` tag publishes:
 - static `linux/amd64` and `linux/arm64` binaries with a `SHA256SUMS` file, on
   the [releases page](https://github.com/TzuH-Hsu/garm-provider-docker/releases)
 - from v0.2.13 on, a signed build provenance attestation for those binaries,
-  attached as `garm-provider-docker_<tag>.sigstore.json`. Earlier releases
-  have none.
+  attached as `garm-provider-docker_<tag>.sigstore.json`
+  ([how to check it](#verify-the-build-provenance))
 - `ghcr.io/tzuh-hsu/garm-provider-docker`, which carries the binary
 - `ghcr.io/tzuh-hsu/garm-runner-noble` (Ubuntu 24.04) and
   `ghcr.io/tzuh-hsu/garm-runner-resolute` (Ubuntu 26.04)
@@ -18,12 +18,40 @@ Images are multi-arch, with SBOM and provenance attestations, and tagged
 `:<tag>`. `:latest` moves only when the tag's GitHub Release becomes a full
 release.
 
-Only `linux/amd64` has been tested end to end. See the README's
-[verification status](../README.md#verification-status).
+Both architectures have passed the live gate, `linux/arm64` not for every
+release. See the README's [verification status](../README.md#verification-status).
 
 ## From the release page
 
 See the README's [quick start](../README.md#quick-start).
+
+### Verify the build provenance
+
+`SHA256SUMS` comes from the same release as the binary, so it catches a bad
+download but does not prove who built the file. Releases from v0.2.13 on also
+carry signed build provenance; earlier releases have none. Before you install
+the binary, use the [GitHub CLI](https://cli.github.com/) to check that this
+repository's release workflow built it from that version's tag. `VERSION` is the
+release tag, and the file is the one you downloaded (`linux_arm64` on an arm64
+host):
+
+```sh
+gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \
+  --repo TzuH-Hsu/garm-provider-docker \
+  --signer-workflow TzuH-Hsu/garm-provider-docker/.github/workflows/release.yml \
+  --source-ref "refs/tags/${VERSION}"
+```
+
+Keep the last two flags: with `--repo` alone, the command accepts an attestation
+from any workflow and any ref in the repository.
+
+The command needs `gh auth login`. On a machine without a login, download the
+attestation and add
+`--bundle "garm-provider-docker_${VERSION}.sigstore.json"` to the command:
+
+```sh
+curl -fsSLO "https://github.com/TzuH-Hsu/garm-provider-docker/releases/download/${VERSION}/garm-provider-docker_${VERSION}.sigstore.json"
+```
 
 ## From the image
 
@@ -53,8 +81,8 @@ COPY --from=ghcr.io/tzuh-hsu/garm-provider-docker@sha256:<digest> \
 
 The digest fixes which file you get, but it does not prove who built it, because
 the images are [not signed](#inspecting-image-provenance-and-sboms). For a binary
-with signed build provenance, install the release binary as in the README's
-[quick start](../README.md#quick-start).
+with signed build provenance, install the release binary and
+[verify it](#verify-the-build-provenance).
 
 ## From source
 
@@ -79,12 +107,18 @@ example, with the binary installed on the host as in the
 [quick start](../README.md#quick-start) and GARM's API on port 80:
 
 ```sh
-docker run -d --init --name garm -p 80:80 \
+docker run -d --init --name garm -p 127.0.0.1:80:80 \
   -v /etc/garm:/etc/garm \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /opt/garm/providers.d/garm-provider-docker:/opt/garm/providers.d/garm-provider-docker:ro \
   ghcr.io/cloudbase/garm:v0.2.2
 ```
+
+This publishes GARM's API only on the host's loopback address, because jobs can
+reach every service that listens on all interfaces
+([traffic from jobs to the host](hosts.md#traffic-from-jobs-to-the-host)).
+Publish it more widely only behind TLS, and only if you need webhooks or a
+remote `garm-cli`.
 
 Mount the file, not the whole `providers.d` directory, which would hide the
 providers that GARM's image ships.
@@ -117,6 +151,55 @@ A pinned image also pins the GitHub runner inside it. GitHub
 to a runner that is not updated within 63 days of a newer version, so follow
 the releases and re-pin in time.
 
+## Let jobs use Docker
+
+> [!WARNING]
+> With `privileged-sidecar`, any job can get root on the host. Enable it only for
+> private repositories whose workflows you trust, and read
+> [ADR-001](adr/ADR-001-dind-strategy.md) first.
+
+By default a job has no Docker daemon and a `docker` call in it fails. In
+`privileged-sidecar` mode each job gets a private daemon in a second container.
+
+1. Pick a version of the official `docker` image, such as `29.10.2-dind`, and
+   look up its digest:
+
+   ```sh
+   docker buildx imagetools inspect docker:<version>-dind \
+     --format '{{.Manifest.Digest}}'
+   ```
+
+2. Add these keys to the provider config, above its first `[table]`:
+
+   ```toml
+   allowed_dind_modes = ["none", "privileged-sidecar"]
+   dind_image = "docker:<version>-dind@<digest>"   # the printed sha256:... value
+   ```
+
+   `dind_mode` keeps its default, `none`, so existing scale sets do not change.
+   GARM needs no restart.
+
+3. Create a second scale set that asks for the mode:
+
+   ```sh
+   garm-cli scaleset add --repo <repo> --provider-name docker_local \
+     --name docker-runners-dind --image unused --flavor unused \
+     --min-idle-runners 0 --max-runners 2 \
+     --os-type linux --os-arch amd64 --enabled \
+     --extra-specs '{"dind_mode": "privileged-sidecar"}'
+   ```
+
+4. Use `runs-on: docker-runners-dind` in the workflows that need Docker.
+
+`allowed_dind_modes` is a ceiling for the whole provider config: once it is
+widened, every pool and scale set that uses this config can select the mode
+through its `extra_specs`. The second scale set keeps other jobs unprivileged,
+but it does not protect the host from a workflow that names it in `runs-on`.
+
+The sidecar has its own limits, `dind_memory` and `dind_cpus`, which are unset by
+default ([config reference](config-reference.md#provider-config-toml)). For
+registry mirrors, see [Image pulls in DinD jobs](dind-image-pulls.md).
+
 ## Inspecting image provenance and SBOMs
 
 The images are built by [`images.yml`](../.github/workflows/images.yml) with
@@ -133,8 +216,8 @@ docker buildx imagetools inspect "$ref" --format '{{json (index .SBOM "linux/amd
 
 The provenance names the repository, the workflow and the commit the image was
 built from. These image attestations are not signed. The signed attestation
-that `gh attestation verify` checks covers the release binaries only (see the
-README's [quick start](../README.md#quick-start)); `release.yml` creates it,
+that `gh attestation verify` checks covers the
+[release binaries](#verify-the-build-provenance) only; `release.yml` creates it,
 and `images.yml` signs nothing.
 
 ## Pools
@@ -159,6 +242,11 @@ pool's `extra_specs` (for example `--extra-specs '{"flavor": "resolute"}'`).
 Images and resources come from the provider config and, per pool,
 `extra_specs.flavor`. See the [configuration reference](config-reference.md).
 
+Keep `--runner-bootstrap-timeout` at 20 minutes, GARM's default, or less, for
+pools and scale sets alike. The provider's cache cleanup assumes that a create
+mounts its caches within 20 minutes, and the provider cannot check the value
+([host GC rounds](hosts.md#host-gc-rounds)).
+
 ## Check the installed version
 
 The provider has no `--version` flag. Ask it the way GARM would, with the
@@ -180,8 +268,8 @@ report their tag. A binary built with a plain `go build` reports
 The same call is also a config check. Like every GARM call, it loads and
 validates the provider config before it runs the command, so a config the
 binary rejects makes it exit `1` with a `failed to load provider config` line
-that names the problem. It does not contact Docker, so it does not check
-socket access. `GARM_CONTROLLER_ID` only has to be non-empty here.
+that names the problem. It does not contact Docker or a registry, so it checks
+neither socket access nor that the images exist. `GARM_CONTROLLER_ID` only has to be non-empty here.
 
 ## Upgrade
 
@@ -191,19 +279,12 @@ time, so it picks up a new binary without a restart. Restart GARM only when
 you change its own `config.toml`.
 
 1. **Read the [changelog](../CHANGELOG.md)** for every release between yours
-   and the new one. Before `v1.0.0`, a minor release may include breaking
-   changes.
-2. **Download and verify** the new binary as in the README's
-   [quick start](../README.md#quick-start). For v0.2.13 and later, that
-   includes checking that the release workflow built it from that version's
-   tag:
-
-   ```sh
-   gh attestation verify "garm-provider-docker_${VERSION}_linux_amd64" \
-     --repo TzuH-Hsu/garm-provider-docker \
-     --signer-workflow TzuH-Hsu/garm-provider-docker/.github/workflows/release.yml \
-     --source-ref "refs/tags/${VERSION}"
-   ```
+   and the new one. A patch release contains only fixes. A minor release adds
+   features and, before `v1.0.0`, may include breaking changes.
+2. **Download the new binary** and check its checksum as in the README's
+   [quick start](../README.md#quick-start), then
+   [verify its build provenance](#verify-the-build-provenance). Do not install
+   it yet.
 3. **Check your config against the new binary** before it goes live: run the
    [version check](#check-the-installed-version) above with the downloaded
    file and your current config. A key the binary does not know, such as one a release
