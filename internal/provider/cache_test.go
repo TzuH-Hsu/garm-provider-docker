@@ -141,9 +141,8 @@ func TestCreateInstanceFailsClosedWhenExternalsEvictedDuringCreate(t *testing.T)
 		filters.Arg("label", spec.LabelCacheKind+"="+string(spec.CacheKindExternals)),
 	)}
 
-	// Evict the externals cache exactly once, at the first ContainerCreate AFTER
-	// planExternals has ensured it (the seed helper), modeling an external removal in
-	// the ensure→mount window.
+	// Evict the externals cache once, at the first ContainerCreate after planExternals
+	// ensured it (the seed helper).
 	var once sync.Once
 	fake.CreateHook = func() {
 		out, _ := fake.VolumeList(context.Background(), externalsFilter)
@@ -163,8 +162,6 @@ func TestCreateInstanceFailsClosedWhenExternalsEvictedDuringCreate(t *testing.T)
 	}
 	t.Logf("CreateInstance failed closed as expected: %v", err)
 
-	// No runner left behind (rolled back) — it must never run against an empty
-	// externals tree.
 	if _, err := fake.ContainerInspect(context.Background(), spec.RunnerContainerName("cache-job")); err == nil {
 		t.Error("the runner container was left present after a fail-closed create")
 	}
@@ -172,9 +169,8 @@ func TestCreateInstanceFailsClosedWhenExternalsEvictedDuringCreate(t *testing.T)
 		t.Errorf("rolled-back runner removed without its anonymous volumes: %v", fake.KeptVolumes)
 	}
 
-	// No LABELED externals cache remains (the original was evicted), but the
-	// unlabeled auto-created replacement is NOT deleted (never delete unprovable):
-	// it lingers as cruft under the deterministic externals name.
+	// The original was evicted. Its unlabeled replacement cannot be proved ours, so it
+	// stays under the externals name.
 	if out, _ := fake.VolumeList(context.Background(), externalsFilter); len(out.Volumes) != 0 {
 		t.Errorf("a labeled externals cache unexpectedly remains: %d", len(out.Volumes))
 	}
@@ -209,7 +205,7 @@ func TestRevalidateReferencedCachesClassification(t *testing.T) {
 	var plan cachePlan
 	plan.addCacheRef(warmName, want)
 
-	// (a) Transient inspect failure → fail closed. The volume must survive.
+	// (a) A transient inspect failure: the volume must survive.
 	fake.VolumeInspectErrHook = func(name string) error {
 		if name == warmName {
 			return errors.New("transient daemon error: i/o timeout")
@@ -224,8 +220,7 @@ func TestRevalidateReferencedCachesClassification(t *testing.T) {
 		t.Error("a transient inspect failure deleted the warm cache; it must never delete")
 	}
 
-	// (b) Inspect succeeds but the volume is UNLABELED (auto-created replacement) →
-	// fail closed, and the unlabeled volume is PRESERVED (never deleted).
+	// (b) The inspect succeeds but the volume is unlabeled: it must survive too.
 	if err := fake.VolumeRemove(ctx, warmName, true); err != nil {
 		t.Fatalf("remove warm: %v", err)
 	}
@@ -254,13 +249,9 @@ func TestRevalidateTransientInspectErrorDoesNotDeleteWarmCache(t *testing.T) {
 	repoKey := spec.RepoKey(cacheRepoURL)
 	toolName := spec.ToolcacheVolumeName(repoKey, testOSKey, "1")
 
-	// Inject a TRANSIENT inspect failure targeted at the warm toolcache volume.
-	// The toolcache is VolumeInspect'd ONLY during the post-create revalidation
-	// (planCaches ensures it via VolumeCreate/VolumeList, never Inspect; the
-	// externals seed's own re-inspect targets the externals name, not this one), so
-	// this fires exactly at the revalidation boundary. The volume
-	// stays PRESENT in the store — this models a transient daemon error, not a
-	// removal (which would be a NotFound, i.e. genuinely gone).
+	// Fail the inspect of the toolcache volume, which stays present. Only the
+	// post-create revalidation inspects it: planCaches ensures it through VolumeCreate
+	// and VolumeList, and the externals seed inspects a different volume.
 	var once sync.Once
 	fake.VolumeInspectErrHook = func(name string) error {
 		if name != toolName {
@@ -277,8 +268,6 @@ func TestRevalidateTransientInspectErrorDoesNotDeleteWarmCache(t *testing.T) {
 	}
 	t.Logf("CreateInstance failed closed as expected: %v", err)
 
-	// The warm toolcache cache volume MUST survive — a transient inspect error must
-	// never authorize deleting a valid cache.
 	tv, ok := volByName(t, fake, toolName)
 	if !ok {
 		t.Fatalf("the warm toolcache %q was DELETED by a transient revalidate inspect error — regression", toolName)
@@ -287,8 +276,7 @@ func TestRevalidateTransientInspectErrorDoesNotDeleteWarmCache(t *testing.T) {
 		t.Errorf("toolcache survived but lost its cache identity labels: %v", tv.Labels)
 	}
 
-	// The other referenced caches (pnpm/diag/externals) — inspected successfully —
-	// must also survive; none is an orphan.
+	// The other referenced caches survive too.
 	if _, ok := volByName(t, fake, spec.PnpmVolumeName(repoKey, testOSKey, "9")); !ok {
 		t.Error("pnpm store cache was deleted")
 	}
@@ -296,8 +284,6 @@ func TestRevalidateTransientInspectErrorDoesNotDeleteWarmCache(t *testing.T) {
 		t.Error("diag cache was deleted")
 	}
 
-	// The just-created runner must be rolled back — never started against an
-	// unverified cache tree.
 	if _, err := fake.ContainerInspect(context.Background(), spec.RunnerContainerName("newh1-job")); err == nil {
 		t.Error("the runner container was left present after a fail-closed create")
 	}
@@ -306,9 +292,6 @@ func TestRevalidateTransientInspectErrorDoesNotDeleteWarmCache(t *testing.T) {
 	}
 }
 
-// TestCreateInstanceMountsRepoCaches: a repo-scoped pool gets the toolcache and
-// pnpm store volumes created, mounted at their configured paths, and the cache
-// env set. The cache volumes carry cache=true and NO instance-name.
 // TestCreateInstanceLogsReconciledCacheName pins that the resolved-caches line names
 // the volume the runner mounts, not the slot a foreign volume already holds.
 func TestCreateInstanceLogsReconciledCacheName(t *testing.T) {
@@ -334,6 +317,9 @@ func TestCreateInstanceLogsReconciledCacheName(t *testing.T) {
 	}
 }
 
+// TestCreateInstanceMountsRepoCaches: a repo-scoped pool gets the toolcache and pnpm
+// store volumes, mounted at their configured paths, and the cache env. The volumes
+// carry cache=true and no instance-name.
 func TestCreateInstanceMountsRepoCaches(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()
@@ -386,9 +372,9 @@ func TestCreateInstanceMountsRepoCaches(t *testing.T) {
 	}
 }
 
-// TestCreateInstanceCacheHitAcrossAllocationsSurvivesDelete: two allocations for
-// the SAME repo_url mount the SAME single cache volumes (the cache hit), and
-// deleting one allocation does NOT tear the caches down.
+// TestCreateInstanceCacheHitAcrossAllocationsSurvivesDelete: two allocations for the
+// same repo_url mount the same cache volumes, and deleting one allocation leaves them
+// in place.
 func TestCreateInstanceCacheHitAcrossAllocationsSurvivesDelete(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()
@@ -406,9 +392,8 @@ func TestCreateInstanceCacheHitAcrossAllocationsSurvivesDelete(t *testing.T) {
 		t.Fatalf("CreateInstance job-2: %v", err)
 	}
 
-	// Exactly four cache volumes total across BOTH jobs — one each of toolcache,
-	// pnpm, diag (all repo-keyed), and externals (image-digest-keyed, shared).
-	// The second job REUSED the first's; it did not create its own of any kind.
+	// Four cache volumes across both jobs: toolcache, pnpm and diag, keyed on the repo,
+	// and externals, keyed on the image digest.
 	if n := countCacheVols(t, fake); n != 4 {
 		t.Errorf("cache volume count = %d after two same-repo allocations, want 4 (toolcache + pnpm + diag + externals, all reused)", n)
 	}
@@ -418,7 +403,6 @@ func TestCreateInstanceCacheHitAcrossAllocationsSurvivesDelete(t *testing.T) {
 	if names := cacheVolsByKind(t, fake, spec.CacheKindDiagLogs); len(names) != 1 {
 		t.Errorf("diag volumes = %v, want exactly 1 shared across both jobs", names)
 	}
-	// Both runners mount the SAME cache volume names.
 	c1 := inspectRunner(t, fake, "job-1")
 	c2 := inspectRunner(t, fake, "job-2")
 	for _, c := range []container.InspectResponse{c1, c2} {
@@ -430,8 +414,7 @@ func TestCreateInstanceCacheHitAcrossAllocationsSurvivesDelete(t *testing.T) {
 		}
 	}
 
-	// Delete job-1: its allocation is torn down, but the caches SURVIVE (they
-	// carry no instance-name, so the teardown predicate never matches them).
+	// The caches carry no instance-name, so deleting job-1 does not match them.
 	if err := p.DeleteInstance(ctx, "job-1"); err != nil {
 		t.Fatalf("DeleteInstance job-1: %v", err)
 	}
@@ -441,7 +424,6 @@ func TestCreateInstanceCacheHitAcrossAllocationsSurvivesDelete(t *testing.T) {
 	if _, ok := volByName(t, fake, pnpmName); !ok {
 		t.Error("pnpm store volume was removed by DeleteInstance — caches must outlive allocations")
 	}
-	// The externals and diag volumes (no instance-name) must also survive delete.
 	if names := cacheVolsByKind(t, fake, spec.CacheKindExternals); len(names) != 1 {
 		t.Errorf("externals volume removed by DeleteInstance — caches must outlive allocations (got %v)", names)
 	}
@@ -453,12 +435,10 @@ func TestCreateInstanceCacheHitAcrossAllocationsSurvivesDelete(t *testing.T) {
 	}
 }
 
-// TestCreateInstanceOrgScopeWithholdsCaches: an org-scoped pool WITHOUT
-// allow_org_shared gets no repo-scoped cache volumes (toolcache/pnpm/diag) and no
-// repo-scoped mounts, but RUNNER_TOOL_CACHE is still set (ephemeral, in-container)
-// and npm_config_store_dir is absent. The shared, image-digest-keyed externals
-// volume IS still provisioned and mounted read-only, because it carries no repo
-// data and applies to EVERY allocation regardless of entity scope (ADR-003).
+// TestCreateInstanceOrgScopeWithholdsCaches: an org-scoped pool without
+// allow_org_shared gets no toolcache, pnpm or diag volume. RUNNER_TOOL_CACHE is still
+// set, to a path in the container, and npm_config_store_dir is absent. The externals
+// volume holds no repo data, so every allocation mounts it read-only (ADR-003).
 func TestCreateInstanceOrgScopeWithholdsCaches(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()
@@ -468,7 +448,6 @@ func TestCreateInstanceOrgScopeWithholdsCaches(t *testing.T) {
 		t.Fatalf("CreateInstance: %v", err)
 	}
 
-	// The ONLY cache volume for an org-scoped pool is the shared externals volume.
 	if n := countCacheVols(t, fake); n != 1 {
 		t.Errorf("org-scoped pool created %d cache volumes without allow_org_shared, want 1 (externals only)", n)
 	}
@@ -476,7 +455,6 @@ func TestCreateInstanceOrgScopeWithholdsCaches(t *testing.T) {
 	if len(ext) != 1 {
 		t.Fatalf("externals volumes = %v, want exactly 1 (externals apply to all scopes)", ext)
 	}
-	// No repo-scoped cache volumes.
 	for _, kind := range []spec.CacheKind{spec.CacheKindToolcache, spec.CacheKindPnpm, spec.CacheKindDiagLogs} {
 		if names := cacheVolsByKind(t, fake, kind); len(names) != 0 {
 			t.Errorf("org-scoped pool created %s volume(s) %v without opt-in", kind, names)
@@ -493,14 +471,12 @@ func TestCreateInstanceOrgScopeWithholdsCaches(t *testing.T) {
 	if _, ok := mountAt(c, spec.RunnerDiagDir); ok {
 		t.Error("org-scoped pool mounted a persistent diag volume without opt-in")
 	}
-	// The externals volume IS mounted read-only, even for the org-scoped pool.
 	extMount, ok := mountAt(c, spec.RunnerExternalsDir)
 	if !ok {
 		t.Errorf("org-scoped runner is missing the shared externals mount at %s", spec.RunnerExternalsDir)
 	} else if extMount.Name != ext[0] || extMount.RW {
 		t.Errorf("externals mount = %+v, want %q mounted READ-ONLY", extMount, ext[0])
 	}
-	// RUNNER_TOOL_CACHE is still set (ephemeral); the pnpm store envs are not.
 	if !envHas(c, "RUNNER_TOOL_CACHE=/opt/hostedtoolcache") {
 		t.Error("RUNNER_TOOL_CACHE should still be set (ephemeral toolcache) for a cache-ineligible pool")
 	}
@@ -513,7 +489,7 @@ func TestCreateInstanceOrgScopeWithholdsCaches(t *testing.T) {
 }
 
 // TestCreateInstanceOrgScopeOptInGetsCaches: with allow_org_shared, an
-// org-scoped pool DOES get persistent caches, keyed on the org identity.
+// org-scoped pool does get persistent caches, keyed on the org identity.
 func TestCreateInstanceOrgScopeOptInGetsCaches(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()

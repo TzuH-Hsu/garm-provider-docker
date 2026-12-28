@@ -9,7 +9,7 @@ import (
 )
 
 // TestGetInstanceErrorStatusPopulatesProviderFault: GetInstance is a command whose
-// ProviderFault can reach GARM (taxonomy.go explains why CreateInstance's own failures
+// ProviderFault can reach GARM (doc.go explains why CreateInstance's own failures
 // cannot). A container in InstanceError status (OOM-killed, or the daemon's "dead"
 // state) must carry a non-empty, descriptive ProviderFault.
 func TestGetInstanceErrorStatusPopulatesProviderFault(t *testing.T) {
@@ -46,7 +46,7 @@ func TestGetInstanceErrorStatusPopulatesProviderFault(t *testing.T) {
 }
 
 // TestGetInstanceHealthyStatusLeavesProviderFaultEmpty guards the converse:
-// a healthy (running/stopped/pending_create) instance must NOT carry a
+// a healthy (running/stopped/pending_create) instance must not carry a
 // ProviderFault — the field means "the underlying resource is in trouble",
 // not "here is some informational note."
 func TestGetInstanceHealthyStatusLeavesProviderFaultEmpty(t *testing.T) {

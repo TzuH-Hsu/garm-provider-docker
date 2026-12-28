@@ -261,8 +261,8 @@ func (r *hostGCRound) decideVolumes(ctx context.Context, l hostGCListings, set h
 
 // decideImages computes the image decisions (ADR-007, Image removal). Log mode removes
 // nothing; act mode queues the eligible images for the guarded step, unless the
-// protection set leaves an image's identity in doubt. A first sighting of an evidenced image is recorded only when every read
-// succeeded and the protection set is safe.
+// protection set leaves an image's identity in doubt. A first sighting of an evidenced
+// image is recorded only when every read succeeded and the protection set is safe.
 func (r *hostGCRound) decideImages(ctx context.Context, l hostGCListings, set hostgc.ProtectionSet) {
 	if len(l.failed) > 0 {
 		r.sum.Set("images", "log_only")

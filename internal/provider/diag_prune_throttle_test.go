@@ -204,7 +204,7 @@ func TestDiagPrunePeerClaimedFirstSkips(t *testing.T) {
 }
 
 // TestDiagPruneUnusableStampResetsWithoutPruning: a stamp whose created-at is
-// missing, unparseable, or in the future is replaced WITHOUT a prune (prune
+// missing, unparseable, or in the future is replaced without a prune (prune
 // later, never a storm), and the very next pass is throttled by the new stamp.
 func TestDiagPruneUnusableStampResetsWithoutPruning(t *testing.T) {
 	for _, tc := range []struct {

@@ -21,8 +21,6 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
-// --- provider-level allocation seed/lookup helpers ---------------------------
-
 func provIdentity(name string) spec.AllocationIdentity {
 	return spec.AllocationIdentity{ControllerID: "controller-abc", PoolID: "pool-xyz", InstanceName: name}
 }
@@ -114,8 +112,6 @@ func volByResource(t *testing.T, fake *docker.FakeClient, instanceName, resource
 	return nil, false
 }
 
-// --- full none-mode allocation: create → inspect labels/attachment/mount -----
-
 func TestCreateInstanceFullAllocationTopology(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()
@@ -185,8 +181,6 @@ func TestCreateInstanceFullAllocationTopology(t *testing.T) {
 	}
 }
 
-// --- creation guard: claim network created, then volume create fails ---------
-
 func TestCreateInstanceVolumeFailureRollsBackClaimNetwork(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()
@@ -208,8 +202,6 @@ func TestCreateInstanceVolumeFailureRollsBackClaimNetwork(t *testing.T) {
 	}
 }
 
-// --- stale-volume sweep before create (no cross-job residue) ------------------
-
 func TestCreateInstanceSweepsStaleAllocationBeforeReuse(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()
@@ -218,7 +210,7 @@ func TestCreateInstanceSweepsStaleAllocationBeforeReuse(t *testing.T) {
 	name := "Test-Instance-01"
 	old := time.Now().Add(-time.Hour)
 
-	// A crashed prior allocation for the SAME instance name, past the grace
+	// A crashed prior allocation for the same instance name, past the grace
 	// window: a stale network, an exited runner, and a workspace volume carrying
 	// a residue marker. Without the pre-create sweep, the stale network would 409 the
 	// claim and the stale volume would stay behind.
@@ -249,8 +241,6 @@ func TestCreateInstanceSweepsStaleAllocationBeforeReuse(t *testing.T) {
 		t.Error("the freshly created runner is not running")
 	}
 }
-
-// --- a create whose allocation is torn down while it runs --------------------
 
 // pullHookClient runs onPull once, when a create starts to pull an image, and counts the
 // runner containers that are started.
@@ -355,8 +345,6 @@ func TestStaleCreateDoesNotJoinNewerGeneration(t *testing.T) {
 	})
 }
 
-// --- ListInstances runs the orphan sweep -------------------------------------
-
 func TestListInstancesSweepsOrphansAndReturnsLiveRunners(t *testing.T) {
 	p, fake := newTestProvider(t)
 	old := time.Now().Add(-time.Hour)
@@ -387,8 +375,6 @@ func TestListInstancesSweepsOrphansAndReturnsLiveRunners(t *testing.T) {
 		t.Error("orphan sweep left the stale workspace volume")
 	}
 }
-
-// --- DeleteInstance tears down the full topology in order ---------------------
 
 func TestDeleteInstanceTearsDownFullTopology(t *testing.T) {
 	srv := newJITMetadataServer(t)
@@ -477,8 +463,6 @@ func TestCreateInstanceJobNetworkDisabledStillIsolates(t *testing.T) {
 		t.Errorf("Status = %q, want running", inst.Status)
 	}
 }
-
-// --- RemoveAllInstances tears down networks + volumes, not just containers ----
 
 func TestRemoveAllInstancesTearsDownAllResourceKinds(t *testing.T) {
 	p, fake := newTestProvider(t)

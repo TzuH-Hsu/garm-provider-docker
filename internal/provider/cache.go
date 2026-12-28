@@ -75,11 +75,9 @@ func (c *cachePlan) addCacheRef(name string, want map[string]string) {
 // planCaches resolves one allocation's cache decision and, when it is eligible, creates
 // or reuses its toolcache, pnpm store and diagnostic-log volumes (ADR-003, Keys and
 // scope). An organization or enterprise pool without allow_org_shared, or a URL that
-// cannot be classified, gets no persistent volume: RUNNER_TOOL_CACHE then points inside
-// the container. runnerImage must be present locally. tier keys the toolcache and the
-// pnpm store: an untrusted-tier pool gets volumes of its own, and a trusted-tier pool
-// never adopts one of them (ADR-008, Trust tiers). The diagnostic-log volume is not
-// tiered.
+// cannot be classified, gets no persistent volume. runnerImage must be present locally.
+// tier keys the toolcache and the pnpm store, so trusted and untrusted pools never
+// share one (ADR-008, Trust tiers); the diagnostic-log volume is not tiered.
 func (p *Provider) planCaches(ctx context.Context, bootstrap params.BootstrapInstance, runnerImage string, tier spec.CacheTier) (cachePlan, error) {
 	if !p.cfg.Cache.Enabled {
 		return cachePlan{}, nil

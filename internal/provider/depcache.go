@@ -64,12 +64,11 @@ type depCacheRequest struct {
 	nonce       string
 }
 
-// planDepCache resolves the allocation's dependency cache (ADR-008). A pool that asks
-// for no tool gets nothing. An ineligible allocation gets nothing and an INFO line with
-// the reason. An eligible one gets the volume of its repository, OS release, tier,
-// generation, rotation and epoch (and pool, with the pool scope), created if missing,
-// and the variables of the tools and of the trust gate. An error means the eligibility
-// or the volume could not be established, and fails the allocation like planCaches.
+// planDepCache resolves the allocation's dependency cache volume and the variables of
+// its tools and trust gate (ADR-008). A pool that asks for no tool gets nothing; an
+// ineligible allocation gets nothing and an INFO line with the reason. An error means
+// the eligibility or the volume could not be established, and fails the allocation like
+// planCaches.
 func (p *Provider) planDepCache(ctx context.Context, req depCacheRequest) (depCachePlan, error) {
 	dc := p.cfg.DepCache
 	if len(req.tools) == 0 {

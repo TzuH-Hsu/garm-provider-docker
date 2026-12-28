@@ -87,7 +87,7 @@ func (p *Provider) seedExternals(ctx context.Context, runnerImage, volumeName st
 			return fmt.Errorf("externals seed target %q could not be re-inspected before seeding: %w", volumeName, err)
 		}
 		if verr := spec.ValidateAdoptedCacheVolume(volumeName, v.Labels, wantLabels); verr != nil {
-			slog.WarnContext(vctx, "externals seed target is not our validated cache; leaving it in place as cruft and aborting this seed so GARM retries and reconciles around the slot",
+			slog.WarnContext(vctx, "CreateInstance: externals cache volume is not the one this create prepared; leaving it in place and failing the create so GARM retries",
 				"resource", "cache-volume", "volume", volumeName, "error", verr)
 			return fmt.Errorf("externals seed target %q is not our seeded cache (a manual-purge/create race auto-created it): %w", volumeName, verr)
 		}

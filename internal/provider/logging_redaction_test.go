@@ -11,27 +11,15 @@ import (
 	"testing"
 )
 
-// TestCreateInstanceCredentialPathFailureLogsNoToken is the redaction
-// proof: a CreateInstance failure on a credential-bearing
-// path — a metadata fetch rejected for a bad instance token, immediately
-// followed by a creation-guard rollback failure so at least one slog line is
-// actually emitted while the real instance token is in scope on the call
-// stack — must never let that token reach a log line. It swaps slog's
-// process-wide default logger to a buffer-backed handler for the duration of
-// the call (mirroring internal/logging's package doc: main.go installs the
-// same process-wide default in production), runs CreateInstance to a
-// guaranteed failure, and asserts the captured text contains neither the raw
-// instance token this test supplies nor the correct one the metadata server
-// expects.
+// TestCreateInstanceCredentialPathFailureLogsNoToken: a create that fails on a rejected
+// instance token, and whose rollback fails too, must not log the token.
 func TestCreateInstanceCredentialPathFailureLogsNoToken(t *testing.T) {
 	const (
 		correctToken = "correct-super-secret-instance-token"
 		wrongToken   = "wrong-super-secret-instance-token"
 	)
 
-	// A metadata server that 401s any request not bearing correctToken —
-	// exactly the JIT credential-fetch failure shape a bad/expired instance
-	// token produces in production.
+	// The metadata server answers 401 to any token but correctToken.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+correctToken {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -42,11 +30,7 @@ func TestCreateInstanceCredentialPathFailureLogsNoToken(t *testing.T) {
 	defer srv.Close()
 
 	p, fake := newTestProvider(t)
-	// Force the creation-guard rollback itself to fail too, so a slog line
-	// (CreateInstance: creation-guard rollback failed) is GUARANTEED to be
-	// emitted while wrongToken is still a live value on this call's stack —
-	// a vacuous "no log line was emitted at all" pass would not actually
-	// prove the redaction property.
+	// Fail the rollback as well, so at least one line is logged.
 	fake.VolumeRemoveErr = errors.New("simulated volume-remove failure to force a rollback-failure log line")
 
 	// Capture every slog record emitted during the call.
@@ -76,10 +60,8 @@ func TestCreateInstanceCredentialPathFailureLogsNoToken(t *testing.T) {
 	}
 }
 
-// TestCreateInstanceHappyPathLogsNoToken is the positive-path companion: a
-// SUCCESSFUL CreateInstance also emits slog lines (e.g. the repo-scoped-cache
-// resolution line in cache.go), and none of them may carry the instance
-// token either.
+// TestCreateInstanceHappyPathLogsNoToken: a successful create logs too (the
+// resolved-caches line in cache.go, for example) and must not log the token.
 func TestCreateInstanceHappyPathLogsNoToken(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()

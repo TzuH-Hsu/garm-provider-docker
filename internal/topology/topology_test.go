@@ -29,8 +29,6 @@ func identityFor(name string) spec.AllocationIdentity {
 	return spec.AllocationIdentity{ControllerID: testControllerID, PoolID: "pool-1", InstanceName: name}
 }
 
-// --- seed helpers ------------------------------------------------------------
-
 func seedNetworkFor(t *testing.T, fake *docker.FakeClient, controllerID, name string, createdAt time.Time, nonce string) {
 	t.Helper()
 	id := spec.AllocationIdentity{ControllerID: controllerID, PoolID: "pool-1", InstanceName: name}
@@ -93,9 +91,9 @@ func seedRunnerFor(t *testing.T, fake *docker.FakeClient, controllerID, name str
 		t.Fatalf("seed ContainerCreate for %q returned unexpected error: %v", name, err)
 	}
 	fake.SetState(resp.ID, state, false)
-	// The exited-runner sweep grace is measured from State.FinishedAt, so a
-	// stopped seed runner models finishing when the allocation was created — old
-	// created-at ⇒ old FinishedAt ⇒ past grace, now ⇒ within grace.
+	// The exited-runner sweep grace is measured from State.FinishedAt, so a stopped
+	// seed runner finishes when the allocation was created: an old created-at is past
+	// the grace, now is within it.
 	if state == "exited" || state == "dead" {
 		fake.SetFinishedAt(resp.ID, createdAt)
 	}
@@ -103,7 +101,7 @@ func seedRunnerFor(t *testing.T, fake *docker.FakeClient, controllerID, name str
 }
 
 // seedAllocation seeds a full allocation (network + workspace volume + runner
-// attached to the network) for THIS controller.
+// attached to the network) for this controller.
 func seedAllocation(t *testing.T, fake *docker.FakeClient, name string, createdAt time.Time, nonce, runnerState string) {
 	t.Helper()
 	seedNetworkFor(t, fake, testControllerID, name, createdAt, nonce)
@@ -138,7 +136,7 @@ func seedDindSidecarFor(t *testing.T, fake *docker.FakeClient, controllerID, nam
 }
 
 // seedCacheVolume seeds an ADR-003 cache volume (managed, this controller, but
-// cache=true and NO instance-name) that the ADR-004 predicate must exclude.
+// cache=true and no instance-name) that the ADR-004 predicate must exclude.
 func seedCacheVolume(t *testing.T, fake *docker.FakeClient, name string) {
 	t.Helper()
 	if _, err := fake.VolumeCreate(context.Background(), volume.CreateOptions{Name: name, Labels: map[string]string{
@@ -149,8 +147,6 @@ func seedCacheVolume(t *testing.T, fake *docker.FakeClient, name string) {
 		t.Fatalf("seed cache VolumeCreate returned unexpected error: %v", err)
 	}
 }
-
-// --- count / lookup helpers --------------------------------------------------
 
 func countContainers(t *testing.T, fake *docker.FakeClient) int {
 	t.Helper()
@@ -209,8 +205,6 @@ func findVolume(t *testing.T, fake *docker.FakeClient, name string) *volume.Volu
 	return nil
 }
 
-// --- CreateClaimNetwork ------------------------------------------------------
-
 func TestCreateClaimNetworkSuccessStampsClaimLabels(t *testing.T) {
 	m, fake := newManager(t)
 
@@ -250,7 +244,6 @@ func TestCreateClaimNetworkDuplicateReturnsExit31(t *testing.T) {
 	if dupErr == nil || !errors.Is(dupErr, gErrors.ErrDuplicateEntity) {
 		t.Errorf("dupErr = %v, want a duplicate error (exit 31)", dupErr)
 	}
-	// The original network is untouched: still one network, original nonce.
 	if countNetworks(t, fake) != 1 {
 		t.Errorf("network count = %d, want 1 (peer untouched)", countNetworks(t, fake))
 	}
@@ -261,7 +254,7 @@ func TestCreateClaimNetworkDuplicateReturnsExit31(t *testing.T) {
 
 func TestCreateClaimNetworkForeignNameCollisionIsNotADuplicate(t *testing.T) {
 	m, fake := newManager(t)
-	// A FOREIGN network occupies the deterministic job-network name but carries
+	// A foreign network occupies the deterministic job-network name but carries
 	// none of our managed labels.
 	if _, err := fake.NetworkCreate(context.Background(), spec.JobNetworkName("job-1"), network.CreateOptions{
 		Labels: map[string]string{"some.other/label": "x"},
@@ -282,7 +275,6 @@ func TestCreateClaimNetworkForeignNameCollisionIsNotADuplicate(t *testing.T) {
 	if netID != "" {
 		t.Errorf("netID = %q, want empty", netID)
 	}
-	// The foreign network is untouched.
 	if countNetworks(t, fake) != 1 {
 		t.Errorf("network count = %d, want 1 (foreign untouched)", countNetworks(t, fake))
 	}
@@ -317,8 +309,6 @@ func TestCreateClaimNetworkAmbiguousCreateCleansUpLeakedMarker(t *testing.T) {
 	}
 }
 
-// --- CreateWorkspaceVolume ---------------------------------------------------
-
 func TestCreateWorkspaceVolumeFresh(t *testing.T) {
 	m, fake := newManager(t)
 	if err := m.CreateWorkspaceVolume(context.Background(), identityFor("job-1"), "nonce-1"); err != nil {
@@ -340,7 +330,7 @@ func TestCreateWorkspaceVolumeFresh(t *testing.T) {
 // reaped by the pre-create sweep or teardown, not by create.
 func TestCreateWorkspaceVolumePriorGenerationNameDiffers(t *testing.T) {
 	m, fake := newManager(t)
-	// A stale prior-generation workspace volume with residue, at ITS OWN
+	// A stale prior-generation workspace volume with residue, at its own
 	// generation-unique name (nonce "stale-gen").
 	staleLabels := identityFor("job-1").WorkspaceVolumeLabels(time.Now().Add(-time.Hour))
 	staleLabels[spec.LabelCreateNonce] = "stale-gen"
@@ -356,7 +346,6 @@ func TestCreateWorkspaceVolumePriorGenerationNameDiffers(t *testing.T) {
 		t.Fatalf("CreateWorkspaceVolume returned unexpected error: %v", err)
 	}
 
-	// The fresh volume is a DISTINCT, empty resource under a different name.
 	fresh := findVolume(t, fake, spec.WorkspaceVolumeName("job-1", "fresh-gen"))
 	if fresh.Labels[spec.LabelCreateNonce] != "fresh-gen" {
 		t.Errorf("fresh workspace nonce = %q, want fresh-gen", fresh.Labels[spec.LabelCreateNonce])
@@ -364,8 +353,7 @@ func TestCreateWorkspaceVolumePriorGenerationNameDiffers(t *testing.T) {
 	if _, residual := fresh.Labels["test.residue"]; residual {
 		t.Error("fresh generation reused stale content: residue label present on the fresh volume")
 	}
-	// Both volumes coexist under distinct names — the stale one was NOT
-	// name-collided/replaced by create (it is the sweep's job, not create's).
+	// The stale volume stays: removing it is the sweep's job, not create's.
 	if countVolumes(t, fake) != 2 {
 		t.Errorf("volume count = %d, want 2 (stale + fresh under distinct generation-unique names)", countVolumes(t, fake))
 	}
@@ -380,7 +368,7 @@ func TestCreateWorkspaceVolumePriorGenerationNameDiffers(t *testing.T) {
 // it with a fresh, empty volume.
 func TestCreateWorkspaceVolumeReplacesStaleContent(t *testing.T) {
 	m, fake := newManager(t)
-	// A stale-labeled volume occupying THIS generation's own name (nonce
+	// A stale-labeled volume occupying this generation's own name (nonce
 	// "fresh-nonce" in the name) but tagged with a stale nonce + residue.
 	staleLabels := identityFor("job-1").WorkspaceVolumeLabels(time.Now().Add(-time.Hour))
 	staleLabels[spec.LabelCreateNonce] = "stale-nonce"
@@ -396,7 +384,6 @@ func TestCreateWorkspaceVolumeReplacesStaleContent(t *testing.T) {
 		t.Fatalf("CreateWorkspaceVolume returned unexpected error: %v", err)
 	}
 
-	// Still exactly one volume, but now fresh: our nonce, no prior-job residue.
 	if countVolumes(t, fake) != 1 {
 		t.Errorf("volume count = %d, want 1", countVolumes(t, fake))
 	}
@@ -424,7 +411,7 @@ func TestCreateWorkspaceVolumeCreateErrorSurfaces(t *testing.T) {
 // data.
 func TestCreateWorkspaceVolumeRefusesToReplaceForeignVolume(t *testing.T) {
 	m, fake := newManager(t)
-	// A foreign volume occupying THIS generation's own name (nonce "nonce-1")
+	// A foreign volume occupying this generation's own name (nonce "nonce-1")
 	// so the idempotent VolumeCreate hits it and the refuse path is exercised.
 	if _, err := fake.VolumeCreate(context.Background(), volume.CreateOptions{
 		Name:   spec.WorkspaceVolumeName("job-1", "nonce-1"),
@@ -437,7 +424,6 @@ func TestCreateWorkspaceVolumeRefusesToReplaceForeignVolume(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected CreateWorkspaceVolume to fail closed on a foreign name collision, got nil")
 	}
-	// The foreign volume is untouched: still exactly one, still its own labels.
 	if countVolumes(t, fake) != 1 {
 		t.Errorf("volume count = %d, want 1 (foreign untouched)", countVolumes(t, fake))
 	}
@@ -446,16 +432,15 @@ func TestCreateWorkspaceVolumeRefusesToReplaceForeignVolume(t *testing.T) {
 	}
 }
 
-// TestCreateWorkspaceVolumeRefusesToReplaceOtherControllerVolume proves the
-// ownership tuple is checked in FULL: a managed volume with the right resource
-// and instance-name but a DIFFERENT controller-id is not ours, so it must not
-// be replaced.
+// TestCreateWorkspaceVolumeRefusesToReplaceOtherControllerVolume: a managed volume with
+// the right resource and instance-name but a different controller-id is not ours, so it
+// must not be replaced.
 func TestCreateWorkspaceVolumeRefusesToReplaceOtherControllerVolume(t *testing.T) {
 	m, fake := newManager(t)
 	other := spec.AllocationIdentity{ControllerID: "other-controller", PoolID: "pool-1", InstanceName: "job-1"}
 	labels := other.WorkspaceVolumeLabels(time.Now())
 	labels[spec.LabelCreateNonce] = "theirs"
-	// Occupy THIS generation's own name so the idempotent VolumeCreate hits it.
+	// Occupy this generation's own name so the idempotent VolumeCreate hits it.
 	if _, err := fake.VolumeCreate(context.Background(), volume.CreateOptions{
 		Name:   spec.WorkspaceVolumeName("job-1", "nonce-1"),
 		Labels: labels,
@@ -473,8 +458,6 @@ func TestCreateWorkspaceVolumeRefusesToReplaceOtherControllerVolume(t *testing.T
 		t.Error("an other-controller volume was replaced (nonce no longer theirs)")
 	}
 }
-
-// --- CreateSocketVolume / CreateDindStateVolume (DinD) ------------------------
 
 func TestCreateSocketVolumeFresh(t *testing.T) {
 	m, fake := newManager(t)
@@ -502,16 +485,15 @@ func TestCreateDindStateVolumeFresh(t *testing.T) {
 	}
 }
 
-// TestCreateSocketVolumeReplacesStaleContent proves the shared
-// createFreshVolume stale-replacement guarantee holds for the socket volume
-// too (not just workspace): a crashed prior allocation's socket volume must
-// never be silently reused (the idempotent VolumeCreate hazard).
+// TestCreateSocketVolumeReplacesStaleContent: the socket volume gets the same
+// stale-content replacement as the workspace volume, so a crashed allocation's socket
+// volume is never reused.
 func TestCreateSocketVolumeReplacesStaleContent(t *testing.T) {
 	m, fake := newManager(t)
 	staleLabels := identityFor("job-1").SocketVolumeLabels(time.Now().Add(-time.Hour))
 	staleLabels[spec.LabelCreateNonce] = "stale-nonce"
 	staleLabels["test.residue"] = "prior-socket"
-	// Occupy THIS generation's own name (nonce "fresh-nonce") with a stale nonce
+	// Occupy this generation's own name (nonce "fresh-nonce") with a stale nonce
 	// label, so the idempotent VolumeCreate hits it and the replace path runs.
 	if _, err := fake.VolumeCreate(context.Background(), volume.CreateOptions{
 		Name:   spec.SocketVolumeName("job-1", "fresh-nonce"),
@@ -543,11 +525,9 @@ func TestCreateDindStateVolumeCreateErrorSurfaces(t *testing.T) {
 	}
 }
 
-// TestTeardownAllocationRemovesFullDindTopology seeds every DinD resource kind
-// (runner + DinD sidecar + job network + workspace/socket/dind-state volumes)
-// and asserts teardown removes ALL of them in the ADR-004 order — both
-// containers before the network (the fake's active-endpoint check enforces
-// that), and all three volumes gone last.
+// TestTeardownAllocationRemovesFullDindTopology seeds every DinD resource kind and
+// expects teardown to remove them all. The fake refuses to remove a network with active
+// endpoints, so both containers must go first (ADR-004).
 func TestTeardownAllocationRemovesFullDindTopology(t *testing.T) {
 	m, fake := newManager(t)
 	now := time.Now()
@@ -571,8 +551,6 @@ func TestTeardownAllocationRemovesFullDindTopology(t *testing.T) {
 			countContainers(t, fake), countNetworks(t, fake), countVolumes(t, fake))
 	}
 }
-
-// --- TeardownAllocation ------------------------------------------------------
 
 func TestTeardownAllocationRemovesAllKinds(t *testing.T) {
 	m, fake := newManager(t)
@@ -617,7 +595,6 @@ func TestTeardownAllocationLeavesForeignCacheAndOtherController(t *testing.T) {
 		t.Fatalf("TeardownAllocation(job-1) = (found=%v, err=%v), want (true, nil)", found, err)
 	}
 
-	// job-1 gone; the other controller's allocation and the cache volume survive.
 	if countNetworks(t, fake) != 1 {
 		t.Errorf("network count = %d, want 1 (other-controller's job-2 net)", countNetworks(t, fake))
 	}
@@ -667,7 +644,6 @@ func TestTeardownRemovesNetworkLast(t *testing.T) {
 			seenNetwork = true
 		}
 	}
-	// The network must be the very last removal.
 	if n := len(fake.RemoveOrder); n == 0 || !strings.HasPrefix(fake.RemoveOrder[n-1], "network:") {
 		t.Errorf("last removal = %q, want the network last: order=%v", fake.RemoveOrder, fake.RemoveOrder)
 	}
@@ -713,8 +689,8 @@ func TestTeardownAllocationGenerationScopedProtectsConcurrentCreate(t *testing.T
 				}
 			}
 			// A concurrent CreateInstance claims generation B: fresh claim network
-			// (SAME stable name) and workspace volume (DIFFERENT, gen-b-embedding
-			// name), a DIFFERENT nonce.
+			// (same stable name) and workspace volume (different, gen-b-embedding
+			// name), a different nonce.
 			seedNetworkFor(t, fake, testControllerID, "job-1", time.Now(), "gen-b")
 			seedWorkspaceVolumeFor(t, fake, testControllerID, "job-1", time.Now(), "gen-b")
 		})
@@ -728,8 +704,6 @@ func TestTeardownAllocationGenerationScopedProtectsConcurrentCreate(t *testing.T
 		t.Error("TeardownAllocation found=false, want true (generation A's runner existed)")
 	}
 
-	// Generation B's volume AND network survive: exactly one of each, both nonce
-	// gen-b. Generation A's runner is gone.
 	if countContainers(t, fake) != 0 {
 		t.Errorf("container count = %d, want 0 (generation A's runner removed)", countContainers(t, fake))
 	}
@@ -747,16 +721,13 @@ func TestTeardownAllocationGenerationScopedProtectsConcurrentCreate(t *testing.T
 	}
 }
 
-// TestTeardownAllocationFallbackProtectsLiveGenerationWhenClaimGone is the
-// fallback guard: when the claim network is already GONE at teardown start
-// (nothing to key a generation to), removal falls back to instance-scoped — but
-// if a generation then claims the name mid-teardown (a live claim network with a
-// fresh nonce appears before the per-kind volume removal), the teardown must NOT
-// delete that newer generation's resources.
+// TestTeardownAllocationFallbackProtectsLiveGenerationWhenClaimGone: with no claim
+// network at teardown start, removal falls back to instance scope. If a new generation
+// claims the name before the volumes are removed, its resources must stay.
 func TestTeardownAllocationFallbackProtectsLiveGenerationWhenClaimGone(t *testing.T) {
 	m, fake := newManager(t)
 	now := time.Now()
-	// Only a leftover workspace volume, NO claim network at start -> fallback.
+	// Only a leftover workspace volume, no claim network at start -> fallback.
 	seedWorkspaceVolumeFor(t, fake, testControllerID, "job-1", now, "orphan")
 
 	var once sync.Once
@@ -813,7 +784,7 @@ func TestTeardownGenerationUniqueVolumeNamesSurviveRemoveBoundaryInterleave(t *t
 	fake.VolumeRemoveHook = func(name string) {
 		// Fire exactly at the boundary: the teardown is about to remove gen-A's
 		// volume (the name it snapshotted). A concurrent CreateInstance claims
-		// generation B and creates B's workspace volume under B's OWN, DIFFERENT
+		// generation B and creates B's workspace volume under B's own, different
 		// generation-unique name — after the snapshot, before this remove.
 		if name != genAVol {
 			return
@@ -831,8 +802,6 @@ func TestTeardownGenerationUniqueVolumeNamesSurviveRemoveBoundaryInterleave(t *t
 		t.Fatal("VolumeRemoveHook never fired at the gen-A volume-remove boundary; the interleave was not exercised")
 	}
 
-	// Generation A's volume is gone; generation B's DIFFERENTLY-NAMED volume is
-	// untouched — the teardown physically could not have named it.
 	if _, err := fake.VolumeList(context.Background(), volume.ListOptions{}); err != nil {
 		t.Fatalf("VolumeList returned unexpected error: %v", err)
 	}
@@ -843,7 +812,6 @@ func TestTeardownGenerationUniqueVolumeNamesSurviveRemoveBoundaryInterleave(t *t
 	if surviving.Labels[spec.LabelCreateNonce] != "gen-b" {
 		t.Errorf("surviving volume = %q nonce=%q, want %q (gen-b) — a stale teardown removed the newer generation's volume", surviving.Name, surviving.Labels[spec.LabelCreateNonce], genBVol)
 	}
-	// And gen-A's volume really was removed by name.
 	for _, v := range volumesSnapshot(t, fake) {
 		if v.Name == genAVol {
 			t.Errorf("generation A's volume %q survived teardown, want removed", genAVol)
@@ -861,10 +829,8 @@ func volumesSnapshot(t *testing.T, fake *docker.FakeClient) []*volume.Volume {
 	return out.Volumes
 }
 
-// TestCreateClaimNetworkAmbiguousCleanupErrorIsJoined pins that when the
-// ambiguous-create cleanup (removing a leaked, nonce-tagged network) itself
-// fails, that failure is joined onto — not swallowed by — the returned error,
-// and the original create error is preserved for diagnostics.
+// TestCreateClaimNetworkAmbiguousCleanupErrorIsJoined: a failed cleanup of the leaked
+// network is joined to the returned error, which still carries the create error.
 func TestCreateClaimNetworkAmbiguousCleanupErrorIsJoined(t *testing.T) {
 	m, fake := newManager(t)
 	fake.NetworkCreateErr = errors.New("transient daemon error")
@@ -888,7 +854,7 @@ func TestCreateClaimNetworkAmbiguousCleanupErrorIsJoined(t *testing.T) {
 
 func TestTeardownAllocationRemovesRunnerBeforeDind(t *testing.T) {
 	m, fake := newManager(t)
-	// A runner AND a DinD sidecar for the same instance, both
+	// A runner and a DinD sidecar for the same instance, both
 	// attached to the job network. Teardown must remove both containers (runner
 	// first) before the network, or the fake's active-endpoint check trips.
 	seedAllocation(t, fake, "job-1", time.Now(), "n1", "running")
@@ -936,7 +902,7 @@ func TestTeardownAllocationJoinsNetworkRemovalError(t *testing.T) {
 
 func TestCreateWorkspaceVolumeStaleReplaceRemoveErrorSurfaces(t *testing.T) {
 	m, fake := newManager(t)
-	// A stale-labeled volume occupying THIS generation's own name (nonce
+	// A stale-labeled volume occupying this generation's own name (nonce
 	// "fresh-nonce") but tagged with a different nonce forces the idempotent-hit
 	// remove-and-recreate path; a VolumeRemove failure there must surface.
 	staleLabels := identityFor("job-1").WorkspaceVolumeLabels(time.Now().Add(-time.Hour))
@@ -953,8 +919,6 @@ func TestCreateWorkspaceVolumeStaleReplaceRemoveErrorSurfaces(t *testing.T) {
 		t.Fatal("expected CreateWorkspaceVolume to surface the stale-replacement removal error, got nil")
 	}
 }
-
-// --- TeardownAll (RemoveAllInstances) ----------------------------------------
 
 func TestTeardownAllRemovesEveryControllerAllocationButNotCacheOrForeign(t *testing.T) {
 	m, fake := newManager(t)
@@ -993,14 +957,12 @@ func TestTeardownAllRemovesOlderGenerationResidueAlongsideLiveGeneration(t *test
 	m, fake := newManager(t)
 	now := time.Now()
 
-	// Generation A residue: only a stale workspace volume survives — its claim
-	// network is already gone (a previously-failed volume removal after a
-	// successful network removal). Its name embeds gen-a's own nonce.
+	// Generation A's residue: a workspace volume whose claim network is gone, as after
+	// a failed volume removal followed by a successful network removal.
 	seedWorkspaceVolumeFor(t, fake, testControllerID, "job-1", now, "gen-a")
 
-	// Generation B: a fully live allocation of the SAME instance name, under a
-	// DIFFERENT nonce — the current generation a naively generation-scoped
-	// rescue would see, while never noticing A's residue above.
+	// Generation B: a live allocation of the same instance name under a different
+	// nonce.
 	seedAllocation(t, fake, "job-1", now, "gen-b", "running")
 
 	if countVolumes(t, fake) != 2 {
@@ -1022,9 +984,8 @@ func TestTeardownAllRemovesOlderGenerationResidueAlongsideLiveGeneration(t *test
 	}
 }
 
-// TestTeardownAllJoinsRemovalError guards the teardownModeAll path the same
-// way the other teardown-error tests guard teardownModeGeneration/Exact: a
-// per-resource removal failure must be surfaced, not swallowed.
+// TestTeardownAllJoinsRemovalError: TeardownAll returns a failed removal instead of
+// swallowing it.
 func TestTeardownAllJoinsRemovalError(t *testing.T) {
 	m, fake := newManager(t)
 	seedWorkspaceVolumeFor(t, fake, testControllerID, "job-1", time.Now(), "n1")
@@ -1035,13 +996,11 @@ func TestTeardownAllJoinsRemovalError(t *testing.T) {
 	}
 }
 
-// --- Rollback (creation guard) -----------------------------------------------
-
 func TestRollbackIsNonceKeyed(t *testing.T) {
 	m, fake := newManager(t)
 	seedAllocation(t, fake, "job-1", time.Now(), "mine", "running")
 
-	// Rollback with a DIFFERENT nonce (as if a concurrent peer owned it) must
+	// Rollback with a different nonce (as if a concurrent peer owned it) must
 	// touch nothing.
 	if err := m.Rollback(context.Background(), "job-1", "peer-nonce"); err != nil {
 		t.Fatalf("Rollback(wrong nonce) returned unexpected error: %v", err)
@@ -1060,8 +1019,6 @@ func TestRollbackIsNonceKeyed(t *testing.T) {
 			countContainers(t, fake), countNetworks(t, fake), countVolumes(t, fake))
 	}
 }
-
-// --- Orphan sweep ------------------------------------------------------------
 
 func TestSweepSkipsRunningRunnerRegardlessOfAge(t *testing.T) {
 	m, fake := newManager(t)
@@ -1119,11 +1076,9 @@ func TestSweepRemovesDanglingNetworkWithNoRunnerPastGrace(t *testing.T) {
 	}
 }
 
-// TestSweepUsesFinishedAtNotCreatedAtForExitedRunner pins that the
-// exited-runner grace is measured from State.FinishedAt, NOT allocation
-// creation. A long-running job whose allocation was created long ago but which
-// only JUST exited must not be swept — it is inside the (short) exited grace
-// despite its old created-at.
+// TestSweepUsesFinishedAtNotCreatedAtForExitedRunner: the exited-runner grace counts
+// from State.FinishedAt, not from the allocation's creation, so a long job that has
+// only just exited is not swept.
 func TestSweepUsesFinishedAtNotCreatedAtForExitedRunner(t *testing.T) {
 	m, fake := newManager(t)
 	old := time.Now().Add(-time.Hour)
@@ -1142,11 +1097,10 @@ func TestSweepUsesFinishedAtNotCreatedAtForExitedRunner(t *testing.T) {
 	}
 }
 
-// TestSweepSkipsInFlightCreatePastExitedGraceButWithinInflightGrace is the
-// guard: an allocation with NO runner yet (an in-flight create), older than the
-// short exited-runner grace (2m) but younger than the long in-flight-create
-// deadline (20m), must NOT be swept — a cold, emulated image pull plus
-// credential fetch can legitimately take this long.
+// TestSweepSkipsInFlightCreatePastExitedGraceButWithinInflightGrace: an allocation with
+// no runner yet, older than the exited-runner grace (2m) but younger than the
+// in-flight-create deadline (20m), is not swept. A cold, emulated image pull plus
+// credential fetch can take that long.
 func TestSweepSkipsInFlightCreatePastExitedGraceButWithinInflightGrace(t *testing.T) {
 	m, fake := newManager(t)
 	fiveMinAgo := time.Now().Add(-5 * time.Minute)
@@ -1189,7 +1143,6 @@ func TestSweepInstanceTargetsOnlyOneInstance(t *testing.T) {
 	if _, err := m.sweepInstance(context.Background(), "job-stale"); err != nil {
 		t.Fatalf("sweepInstance returned unexpected error: %v", err)
 	}
-	// job-stale gone; job-live intact.
 	if countContainers(t, fake) != 1 || countNetworks(t, fake) != 1 || countVolumes(t, fake) != 1 {
 		t.Errorf("sweepInstance should have removed only job-stale: %d/%d/%d",
 			countContainers(t, fake), countNetworks(t, fake), countVolumes(t, fake))
@@ -1210,8 +1163,6 @@ func TestSweepNeverTouchesForeignOrCacheOrOtherController(t *testing.T) {
 		t.Fatalf("SweepOrphans returned unexpected error: %v", err)
 	}
 
-	// Only our job-1 is gone. other-controller's net+runner and the cache volume
-	// remain.
 	if countNetworks(t, fake) != 1 {
 		t.Errorf("network count = %d, want 1 (other-controller's)", countNetworks(t, fake))
 	}

@@ -17,10 +17,8 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/topology"
 )
 
-// captureLog redirects the standard logger to a buffer for the duration of the
-// test, so a test can assert the operator-visibility lines the log-only GC and
-// the strict-identity diag-prune abort emit. It restores the previous writer via
-// t.Cleanup.
+// captureLog redirects the standard logger to a buffer for the test and restores it
+// afterwards.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
@@ -30,9 +28,8 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// seedHelperContainer creates a cache-helper container with the given created-at
-// label and Docker state, returning its ID — so the leaked-helper reaper can
-// be driven across the (state, age) matrix.
+// seedHelperContainer creates a cache-helper container with the given created-at label
+// and Docker state, and returns its ID.
 func seedHelperContainer(t *testing.T, fake *docker.FakeClient, controllerID string, createdAt time.Time, state string) string {
 	t.Helper()
 	labels := map[string]string{
@@ -57,10 +54,10 @@ func helperContainerExists(t *testing.T, fake *docker.FakeClient, id string) boo
 	return err == nil
 }
 
-// TestReapLeakedHelpersRespectsStateAndAge: the leaked-helper
-// reaper never reaps a helper that could be a live peer's in-flight handoff
-// (a briefly `created` one, or a `running` seed/prune) yet DOES eventually reap a
-// wedged/crashed one so it cannot hold the externals seeding flock forever.
+// TestReapLeakedHelpersRespectsStateAndAge: the reaper leaves a helper that a live peer
+// may still be using (one briefly created, or a running seed or prune), but in the end
+// reaps a stuck or crashed one, which would otherwise hold the externals seeding flock
+// forever.
 func TestReapLeakedHelpersRespectsStateAndAge(t *testing.T) {
 	p, fake := newCacheProvider(t, false)
 	now := time.Now()
@@ -113,7 +110,7 @@ func seedHelperScript(t *testing.T, fake *docker.FakeClient) string {
 
 // TestCreateInstanceExternalsSeededAndMountedReadOnly: a repo-scoped create
 // seeds the externals volume (a helper ran the flock+copy script) and mounts it
-// READ-ONLY into the runner, and mounts the diag volume + sets GARM_DIAG_DIR.
+// read-only into the runner, and mounts the diag volume + sets GARM_DIAG_DIR.
 func TestCreateInstanceExternalsSeededAndMountedReadOnly(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()
@@ -131,7 +128,6 @@ func TestCreateInstanceExternalsSeededAndMountedReadOnly(t *testing.T) {
 		}
 	}
 
-	// Exactly one externals volume, mounted READ-ONLY at the externals dir.
 	ext := cacheVolsByKind(t, fake, spec.CacheKindExternals)
 	if len(ext) != 1 {
 		t.Fatalf("externals volumes = %v, want exactly 1", ext)
@@ -157,9 +153,8 @@ func TestCreateInstanceExternalsSeededAndMountedReadOnly(t *testing.T) {
 		t.Errorf("%s env not set to %s", spec.RunnerDiagDirEnv, spec.RunnerDiagDir)
 	}
 
-	// The consumer-side externals seed gate: because externals is mounted, the
-	// runner carries the marker env the entrypoint blocks on until seeding
-	// completes (ADR-003, Externals).
+	// With externals mounted, the runner carries the marker env the entrypoint waits on
+	// until seeding completes (ADR-003, Externals).
 	if !envHas(c, spec.RunnerExternalsSeededMarkerEnv+"="+spec.RunnerExternalsSeededMarkerPath) {
 		t.Errorf("%s env not set to %s (consumer-side externals seed gate)", spec.RunnerExternalsSeededMarkerEnv, spec.RunnerExternalsSeededMarkerPath)
 	}
@@ -189,22 +184,18 @@ func TestCreateInstanceSeedFailureFailsCreate(t *testing.T) {
 	}
 }
 
-// TestRunCacheGCLogsSupersededKeepsAll: the opportunistic GC is NON-DESTRUCTIVE
-// for cache volumes. A superseded-generation toolcache volume (aged past
-// the grace) is LOGGED for operator visibility but SURVIVES the GC pass — as does
-// the current-generation one — and no VolumeRemove is ever issued on the pass.
+// TestRunCacheGCLogsSupersededKeepsAll: a GC pass logs a superseded toolcache volume
+// past its grace and removes no cache volume.
 func TestRunCacheGCLogsSupersededKeepsAll(t *testing.T) {
 	p, fake := newCacheProvider(t, false) // current generation "1"
 	ctx := context.Background()
 
-	// The GC pass must never issue a cache-volume removal.
 	fake.VolumeRemoveHook = func(name string) {
 		t.Errorf("runCacheGC issued VolumeRemove(%q) — cache GC must be non-destructive", name)
 	}
 
-	// Directly seed two FULL-identity toolcache volumes for the same repo: a
-	// superseded generation "0" created 2h ago (past the 30m grace) and the current
-	// generation "1" created just now.
+	// Two full-identity toolcache volumes for one repo: generation "0", created 2h ago
+	// and past the 30m grace, and the current generation "1".
 	id := spec.CacheVolumeIdentity{ControllerID: "controller-abc", RepoKey: "repo-x", RepoURLDigest: spec.RepoURLDigest("https://github.com/x/repo-x")}
 	superseded := spec.ToolcacheVolumeName("repo-x", testOSKey, "0")
 	current := spec.ToolcacheVolumeName("repo-x", testOSKey, "1")
@@ -214,14 +205,12 @@ func TestRunCacheGCLogsSupersededKeepsAll(t *testing.T) {
 	logs := captureLog(t)
 	p.runCacheGC(ctx)
 
-	// Both volumes SURVIVE — the log-only GC evicts nothing.
 	if !volPresent(t, fake, superseded) {
 		t.Error("GC removed the superseded-generation toolcache volume — cache GC must be log-only")
 	}
 	if !volPresent(t, fake, current) {
 		t.Error("GC removed the CURRENT-generation toolcache volume")
 	}
-	// The superseded volume is surfaced for operator pruning with the purge command.
 	out := logs.String()
 	if !strings.Contains(out, superseded) || !strings.Contains(out, "eligible for operator pruning") {
 		t.Errorf("the superseded cache was not logged for operator pruning; log was:\n%s", out)
@@ -231,13 +220,11 @@ func TestRunCacheGCLogsSupersededKeepsAll(t *testing.T) {
 	}
 }
 
-// TestPruneDiagVolumeAbortsOnForeignIdentity is the strict-identity gate at
-// the destructive boundary: a concurrent actor replaces the pinned diag volume, in
-// the ContainerCreate window, with a same-NAME diag volume of a DIFFERENT repo
-// identity (a repokey/name collision — same repo label, different repo-url-digest).
-// The pin-then-validate step re-inspects the pinned volume, detects the identity
-// mismatch against the enumeration snapshot, and ABORTS the prune WITHOUT the
-// destructive find-delete running and WITHOUT deleting the foreign volume.
+// TestPruneDiagVolumeAbortsOnForeignIdentity: while the prune helper is created,
+// another actor replaces the diag volume with a same-name volume of a different
+// repository (same repokey, different repo-url-digest). The prune re-inspects the
+// pinned volume, sees the mismatch and aborts: the find-delete does not run and the
+// foreign volume stays.
 func TestPruneDiagVolumeAbortsOnForeignIdentity(t *testing.T) {
 	p, fake := newCacheProvider(t, false)
 	ctx := context.Background()
@@ -248,10 +235,8 @@ func TestPruneDiagVolumeAbortsOnForeignIdentity(t *testing.T) {
 	seedVol(t, fake, diagName, oursID.DiagLabels(time.Now()))
 	ref := topology.DiagVolumeRef{Name: diagName, Labels: oursID.DiagLabels(time.Now())}
 
-	// At the prune helper's ContainerCreate (the pin), a concurrent actor swaps in a
-	// same-name diag volume for a DIFFERENT repository (same repokey/name, different
-	// full repo-url-digest — the exact truncated-key collision the full-identity
-	// check defends). The find-delete must NOT run against it.
+	// The prune helper's ContainerCreate pins the volume; swap in the other
+	// repository's volume there.
 	otherID := spec.CacheVolumeIdentity{ControllerID: p.controllerID, RepoKey: repoKey, RepoURLDigest: spec.RepoURLDigest("https://github.com/x/DIFFERENT-" + repoKey)}
 	var once sync.Once
 	fake.CreateHook = func() {
@@ -265,7 +250,6 @@ func TestPruneDiagVolumeAbortsOnForeignIdentity(t *testing.T) {
 	p.pruneDiagVolume(ctx, "ghcr.io/example/runner@sha256:deadbeef", ref)
 	fake.CreateHook = nil
 
-	// The different-repo (foreign-identity) replacement SURVIVES — never deleted.
 	v, ok := volByName(t, fake, diagName)
 	if !ok {
 		t.Fatalf("the different-repo diag volume %q was DELETED — never touch an unprovable volume", diagName)
@@ -273,7 +257,6 @@ func TestPruneDiagVolumeAbortsOnForeignIdentity(t *testing.T) {
 	if v.Labels[spec.LabelRepoURLDigest] != otherID.RepoURLDigest {
 		t.Errorf("the surviving diag volume is not the foreign replacement (repo-url-digest=%q)", v.Labels[spec.LabelRepoURLDigest])
 	}
-	// The prune ABORTED on strict identity re-validation (the find-delete never ran).
 	if !strings.Contains(logs.String(), "failed strict identity re-validation") {
 		t.Errorf("expected the diag prune to abort on strict identity re-validation; log was:\n%s", logs.String())
 	}
@@ -352,10 +335,9 @@ func TestPruneDiagVolumePinThenValidatePreservesAutoCreatedAndNoWedge(t *testing
 	seedVol(t, fake, diagName, id.DiagLabels(time.Now()))
 	ref := topology.DiagVolumeRef{Name: diagName, Labels: id.DiagLabels(time.Now())}
 
-	// At the prune helper's ContainerCreate, simulate an operator-run manual
-	// `docker volume prune` (or some other external actor) removing the diag
-	// volume; ContainerCreate then AUTO-CREATES it UNLABELED (modeled by the fake's
-	// missing-named-volume auto-create). This is the exact race window.
+	// Remove the diag volume at the prune helper's ContainerCreate, as an operator's
+	// `docker volume prune` could. The fake then recreates it empty and unlabeled, like
+	// the daemon.
 	var once sync.Once
 	fake.CreateHook = func() {
 		once.Do(func() { _ = fake.VolumeRemove(ctx, diagName, true) })
@@ -364,7 +346,6 @@ func TestPruneDiagVolumePinThenValidatePreservesAutoCreatedAndNoWedge(t *testing
 	p.pruneDiagVolume(ctx, "ghcr.io/example/runner@sha256:deadbeef", ref)
 	fake.CreateHook = nil
 
-	// The unlabeled auto-created replacement is PRESERVED (never deleted).
 	v, ok := volByName(t, fake, diagName)
 	if !ok {
 		t.Fatalf("the unlabeled auto-created diag volume %q was DELETED — never delete a volume we cannot prove is ours", diagName)
@@ -373,8 +354,8 @@ func TestPruneDiagVolumePinThenValidatePreservesAutoCreatedAndNoWedge(t *testing
 		t.Errorf("the auto-created diag volume unexpectedly carries cache=true: %v", v.Labels)
 	}
 
-	// Prove NO wedge: EnsureCacheVolume for the same identity reconciles AROUND the
-	// unlabeled squatter to an alternate name rather than being rejected forever.
+	// EnsureCacheVolume for the same identity uses an alternate name instead of failing
+	// forever.
 	res, err := p.topo.EnsureCacheVolume(ctx, diagName, id.DiagLabels(time.Now()))
 	if err != nil {
 		t.Fatalf("the diag name is WEDGED — EnsureCacheVolume did not reconcile around the unlabeled squatter: %v", err)

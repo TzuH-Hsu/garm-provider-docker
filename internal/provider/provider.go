@@ -1,5 +1,3 @@
-// Package provider implements garm-provider-common's ExternalProvider
-// interface for a single Docker host.
 package provider
 
 import (

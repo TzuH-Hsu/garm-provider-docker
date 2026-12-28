@@ -16,7 +16,7 @@ import (
 // immaterial (the age/supersession decision itself is unit-tested in package spec).
 func gcTime() time.Time { return time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC) }
 
-// fullCacheID returns a COMPLETE cache identity (controller + repokey + full
+// fullCacheID returns a complete cache identity (controller + repokey + full
 // repo-url-digest) so the strict kind-aware validation the log-only enumeration
 // applies accepts the seeded volume as provably ours. The repo-url-digest is
 // derived from a synthetic URL so it is valid 64-hex.
@@ -49,9 +49,8 @@ func evictByRepo(repoKeys ...string) func(map[string]string) (bool, string) {
 	}
 }
 
-// failIfVolumeRemoved installs a hook that fails the test if ANY VolumeRemove is
-// issued — the load-bearing assertion that the log-only eviction path never
-// removes a cache volume.
+// failIfVolumeRemoved installs a hook that fails the test on any VolumeRemove: the
+// log-only eviction path must never remove a cache volume.
 func failIfVolumeRemoved(t *testing.T, fake *docker.FakeClient) {
 	t.Helper()
 	fake.VolumeRemoveHook = func(name string) {
@@ -59,8 +58,8 @@ func failIfVolumeRemoved(t *testing.T, fake *docker.FakeClient) {
 	}
 }
 
-// TestListStaleCachesReturnsDecidedKeepsOthers: ListStaleCaches RETURNS exactly
-// the volumes decide flags stale, LEAVES every volume in place (log-only), and
+// TestListStaleCachesReturnsDecidedKeepsOthers: ListStaleCaches returns exactly
+// the volumes decide flags stale, leaves every volume in place (log-only), and
 // never issues a VolumeRemove.
 func TestListStaleCachesReturnsDecidedKeepsOthers(t *testing.T) {
 	m, fake := newManager(t)
@@ -79,7 +78,7 @@ func TestListStaleCachesReturnsDecidedKeepsOthers(t *testing.T) {
 	if len(stale) != 1 || stale[0].Name != staleName {
 		t.Fatalf("stale = %+v, want just %q", stale, staleName)
 	}
-	// BOTH volumes must survive — the GC only reports, never removes.
+	// Both volumes must survive — the GC only reports, never removes.
 	for _, n := range []string{keepName, staleName} {
 		if !rawVolumePresent(t, fake, n) {
 			t.Errorf("volume %q was removed by the log-only GC; it must survive", n)
@@ -88,7 +87,7 @@ func TestListStaleCachesReturnsDecidedKeepsOthers(t *testing.T) {
 }
 
 // TestListStaleCachesNeverRemovesEvenWhenAllStale: with decide flagging every
-// cache stale, ListStaleCaches STILL removes nothing (no VolumeRemove) and every
+// cache stale, ListStaleCaches still removes nothing (no VolumeRemove) and every
 // volume survives — the operator, not the opportunistic GC, does the purge.
 func TestListStaleCachesNeverRemovesEvenWhenAllStale(t *testing.T) {
 	m, fake := newManager(t)
@@ -120,10 +119,10 @@ func TestListStaleCachesNeverRemovesEvenWhenAllStale(t *testing.T) {
 }
 
 // TestListStaleCachesRequiresFullIdentity: a cache-name volume for this controller
-// that decide WOULD flag stale but is missing a required identity key (no
-// repo-url-digest) is NOT reported — strict kind-aware validation keeps the
+// that decide would flag stale but is missing a required identity key (no
+// repo-url-digest) is not reported — strict kind-aware validation keeps the
 // operator log accurate (never naming a volume that is not provably ours). A
-// complete sibling IS reported.
+// complete sibling is reported.
 func TestListStaleCachesRequiresFullIdentity(t *testing.T) {
 	m, fake := newManager(t)
 	ctx := context.Background()
@@ -143,7 +142,7 @@ func TestListStaleCachesRequiresFullIdentity(t *testing.T) {
 		spec.LabelRepo:         "incomplete",
 		spec.LabelGeneration:   "1",
 		spec.LabelLastUsed:     gcTime().Format(time.RFC3339),
-		// deliberately NO repo-url-digest
+		// deliberately no repo-url-digest
 	})
 
 	stale, err := m.ListStaleCaches(ctx, evictByRepo("complete", "incomplete"))
@@ -169,7 +168,7 @@ func TestListStaleCachesNeverTouchesForeignOrNonCache(t *testing.T) {
 	foreignName := spec.ToolcacheVolumeName("evict", testOSKey, "1") + "-foreign"
 	seedRawCacheVolume(t, fake, foreignName, foreign.ToolcacheLabels("1", gcTime()))
 
-	// A job-scoped (non-cache) volume for THIS controller.
+	// A job-scoped (non-cache) volume for this controller.
 	alloc := spec.AllocationIdentity{ControllerID: testControllerID, PoolID: "p", InstanceName: "job-1"}
 	jobVolName := "job-1-abc-workspace"
 	seedRawCacheVolume(t, fake, jobVolName, alloc.WorkspaceVolumeLabels(gcTime()))
@@ -186,7 +185,7 @@ func TestListStaleCachesNeverTouchesForeignOrNonCache(t *testing.T) {
 	}
 }
 
-// TestListDiagVolumes returns only the COMPLETE diag-logs cache volumes for this
+// TestListDiagVolumes returns only the complete diag-logs cache volumes for this
 // controller: a foreign diag volume, a toolcache volume, and an incomplete diag
 // volume (missing repo-url-digest, which the strict enumeration gate rejects) are
 // all excluded.
@@ -201,7 +200,7 @@ func TestListDiagVolumes(t *testing.T) {
 	seedRawCacheVolume(t, fake, spec.ToolcacheVolumeName("repo-a", testOSKey, "1"), id.ToolcacheLabels("1", gcTime()))
 	foreign := spec.CacheVolumeIdentity{ControllerID: "other", RepoKey: "repo-b", RepoURLDigest: spec.RepoURLDigest("https://github.com/x/repo-b")}
 	seedRawCacheVolume(t, fake, spec.DiagVolumeName("repo-b"), foreign.DiagLabels(gcTime()))
-	// An INCOMPLETE diag volume (no repo-url-digest) for this controller — the
+	// An incomplete diag volume (no repo-url-digest) for this controller — the
 	// strict enumeration gate must exclude it so the destructive prune
 	// never even enumerates it.
 	seedRawCacheVolume(t, fake, spec.DiagVolumeName("repo-incomplete"), map[string]string{
@@ -229,7 +228,7 @@ func TestListDiagVolumes(t *testing.T) {
 
 // TestListUnprovableCacheCruft surfaces cache-name-prefixed volumes that lack our
 // cache=true label (unlabeled auto-created replacements / foreign squatters) for
-// operator-visibility logging, WITHOUT ever deleting them (ADR-003: a
+// operator-visibility logging, without ever deleting them (ADR-003: a
 // volume that cannot be proved ours is never deleted). A provably-ours cache and
 // an unrelated foreign volume are excluded.
 func TestListUnprovableCacheCruft(t *testing.T) {
@@ -240,7 +239,7 @@ func TestListUnprovableCacheCruft(t *testing.T) {
 	oursName := spec.ToolcacheVolumeName("repo-a", testOSKey, "1")
 	seedRawCacheVolume(t, fake, oursName, id.ToolcacheLabels("1", gcTime()))
 
-	cruftName := spec.ToolcacheVolumeName("repo-b", testOSKey, "1") // cache-named but UNLABELED
+	cruftName := spec.ToolcacheVolumeName("repo-b", testOSKey, "1") // cache-named but unlabeled
 	if _, err := fake.VolumeCreate(ctx, volume.CreateOptions{Name: cruftName, Labels: map[string]string{}}); err != nil {
 		t.Fatalf("seed cruft: %v", err)
 	}

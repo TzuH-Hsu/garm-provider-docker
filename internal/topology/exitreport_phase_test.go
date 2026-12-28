@@ -54,7 +54,7 @@ func TestClassifyRunnerPhase(t *testing.T) {
 		{"full tail, marker", fullTail(listeningLine), false, phaseListeningNoJob},
 		{"one line short of full, no marker", fullTail()[1:], false, phaseBeforeListening},
 
-		// The byte cap keeps the OLDEST lines of the tail and loses the newest,
+		// The byte cap keeps the oldest lines of the tail and loses the newest,
 		// so a later marker may be gone: only the last marker a job can print
 		// stands.
 		{"truncated, no marker", []string{"some step output"}, true, phaseUnknown},

@@ -144,8 +144,8 @@ func TestCreateInstanceHappyPathJIT(t *testing.T) {
 		t.Fatalf("CreateInstance returned unexpected error: %v", err)
 	}
 
-	// Returned ProviderInstance. provider_id is the stable instance NAME,
-	// resolvable by label independently of the runner container.
+	// provider_id is the instance name, resolvable by label independently of the runner
+	// container.
 	if inst.ProviderID != "Test-Instance-01" {
 		t.Errorf("ProviderID = %q, want the instance name Test-Instance-01", inst.ProviderID)
 	}
@@ -159,12 +159,10 @@ func TestCreateInstanceHappyPathJIT(t *testing.T) {
 		t.Errorf("os fields = %q/%q, want linux/amd64", inst.OSType, inst.OSArch)
 	}
 
-	// Image was pulled (was missing in the fake).
 	if len(fake.PulledImages) != 1 || fake.PulledImages[0] != "ghcr.io/example/runner@sha256:deadbeef" {
 		t.Errorf("PulledImages = %v, want the runner image once", fake.PulledImages)
 	}
 
-	// Container exists with the right labels.
 	got := inspectRunner(t, fake, inst.Name)
 	labels := got.Config.Labels
 	if labels[spec.LabelManaged] != "true" ||
@@ -178,11 +176,8 @@ func TestCreateInstanceHappyPathJIT(t *testing.T) {
 		t.Errorf("os labels = %q/%q", labels[spec.LabelOSType], labels[spec.LabelOSArch])
 	}
 
-	// The credential tmpfs must be requested via HostConfig.Tmpfs
-	// (short syntax) at the credential dir, owned by the runner uid/gid and
-	// mode 0700 — the config the real daemon honors (the Mounts long-syntax
-	// uid/gid it rejects). This is the load-bearing assertion that CreateInstance
-	// builds a daemon-acceptable tmpfs.
+	// The daemon accepts the tmpfs uid/gid only in the short syntax (HostConfig.Tmpfs)
+	// and rejects them in the long one (Mounts).
 	tmpfsMounts := fake.TmpfsMounts(spec.RunnerContainerName(inst.Name))
 	tmpfsOpts, ok := tmpfsMounts[spec.CredentialDir]
 	if !ok {
@@ -204,7 +199,6 @@ func TestCreateInstanceHappyPathJIT(t *testing.T) {
 			t.Errorf("env var leaks the metadata URL: %q", e)
 		}
 	}
-	// JIT env is present; non-JIT-only vars are absent.
 	if !hasEnv(got.Config.Env, "JIT_CONFIG_ENABLED=true") {
 		t.Errorf("expected JIT_CONFIG_ENABLED=true in env, got %v", got.Config.Env)
 	}
@@ -302,7 +296,7 @@ func TestCreateInstancePullFailureLeavesNoLeftovers(t *testing.T) {
 		t.Fatal("expected CreateInstance to fail on image pull, got nil")
 	}
 	// The claim network + workspace volume were created before the pull; the
-	// guard must roll back ALL kinds, not just the (absent) container.
+	// guard must roll back all kinds, not just the (absent) container.
 	assertNoLeftovers(t, fake)
 	if len(fake.Execs) != 0 {
 		t.Errorf("no credentials should have been delivered, got %d execs", len(fake.Execs))
@@ -407,10 +401,9 @@ func TestCreateInstanceDuplicateReturnsExit31(t *testing.T) {
 
 	p, fake := newTestProvider(t)
 
-	// Seed an existing managed CLAIM-MARKER network for the same instance name
-	// (ADR-004): duplicate detection keys off the network claim marker, not
-	// a runner container. A concurrent, still-in-flight CreateInstance that has
-	// not reached its container step yet is detected exactly this way.
+	// A managed claim network for the same instance name. Duplicates are detected by
+	// this network and not by a runner container, so a concurrent create that has no
+	// container yet counts too (ADR-004).
 	seedClaimNetwork(t, fake, "Test-Instance-01", "peer-nonce")
 
 	_, err := p.CreateInstance(context.Background(), jitBootstrap(srv.URL))
@@ -434,7 +427,6 @@ func TestCreateInstanceDuplicateReturnsExit31(t *testing.T) {
 	if len(fake.Execs) != 0 {
 		t.Errorf("the losing create must not deliver credentials, got %d execs", len(fake.Execs))
 	}
-	// The peer's claim marker is untouched (still exactly one, original nonce).
 	nets, _ := fake.NetworkList(context.Background(), network.ListOptions{})
 	if len(nets) != 1 || nets[0].Labels[spec.LabelCreateNonce] != "peer-nonce" {
 		t.Errorf("peer claim marker was clobbered: %+v", nets)
@@ -445,9 +437,8 @@ func TestCreateInstanceDuplicateReturnsExit31(t *testing.T) {
 	}
 }
 
-// seedClaimNetwork seeds a managed claim-marker job network for instanceName
-// with the given nonce (this controller), as a concurrent peer's or a live
-// allocation's claim marker would appear.
+// seedClaimNetwork seeds this controller's claim network for instanceName with the
+// given nonce.
 func seedClaimNetwork(t *testing.T, fake *docker.FakeClient, instanceName, nonce string) {
 	t.Helper()
 	id := spec.AllocationIdentity{ControllerID: "controller-abc", PoolID: "pool-xyz", InstanceName: instanceName}
@@ -539,10 +530,9 @@ func TestCreateInstanceAmbiguousContainerCreateCleansUpAllKinds(t *testing.T) {
 	defer srv.Close()
 
 	p, fake := newTestProvider(t)
-	// ContainerCreate errors but the daemon still created the container
-	// (ADR-004 ambiguous create): since the leaked container carries THIS
-	// attempt's create-nonce, the nonce-keyed rollback must remove it along
-	// with the claim network and workspace volume created earlier in the flow.
+	// The daemon creates the container although ContainerCreate returns an error. The
+	// container carries this attempt's create-nonce, so the rollback removes it with
+	// the network and the volume (ADR-004).
 	fake.CreateErr = errors.New("transient daemon error")
 	fake.CreateErrLeaksContainer = true
 
@@ -586,8 +576,7 @@ func TestCreateInstanceContainerCreateFailureLeavesForeignUntouched(t *testing.T
 	}
 }
 
-// assertNoLeftovers asserts zero managed resources of ANY kind remain — the
-// creation-guard "zero leftovers of any kind" contract (ADR-004).
+// assertNoLeftovers asserts that no managed resource of any kind remains (ADR-004).
 func assertNoLeftovers(t *testing.T, fake *docker.FakeClient) {
 	t.Helper()
 	conts, _ := fake.ContainerList(context.Background(), container.ListOptions{All: true})
@@ -660,11 +649,10 @@ func TestCreateInstanceRejectsUnsupportedPlatform(t *testing.T) {
 	}
 }
 
-// TestCreateInstanceAcceptsArm64 is the multi-arch counterpart to the rejection table
-// above: a full create must succeed on an arm64 bootstrap against an arm64 daemon, not
-// merely pass the gate.
-// Driving the whole allocation proves there is no hidden amd64-only assumption behind
-// the gate.
+// TestCreateInstanceAcceptsArm64 is the counterpart to the rejection table above: a
+// full create must succeed on an arm64 bootstrap against an arm64 daemon, not merely
+// pass the gate. Driving the whole allocation proves there is no hidden amd64-only
+// assumption behind the gate.
 func TestCreateInstanceAcceptsArm64(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()

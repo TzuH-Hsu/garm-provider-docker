@@ -49,7 +49,7 @@ func assertNoResources(t *testing.T, p *Provider, fake *docker.FakeClient) {
 // TestCreateInstanceRejectsReservedExtraEnvBeforeAnyDockerOp: a pool that tries
 // to set the reserved RUNNER_EPHEMERAL via extra_specs.extra_env (which would
 // break the single-job ephemerality the whole teardown model depends on) is
-// rejected FAIL-CLOSED before any Docker operation — the metadata service is
+// rejected before any Docker operation — the metadata service is
 // never even contacted (its URL is unreachable here).
 func TestCreateInstanceRejectsReservedExtraEnvBeforeAnyDockerOp(t *testing.T) {
 	p, fake := newTestProvider(t)
@@ -68,7 +68,7 @@ func TestCreateInstanceRejectsReservedExtraEnvBeforeAnyDockerOp(t *testing.T) {
 }
 
 // TestCreateInstanceRejectsRunAsRootExtraEnv: RUN_AS_ROOT is hard-reserved
-// — setting it via extra_env would run the runner AND its job as ROOT, defeating
+// — setting it via extra_env would run the runner and its job as root, defeating
 // the non-root isolation. It is rejected fail-closed before any
 // Docker op, even though the operator set no allowlist (hard-reserved always wins).
 func TestCreateInstanceRejectsRunAsRootExtraEnv(t *testing.T) {
@@ -105,7 +105,7 @@ func TestCreateInstanceRejectsGarmTimeoutExtraEnv(t *testing.T) {
 }
 
 // TestCreateInstanceRejectsNonAllowlistedEnvByDefault: with no operator
-// allowed_env (the default), a pool cannot inject ANY extra env — even a benign
+// allowed_env (the default), a pool cannot inject any extra env — even a benign
 // name is rejected fail-closed before any Docker op.
 func TestCreateInstanceRejectsNonAllowlistedEnvByDefault(t *testing.T) {
 	p, fake := newTestProvider(t) // no ExtraSpecs.AllowedEnv => empty => fail-closed
@@ -154,7 +154,7 @@ func TestCreateInstanceRejectsRawImageInExtraSpecs(t *testing.T) {
 }
 
 // TestCreateInstanceRejectsDindModeOutsideCeilingViaExtraSpecs: the ceiling is
-// enforced on the pool's REQUESTED mode (threaded through EffectiveDindMode) —
+// enforced on the pool's requested mode (threaded through EffectiveDindMode) —
 // a host whose allowed_dind_modes is ["none"] rejects a pool's
 // extra_specs.dind_mode=privileged-sidecar before any Docker op, no matter what
 // the admin set at the pool level (ADR-001, ADR-005).
@@ -184,7 +184,7 @@ func TestCreateInstanceRejectsDindModeOutsideCeilingViaExtraSpecs(t *testing.T) 
 }
 
 // TestCreateInstanceFlavorSelectsImage: a pool selecting a named flavor via
-// extra_specs.flavor gets THAT flavor's runner image pulled/run — the only
+// extra_specs.flavor gets that flavor's runner image pulled/run — the only
 // image-varying channel (ADR-002).
 func TestCreateInstanceFlavorSelectsImage(t *testing.T) {
 	const flavorImage = "ghcr.io/example/runner-big@sha256:beefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef"
@@ -223,9 +223,9 @@ func TestCreateInstanceFlavorSelectsImage(t *testing.T) {
 	}
 }
 
-// TestCreateInstanceExtraEnvMergedProviderWins: an operator-ALLOWLISTED extra_env
+// TestCreateInstanceExtraEnvMergedProviderWins: an operator-allowlisted extra_env
 // value reaches the runner container; a non-reserved but provider-injected name
-// (DISABLE_RUNNER_UPDATE) that collides is DROPPED in favor of the provider's
+// (DISABLE_RUNNER_UPDATE) that collides is dropped in favor of the provider's
 // value — provider-injected environment always wins the merge (ADR-005).
 func TestCreateInstanceExtraEnvMergedProviderWins(t *testing.T) {
 	// Both names must be on the operator's allowed_env allowlist to pass the

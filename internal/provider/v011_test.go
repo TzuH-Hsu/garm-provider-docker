@@ -58,7 +58,7 @@ func TestGetConfigJSONSchemaIsParseable(t *testing.T) {
 	}
 	// The schema GARM receives over this command must carry the loader's real
 	// constraints, not just its key names — otherwise a caller validating a
-	// config against the provider's own published schema gets a false PASS on
+	// config against the provider's own published schema gets a false pass on
 	// a config the provider would refuse to load. The full schema-vs-loader
 	// agreement is pinned in internal/config's
 	// TestJSONSchemaMatchesLoaderOnRequiredKeys; this asserts the wiring
@@ -73,7 +73,7 @@ func TestGetConfigJSONSchemaIsParseable(t *testing.T) {
 }
 
 func TestValidatePoolInfoAcceptsGood(t *testing.T) {
-	// extra_env is fail-closed, so a "good" payload's env NAME must be on the
+	// extra_env is fail-closed, so a "good" payload's env name must be on the
 	// operator's allowed_env allowlist. FOO is benign and opted in here.
 	cfg := config.Config{
 		DockerHost:       "unix:///var/run/docker.sock",
@@ -130,7 +130,7 @@ func TestValidatePoolInfoRejectsReservedOverride(t *testing.T) {
 
 // TestValidatePoolInfoWithConfigPath exercises the reload-from-path branch: the
 // providerConfig arg names a real config file whose ceiling forbids privileged,
-// so a pool requesting it is rejected against THAT file (not p.cfg).
+// so a pool requesting it is rejected against that file (not p.cfg).
 func TestValidatePoolInfoWithConfigPath(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.toml")
@@ -179,7 +179,7 @@ func TestValidatePoolInfoGarmReservedRunnerInstallTemplate(t *testing.T) {
 
 // TestV011RunDispatch drives the four v0.1.1 commands through
 // garm-provider-common's own EnvironmentV011.Run, proving *Provider satisfies
-// the versioned interface at RUNTIME (the same dispatch the binary uses under
+// the versioned interface at runtime (the same dispatch the binary uses under
 // GARM_INTERFACE_VERSION=v0.1.1) and that each command returns the expected shape.
 func TestV011RunDispatch(t *testing.T) {
 	p, _ := newTestProvider(t)
