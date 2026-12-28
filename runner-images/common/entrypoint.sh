@@ -470,6 +470,16 @@ prepare_workdir() {
   chown "${RUNNER_USER}:${RUNNER_USER}" "${workdir}"
 }
 
+# default_uv_cache_dir puts uv's cache on the workspace volume. uv hard-links packages
+# from its cache into the job's environment, and a hard link cannot leave a mount, so
+# with the cache in the home directory every package is stored twice. Not under _temp:
+# a job may upload that directory, and the runner empties it file by file at job end.
+default_uv_cache_dir() {
+  [[ -z "${UV_CACHE_DIR:-}" ]] || return 0
+  UV_CACHE_DIR="$(resolve_workdir)/.uv-cache"
+  export UV_CACHE_DIR
+}
+
 # install_jit_credentials points the runner install dir at the provider-
 # delivered credential files via SYMLINKS. The credential files themselves
 # stay resident on the memory-backed tmpfs — only the symlinks live on the
@@ -776,6 +786,8 @@ main() {
   else
     install_non_jit_registration
   fi
+
+  default_uv_cache_dir
 
   # Consumer-side externals seed gate: block until the read-only externals
   # cache is fully seeded (ADR-003) before launching run.sh, which executes the

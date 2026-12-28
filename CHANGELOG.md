@@ -10,6 +10,12 @@ Earlier versions are described on the
 
 ## [Unreleased]
 
+### Fixed
+
+- The runner images set `UV_CACHE_DIR` to `.uv-cache` in the job's work directory, unless it already has a value. uv's
+  default cache is on another mount than the workspace, so uv could not hard-link and stored every package twice. See
+  [uv](docs/package-store-installs.md#uv).
+
 ## [0.4.0] - 2026-12-27
 
 **Before you upgrade:** check that `[cache] toolcache_path` and

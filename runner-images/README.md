@@ -93,6 +93,7 @@ Entrypoint tuning, not part of the provider's contract:
 | `GARM_CRED_WAIT_SECONDS` | `120` | How long to wait for the `.delivered` marker. |
 | `WAIT_FOR_DOCKER_SECONDS` | `120` | How long to wait for the Docker daemon, in DinD modes. |
 | `GARM_EXTERNALS_WAIT_SECONDS` | `600` | How long to wait for the externals marker. On a warm volume it is already there. |
+| `UV_CACHE_DIR` | `<work directory>/.uv-cache` | uv's cache, on the job's workspace volume so that uv can hard-link. A value from the image, the pool or the workflow wins. See [`package-store-installs.md`](../docs/package-store-installs.md#uv). |
 | `RUN_AS_ROOT` | unset | `true` runs the runner, and so the job, as root. If unset and `gosu` is missing, the entrypoint refuses to start. `extra_specs` cannot set it. |
 
 ## Entrypoint steps
@@ -121,9 +122,10 @@ Entrypoint tuning, not part of the provider's contract:
      removes credential files and the registration token if the read or `config.sh` fails. The live gate has run
      this path through a real GARM pool, with an image built from the checkout, when the token was still passed as
      `--token` (see [recorded runs](../docs/live-gate-runs.md)).
-4. **Externals wait.** If `GARM_EXTERNALS_SEEDED_MARKER` is set, wait for it, so the runner never starts on a
+4. **uv cache.** Set `UV_CACHE_DIR` to `.uv-cache` in the work directory, unless it already has a value.
+5. **Externals wait.** If `GARM_EXTERNALS_SEEDED_MARKER` is set, wait for it, so the runner never starts on a
    half-seeded externals tree.
-5. **Start.** Drop to the `runner` user with `gosu` and `exec ./run.sh` in the foreground, so it receives signals.
+6. **Start.** Drop to the `runner` user with `gosu` and `exec ./run.sh` in the foreground, so it receives signals.
    Without `gosu` and without `RUN_AS_ROOT`, the entrypoint exits with an error and does not run as root.
 
 The script never echoes credential contents.
