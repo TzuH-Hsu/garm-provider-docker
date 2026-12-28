@@ -1,0 +1,67 @@
+# Keeps a release pull request up to date. Merging that pull request makes
+# release-please tag the merge commit and create a draft GitHub release; this
+# workflow then starts the two build workflows on the tag. A maintainer
+# publishes the draft (see RELEASING.md).
+#
+# It runs after CI has passed on main, not on the push itself, because a
+# repository ruleset refuses a `v*` tag on a commit without passing checks.
+name: Release Please
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    # `branches` above also matches a fork's branch named main, so check the
+    # event and the repository. No code from the triggering run is used.
+    if: >-
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag, the draft release and the release branch
+      pull-requests: write # open and update the release pull request
+      issues: write # label the release pull request
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Update the release pull request or create the release
+        id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # A tag created with GITHUB_TOKEN does not start other workflows, but a
+  # dispatch does. Running on the tag keeps `refs/tags/<tag>` as the source in
+  # the build provenance, which docs/install.md tells users to check.
+  start-builds:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      actions: write # start release.yml and images.yml
+    steps:
+      - name: Start the builds on the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          for workflow in release.yml images.yml; do
+            gh workflow run "${workflow}" --repo "${GITHUB_REPOSITORY}" \
+              --ref "refs/tags/${TAG}" -f publish=true
+          done

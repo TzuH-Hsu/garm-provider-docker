@@ -1,11 +1,13 @@
-# Builds static release binaries for version tags (`v*`). A manual
-# `workflow_dispatch` is a dry run: it builds and hashes but never creates a
-# release. There is no `pull_request` trigger. A tag whose commit is not on
-# main fails in check-tag, before anything is built.
+# Builds static release binaries for version tags (`v*`) and attaches them to
+# the tag's draft release. release-please.yml starts it on a new tag with
+# `publish` set; a tag pushed by hand, such as a release candidate, starts it
+# too. Any other `workflow_dispatch` is a dry run: it builds and hashes but
+# writes nothing. There is no `pull_request` trigger. A tag whose commit is not
+# on main fails in check-tag, before anything is built.
 #
-# The release gate is `event_name == 'push' && ref_type == 'tag'`, not
+# The release gate is a tag that was pushed or dispatched with `publish`, not
 # `ref_type` alone: `workflow_dispatch` accepts a tag as `--ref`
-# (`gh workflow run --ref v1.2.3`), which sets ref_type=tag without a push.
+# (`gh workflow run --ref v1.2.3`), and that alone stays a dry run.
 # `contents: write` is scoped to the publish job as a second guard, as are the
 # `id-token` and `attestations` scopes that sign the build provenance.
 #
@@ -18,6 +20,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tag chosen as the ref. Off means a dry run.
+        type: boolean
+        default: false
 
 # Let a superseded run finish rather than leave a half-uploaded release.
 concurrency:
@@ -46,7 +53,7 @@ jobs:
 
       - name: Check that the commit is on main
         env:
-          MODE: ${{ (github.event_name == 'push' && github.ref_type == 'tag') && 'require' || 'report' }}
+          MODE: ${{ (github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)) && 'require' || 'report' }}
         run: scripts/check-tag-on-main.sh "${MODE}" "${GITHUB_SHA}"
 
   build:
@@ -88,13 +95,13 @@ jobs:
           go version
           scripts/check-go-version.sh
 
-      # A pushed tag is the version. Anything else, including a dispatch
-      # aimed at a tag, gets a synthetic one. IS_RELEASE matches the publish
-      # job's predicate.
+      # On a release the tag is the version. A dry run, even one aimed at a
+      # tag, gets a synthetic one. IS_RELEASE matches the publish job's
+      # predicate.
       - name: Determine version
         id: version
         env:
-          IS_RELEASE: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          IS_RELEASE: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish) }}
         run: |
           if [ "${IS_RELEASE}" = "true" ]; then
             version="${GITHUB_REF_NAME}"
@@ -134,7 +141,7 @@ jobs:
   publish:
     name: checksum, attest and publish
     needs: build
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
@@ -175,14 +182,29 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: cp -- "${BUNDLE}" "dist/garm-provider-docker_${VERSION}.sigstore.json"
 
-      # A tag with a hyphen (e.g. `v0.2.0-rc.1`) becomes a pre-release draft.
-      # `:latest` moves only once it is a full release (see images.yml), so an
-      # `-rc` tag rehearses the publish path. The draft is for maintainer review.
-      - name: Create draft GitHub Release
+      # release-please has already created the draft for its own tags. A tag
+      # pushed by hand gets one here, as a pre-release if it has a hyphen (e.g.
+      # `v0.2.0-rc.1`). Files are never added to a published release.
+      - name: Attach the files to the draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ github.ref_name }}
         run: |
+          # The release list includes drafts, which a lookup by tag does not.
+          state="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+            --jq '.[] | select(.tag_name == env.VERSION) | if .draft then "draft" else "published" end')"
+          case "${state}" in
+            draft)
+              gh release upload "${VERSION}" dist/* --repo "${GITHUB_REPOSITORY}" --clobber
+              exit 0
+              ;;
+            '') ;;
+            *)
+              echo "::error::release ${VERSION} is already published or not unique: ${state}"
+              exit 1
+              ;;
+          esac
+
           prerelease=()
           case "${VERSION}" in
             *-*) prerelease=(--prerelease) ;;
@@ -195,11 +217,11 @@ jobs:
             "${prerelease[@]}" \
             --generate-notes
 
-  # Every trigger that is not a pushed tag. `contents: read` only.
+  # Every run that is not a release. `contents: read` only.
   dry-run:
     name: checksum dry run
     needs: build
-    if: github.event_name != 'push' || github.ref_type != 'tag'
+    if: github.ref_type != 'tag' || (github.event_name != 'push' && !inputs.publish)
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:

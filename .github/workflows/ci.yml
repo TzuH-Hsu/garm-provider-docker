@@ -15,10 +15,11 @@ on:
     - cron: '23 5 * * 1'
   workflow_dispatch:
 
-# Cancel superseded runs on PRs only. On `main` every pushed commit should
-# keep its own build record.
+# Cancel superseded runs on PRs only. On `main` each commit has its own group,
+# because GitHub also cancels a waiting run when a newer one joins its group,
+# and a release commit cannot be tagged without its own passing run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Pinned explicitly: this workflow runs repository code (`go test ./...`).

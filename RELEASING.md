@@ -1,9 +1,22 @@
 # Releasing
 
-This is how a maintainer cuts a release. It follows what
-[`.github/workflows/release.yml`](.github/workflows/release.yml) and
-[`.github/workflows/images.yml`](.github/workflows/images.yml) do, so read
-those when the two disagree and fix this file.
+[Release Please](https://github.com/googleapis/release-please) proposes each
+release as a pull request. A maintainer decides twice: by merging that pull
+request, and by publishing the draft release that follows.
+
+1. Pull requests are merged into `main`. After each one, Release Please updates
+   the release pull request with the next version and the changelog.
+2. The maintainer merges the release pull request.
+3. Once CI has passed on `main`, the commit is tagged, a draft release is
+   created, and the binaries and images are built.
+4. The maintainer tests the files of the draft, completes the text and
+   publishes it.
+
+The workflows are
+[`release-please.yml`](.github/workflows/release-please.yml),
+[`release.yml`](.github/workflows/release.yml) and
+[`images.yml`](.github/workflows/images.yml). If they and this file disagree, the
+workflows are right; fix this file.
 
 A release has three parts, all from the same tag:
 
@@ -18,7 +31,8 @@ A release has three parts, all from the same tag:
 ## Versions
 
 Tags are `vMAJOR.MINOR.PATCH`, following [Semantic Versioning](https://semver.org/).
-The largest change in the release decides the number:
+The largest change in the release decides the number, and Release Please works it
+out from the pull request titles:
 
 | Release | Contains |
 |---|---|
@@ -32,27 +46,29 @@ a breaking change.
 Security fixes are not backported. They go into the next release, so a user may
 have to take a minor release to get one.
 
+To choose another version, merge a pull request with a line `Release-As: X.Y.Z`
+at the end of its description.
+
 ### Release candidates
 
-A tag with a hyphen, such as `v0.3.0-rc.1`, builds the same set of files and
-images as a full release. Use one when the release files need a test before the
-full release. Check its draft as in [Publish](#publish), and publish it as a
-pre-release before you run the
-[end-to-end test with a real GARM (live gate)](docs/live-gate.md) on it, so that
-anyone can download the files a result refers to.
+Most releases need none, because the files of the draft are tested before they
+are published. Use one, such as `v0.5.0-rc.1`, when other people should try a
+version first. Push an annotated tag on a commit of `main` by hand:
 
-The full release is built again from its own tag. A result on the candidate
-proves the commit and the candidate's files, not the final files.
+```sh
+git tag -a vX.Y.Z-rc.1 -m "vX.Y.Z-rc.1" <commit>
+git push origin vX.Y.Z-rc.1
+```
 
-Publishing a candidate as a pre-release does not move `:latest`. Do not turn it
-into a full release by clearing its pre-release flag: that would move `:latest`
-to the candidate's images. Tag the same commit as `vX.Y.Z` instead.
+It builds the same files and images and makes a draft pre-release. Publish it as
+a pre-release, which does not move `:latest`. Never clear its pre-release flag:
+that would move `:latest` to the candidate's images.
 
 ### Deprecation
 
 Before a config key, an `extra_specs` field or an accepted value is removed or
 rejected, at least one minor release accepts it, logs a warning and lists it
-under `Deprecated` in the changelog. A value that never worked, or that fails
+on its release page. A value that never worked, or that fails
 later anyway, may be rejected in the next minor release without this step. A
 security fix may skip it too; its release page then says so at the top.
 
@@ -66,120 +82,81 @@ There is no date. `v1.0.0` needs all of these:
 - Every feature labelled experimental is either stable or named as not covered
   by the compatibility promise.
 
-## Before the tag
+## Merge the release pull request
 
-1. **Changelog.** Open a `docs:` pull request that moves the entries under
-   `[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md) to a new
-   `## [X.Y.Z] - YYYY-MM-DD` section, and adds the compare link at the bottom
-   (`[X.Y.Z]: .../compare/vPREV...vX.Y.Z`, with `[Unreleased]` now comparing
-   from `vX.Y.Z`). Call out breaking changes, config keys that changed, and
-   anything an operator must do when upgrading.
-2. **Security advisory.** For each vulnerability the release fixes, draft a
+1. Read its changelog. If an entry is unclear, edit the description of the merged
+   pull request it came from and add the text between
+   `BEGIN_COMMIT_OVERRIDE` and `END_COMMIT_OVERRIDE`, as the
+   [Release Please README](https://github.com/googleapis/release-please#how-can-i-fix-release-notes)
+   shows. Do not edit the release branch: the next update overwrites it.
+2. For each vulnerability the release fixes, draft a
    [security advisory](https://github.com/TzuH-Hsu/garm-provider-docker/security/advisories)
-   with the affected and fixed versions, and keep it private until the release
-   is out. Until then, public text such as the pull request and the changelog
-   describes the change without the vulnerability.
-3. **CI on `main`.** The commit you will tag must have passed the
-   `build, vet, fmt, unit tests, shellcheck` check and the `govulncheck`
-   check. A repository ruleset requires both for any `v*` tag, so a tag on a
-   commit without them is refused.
-4. **Live gate.** For a change that touches the runner lifecycle, the runner
-   images or GARM compatibility, run the [live gate](docs/live-gate.md) on the
-   commit you will tag: with a published
-   [release candidate](#release-candidates) of that commit, or with a binary
-   built from it (see
-   [Release mode with a locally built binary](docs/live-gate.md#release-mode-with-a-locally-built-binary)
-   or source mode). Record the result as described in
-   [Recording a result](docs/live-gate.md#recording-a-result). A result from a
-   local build proves that commit, not the release assets, which do not
-   exist yet.
-5. **Dry runs (optional).** Both workflows have a `workflow_dispatch` dry run
-   that builds everything and publishes nothing:
+   with the affected and fixed versions. Keep it private until the release is
+   out. Until then, public text describes the change without the vulnerability.
+3. Approve the workflow run on the pull request. GitHub holds it back because a
+   workflow opened the pull request.
+4. Merge it.
 
-   ```sh
-   gh workflow run release.yml --ref main
-   gh workflow run images.yml --ref main
-   ```
+A tag can neither be moved nor deleted, and a ruleset refuses a `v*` tag on a
+commit without passing checks. If CI fails on the merge commit, re-run it; the
+tag follows once it passes.
 
-   A dry run aimed at a tag (`--ref vX.Y.Z`) is still a dry run: publishing
-   needs a pushed tag. A dry run may use any branch; it only prints a notice
-   when the commit is not on `main`.
+To rehearse a build, start `release.yml` or `images.yml` by hand and leave
+`publish` off. That builds everything and publishes nothing.
 
-## Tag
+## Test the draft
 
-Tag the reviewed commit on `main` and push the tag:
+Wait for the **Release** and **Container Images** runs on the tag. The draft must
+have both binaries, `SHA256SUMS` and the `.sigstore.json` bundle, and the images
+must exist:
 
 ```sh
-git switch main
-git pull --ff-only
-git tag -a vX.Y.Z -m "vX.Y.Z"
-git push origin vX.Y.Z
+for image in garm-runner-noble garm-runner-resolute garm-provider-docker; do
+  docker buildx imagetools inspect "ghcr.io/tzuh-hsu/${image}:vX.Y.Z"
+done
 ```
 
-Tags are protected: once pushed, a `v*` tag cannot be moved or deleted. If a
-release turns out to be broken, fix it in a new patch release.
+If the release touches the runner lifecycle, the runner images or GARM
+compatibility, run the [live gate](docs/live-gate.md) on the draft's binary and
+these images. Download the binary with `gh release download`, which needs write
+access while the release is a draft. Record the result as described in
+[Recording a result](docs/live-gate.md#recording-a-result).
 
-The push starts both workflows. Each first runs
-[`scripts/check-tag-on-main.sh`](scripts/check-tag-on-main.sh) and stops
-before it builds or publishes anything if the tagged commit is not on `main`.
-This applies to pre-release tags too. Because the tag cannot be deleted, that
-version number is then used up: tag a commit on `main` with the next one.
-
-- **Release** builds static binaries (`CGO_ENABLED=0`, `-trimpath`) with the
-  Go release that the `toolchain` line in `go.mod` names, and stamps the tag
-  into them as the version. The `publish` job writes `SHA256SUMS`, signs one
-  SLSA build provenance attestation over those hashes, attaches it as
-  `garm-provider-docker_vX.Y.Z.sigstore.json`, and creates a **draft** GitHub
-  release with generated notes. A tag with a hyphen makes a draft
-  pre-release.
-- **Container Images** builds the three images for `linux/amd64` and
-  `linux/arm64`, with BuildKit provenance and an SBOM, and pushes each by
-  digest. Only when every build has succeeded does `publish-tag` tag all
-  three as `:vX.Y.Z`, so a failed build never leaves the images on different
-  versions. `:latest` does not move yet.
+If a test fails, delete the draft but leave the tag, fix the problem and release
+the next version. Say on its release page that `vX.Y.Z` was never published.
 
 ## Publish
 
-1. Open the draft release. Check that it has both binaries, `SHA256SUMS` and
-   the `.sigstore.json` bundle. Do not replace a file after publishing; a broken
-   one means a new patch release or a new release candidate.
-2. Write the top of the release page by hand, above the generated notes:
+1. Write the top of the release page, above the generated list. Leave out a
+   section that has nothing to say; a patch release may need only the first
+   sentence.
 
-   - one sentence on what the release is for; a patch release or a release
-     candidate may stop there;
-   - **Before you upgrade**, if there is anything to do or check;
-   - three to six highlights for a minor release, each saying what a user gains;
-   - each security fix, with its severity and who is affected. Its advisory link
-     is added in step 5;
-   - a link to the version's section of `CHANGELOG.md` at the tag, which is the
-     full record. If the release fixes a vulnerability, link the section on
-     `main` instead, because step 5 adds the security entry after the tag.
+   ```markdown
+   One or two sentences on what the release is for.
 
-   Use absolute URLs, because relative links do not resolve there. Check that the
-   generated list starts at the previous full release, not at a release
-   candidate. If it does not, choose that release as the previous tag in the
-   draft and generate the notes again before you write the top. Fold the list in
-   a `<details>` block.
-3. Check that the images exist:
+   ## ⚠️ Before you upgrade
 
-   ```sh
-   for image in garm-runner-noble garm-runner-resolute garm-provider-docker; do
-     docker buildx imagetools inspect "ghcr.io/tzuh-hsu/${image}:vX.Y.Z"
-   done
+   What to do or check, most important first.
+
+   ## ✨ Highlights
+
+   - **Name.** What a user gains. [Docs](https://...) · #123
+
+   ## 🔒 Security
+
+   - What was wrong, how severe it is and who is affected. #123
    ```
 
-4. Publish the draft. For a full release this fires the `release: released`
-   event, and `promote-latest` in images.yml moves `:latest` on all three
-   images to `:vX.Y.Z`. It first checks that every `:vX.Y.Z` exists and moves
-   none of them if one is missing. Publishing a pre-release does not move
-   `:latest`.
-5. If the release fixes a vulnerability, publish its advisory right after the
-   release. Link it from the release page, and open a pull request that adds an
-   entry with the link under `Security` in that version's changelog section.
+   Use absolute URLs, because relative links do not resolve there.
+2. Publish the draft. For a full release, `promote-latest` in `images.yml` then
+   moves `:latest` on all three images to `:vX.Y.Z`. It moves none of them if one
+   is missing. Do not replace a file after publishing; a broken one means a new
+   version.
+3. If the release fixes a vulnerability, publish its advisory right away and link
+   it from the release page.
 
-The draft has to be published by a person: a release created by the
-workflow's own token does not start other workflows, so `promote-latest`
-only runs from that manual step.
+A person has to publish the draft: a release published with the workflow's own
+token does not start `promote-latest`.
 
 ## After publishing
 
@@ -203,5 +180,10 @@ The `:latest` digest should equal the `:vX.Y.Z` digest. If the change needs
 it, run the live gate again in release mode against the published assets and
 record it.
 
-Then open the next cycle: new entries go under `[Unreleased]` in the
-changelog.
+## Repository settings
+
+The automation needs two settings under **Settings > Actions > General**:
+
+- **Allow GitHub Actions to create and approve pull requests** is on. Without it,
+  Release Please cannot open the release pull request.
+- `googleapis/release-please-action` is allowed to run.
