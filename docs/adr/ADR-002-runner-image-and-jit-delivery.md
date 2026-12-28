@@ -266,7 +266,7 @@ derived image without the rule. A provider option to set `no-new-privileges` cou
 also block every other setuid binary. Nothing in the images depends on sudo. Setting `RUN_AS_ROOT=true` in
 the container's own environment runs the runner and the job as root, and `extra_specs` cannot set it.
 
-Package policy: the images carry the commonly needed apt-level dependencies (the shared libraries headless
+Package policy: the images carry the commonly needed apt-level dependencies (among others the shared libraries headless
 Chrome needs, a minimal font set, `pipx`, `file`, `cmake`, `ninja-build`, `clang-format` and `clang-tidy`).
 Languages and toolchains come from `setup-*` actions at job time. A repository with unusual needs gets a
 derived image selected through a flavor. The images do not mirror GitHub-hosted runner images. `/usr/local/bin`

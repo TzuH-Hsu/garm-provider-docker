@@ -87,6 +87,89 @@ RUN set -eux; \
     clang-format --version; \
     clang-tidy --version
 
+# Small command-line tools that workflows written for GitHub-hosted runners use
+# without installing them (see runner-images/README.md). Ubuntu packages only, in
+# step with runner-images/noble/Dockerfile, for both amd64 and arm64. No
+# package here is a server. Two choices are about background services:
+#   - dbus-bin and dbus-daemon give the commands (dbus-run-session), without the
+#     system bus service of the dbus package;
+#   - parallel depends on sysstat, whose units are switched off again.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      7zip \
+      acl \
+      aria2 \
+      autoconf \
+      automake \
+      bc \
+      bind9-dnsutils \
+      bison \
+      brotli \
+      dbus-bin \
+      dbus-daemon \
+      fakeroot \
+      flex \
+      ftp \
+      gnupg2 \
+      iproute2 \
+      iputils-ping \
+      less \
+      libnss3-tools \
+      libtool \
+      lsof \
+      lz4 \
+      m4 \
+      net-tools \
+      netcat-openbsd \
+      parallel \
+      patchelf \
+      pigz \
+      rpm \
+      shellcheck \
+      sqlite3 \
+      sshpass \
+      swig \
+      telnet \
+      texinfo \
+      time \
+      tree \
+      upx-ucl \
+      xauth \
+      xvfb \
+      xxd \
+      yamllint \
+      zsync; \
+    rm -rf /var/lib/apt/lists/*; \
+    find /etc/systemd/system /etc/rc?.d -name '*sysstat*' -type l -delete
+
+# Headers and libraries that native Python, Node.js and Ruby extensions build
+# against, and the PostgreSQL and MySQL command-line clients. No database server.
+# A layer of its own, after the tools, so that a change here leaves theirs alone.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      default-libmysqlclient-dev \
+      default-mysql-client \
+      libbz2-dev \
+      libexpat1-dev \
+      libffi-dev \
+      libgdbm-dev \
+      libgmp-dev \
+      libicu-dev \
+      liblzma-dev \
+      libncurses-dev \
+      libreadline-dev \
+      libsqlite3-dev \
+      libxml2-dev \
+      libxslt1-dev \
+      postgresql-client \
+      python3-dev \
+      uuid-dev; \
+    rm -rf /var/lib/apt/lists/*
+
 # The base ships Node but not pnpm, npm or corepack. PNPM_VERSION's major must
 # match the provider's [cache].pnpm_major (default "9"), because the pnpm
 # store layout is tied to the major. Same pin as the Noble image. Installed
@@ -174,8 +257,10 @@ COPY --chmod=0755 common/hooks/dep-cache.sh /opt/garm/hooks/dep-cache.sh
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh
 
 # Fail the build if a documented tool is missing, as the runner user, because a
-# base image update can drop one without any other sign.
+# base image update can drop one without any other sign. The X server it starts
+# leaves files in /tmp, which must not end up in the image.
 RUN --mount=type=bind,source=common/build,target=/mnt/build \
+    --mount=type=tmpfs,target=/tmp \
     gosu runner /mnt/build/check-tools.sh /actions-runner/externals
 
 ENTRYPOINT ["/entrypoint.sh"]

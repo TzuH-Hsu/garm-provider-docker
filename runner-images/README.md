@@ -160,6 +160,10 @@ and the Docker CLI with Compose. Both images add the following, for both `linux/
 |---|---|
 | `libnss3`, `libnspr4`, `libatk1.0-0t64`, `libatk-bridge2.0-0t64`, `libatspi2.0-0t64`, `libcups2t64`, `libdbus-1-3`, `libgbm1`, `libxkbcommon0`, `libasound2t64`, `libcairo2`, `libpango-1.0-0`, `libx11-6`, `libxcb1`, `libxext6`, `libxfixes3`, `libxcomposite1`, `libxdamage1`, `libxrandr2` | The shared libraries a headless Chrome or Chromium for Testing links against. Puppeteer, Playwright and Lighthouse CI download a browser at job time but not its system libraries. This is the set `ldd` reports as missing for Chrome for Testing on the Noble base, which matches Puppeteer's Debian and Ubuntu list. `libgbm1` brings Mesa and its own LLVM runtime. |
 | `fontconfig`, `fonts-liberation`, `fonts-noto-color-emoji` | A minimal font set so headless pages render text and emoji (screenshots, visual tests, PDF output). It is not a full CJK or symbol font set. |
+| `7zip`, `acl`, `aria2`, `autoconf`, `automake`, `bc`, `bind9-dnsutils`, `bison`, `brotli`, `dbus-bin`, `dbus-daemon`, `fakeroot`, `flex`, `ftp`, `gnupg2`, `iproute2`, `iputils-ping`, `less`, `libnss3-tools`, `libtool`, `lsof`, `lz4`, `m4`, `net-tools`, `netcat-openbsd`, `parallel`, `patchelf`, `pigz`, `rpm`, `shellcheck`, `sqlite3`, `sshpass`, `swig`, `telnet`, `texinfo`, `time`, `tree`, `upx-ucl`, `xxd`, `yamllint`, `zsync` | Small command-line tools that workflows written for GitHub-hosted runners call without installing them. |
+| `xvfb`, `xauth` | A virtual display, so `xvfb-run` and `Xvfb` can run programs that need a screen. |
+| `python3-dev`, `default-libmysqlclient-dev`, `libbz2-dev`, `libexpat1-dev`, `libffi-dev`, `libgdbm-dev`, `libgmp-dev`, `libicu-dev`, `liblzma-dev`, `libncurses-dev`, `libreadline-dev`, `libsqlite3-dev`, `libxml2-dev`, `libxslt1-dev`, `uuid-dev` | Headers and libraries that native Python, Node.js and Ruby extensions build against. |
+| `postgresql-client`, `default-mysql-client` | `psql`, `pg_dump`, `mysql` and `mysqldump`, to talk to a database in a service container. |
 | `file` | Not in the bases. Build and packaging scripts call it. |
 | `pipx` | PEP 668 marks the system Python as externally managed on both releases, so `pip install --user` fails. CI scripts install Python CLI tools with `pipx` into `~/.local/bin`. |
 | `clang-format-<N>`, `clang-tidy-<N>` | C and C++ formatting and static analysis, LLVM 18 on Noble and LLVM 22 on Resolute. The unversioned names point at them through `update-alternatives`, as on GitHub-hosted images. About 300 MB per image for the LLVM libraries `clang-tidy` needs. |
@@ -169,8 +173,12 @@ and the Docker CLI with Compose. Both images add the following, for both `linux/
 `git lfs install --system`, as GitHub-hosted images do, so `git lfs pull` works in any repository a job clones
 without a per-repository `git lfs install`.
 
-Not added: `xvfb` and a headed-browser stack, `sqlite3`, database clients, network debugging tools, and LLVM
-releases that are not in the Ubuntu archive of that release (no third-party apt repositories).
+**No servers.** The database packages are clients only, and none of the packages above starts or enables a server.
+The `dbus` commands are there without the system bus service, and the units of `sysstat`, which `parallel` depends
+on, are switched off. Run a database as a service container or with `docker run`, which needs a DinD mode.
+
+Not added: a browser, ImageMagick, `kubectl`, `helm`, a newer `git` than the Ubuntu release has, and LLVM releases
+that are not in the Ubuntu archive of that release (no third-party apt repositories).
 
 **Open-file limit.** Docker starts containers with a soft limit of 1024 open files, and a GitHub-hosted runner
 gives jobs about 65536. The entrypoint raises the soft limit to 65536 (clamped to the hard limit) as root, before

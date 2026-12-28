@@ -21,6 +21,7 @@ LLVM 22 for `clang-format` and `clang-tidy`, Python 3.14. Workflows that stay on
 | `gcc`, `g++` | 15 | base image (`build-essential`) |
 | `clang-format`, `clang-tidy` | 22 (`clang-format-22`, `clang-tidy-22`) | Ubuntu archive; the unversioned names via `update-alternatives` |
 | `cmake` | 4.2 | Ubuntu archive |
+| `psql`, `mysql` | 18, 8.4 | Ubuntu archive, clients only |
 | `ninja` | 1.13 | Ubuntu archive (`ninja-build`) |
 | Python | 3.14, with `pipx` | base image, `pipx` from the Ubuntu archive |
 | Node | 22 | base image (`pnpm` 9 added by this image) |
