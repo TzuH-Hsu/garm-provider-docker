@@ -263,7 +263,7 @@ require_repo() {
 # require_provider_version stops a release-mode run that does not name its release.
 require_provider_version() {
   [[ "${PROVIDER_SOURCE}" != "release" || -n "${PROVIDER_VERSION}" ]] \
-    || die "release mode needs the release to gate: pass --version vX.Y.Z, or use --from-source"
+    || die "release mode needs the release to gate: pass --version vX.Y.Z (or set PROVIDER_VERSION), or use --from-source. Later steps read the version that preflight saved in PROVIDER_CONFIG_DIR (${PROVIDER_CONFIG_DIR})."
 }
 
 # --- Input validation --------------------------------------------------------

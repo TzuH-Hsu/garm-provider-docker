@@ -690,6 +690,8 @@ What it changes and checks:
   predates the setting therefore fails here; use a release that includes it or
   `--from-source`. The mirror and insecure registry are remembered with the
   other modes (`gate-modes`), so later single steps need not repeat them.
+  `GATE_MIRROR_LOG_CONTAINER` and `GATE_MIRROR_PULL_IMAGE` are not remembered:
+  set them when you run `verify`.
 - **The workflow** gains a step, right after the first one, that fails the job
   unless `docker info` in the job lists the mirror under Registry Mirrors
   (dockerd prints it with a trailing `/`), and its final hold lasts 120 s
@@ -700,7 +702,8 @@ What it changes and checks:
      default the mirror is therefore exercised **without** an insecure entry,
      which checks the claim that an `http://` mirror needs none (confirmed on
      Engine 29.9.2). If that fails on your Engine, set
-     `GATE_INSECURE_REGISTRY` to the mirror's `host:port` and report it;
+     `GATE_INSECURE_REGISTRY` to the mirror's `host:port` and report it. An
+     `https://` mirror with an untrusted certificate needs that setting too;
   2. `docker info` through the runner's `DOCKER_HOST` (the sidecar's daemon)
      lists the mirror, and the insecure registry when one is set;
   3. a pull of `GATE_MIRROR_PULL_IMAGE` (default `nginx:alpine-slim`, a small
@@ -907,8 +910,10 @@ before the next gate run.
 
 ## Environment variables
 
-`REPO` is always needed. In release mode `PROVIDER_VERSION` or `--version` is
-too. The rest are optional.
+Set `REPO` for `pool`, `watch` and `all`, and for `verify` unless `SCALESET_ID`
+or `GATE_INSTANCE` is set. In release mode, `preflight` and `all` also need
+`PROVIDER_VERSION` or `--version`; later steps use the version that `preflight`
+saved. The rest are optional.
 
 | Variable | Default | Meaning |
 |---|---|---|
