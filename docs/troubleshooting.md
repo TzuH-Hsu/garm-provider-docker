@@ -279,7 +279,7 @@ GARM's `runner_bootstrap_timeout` removes a runner that never comes online.
 
 **Scale sets on GARM v0.2.1 stall** when a job starts while its runner is
 still `pending` or `installing`. GARM v0.2.2 removes the stall; see
-[Compatibility](../README.md#compatibility).
+[Compatibility](verification.md#compatibility).
 
 ## GARM in a container: slow creates, or zombie processes
 

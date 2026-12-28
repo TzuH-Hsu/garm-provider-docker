@@ -110,6 +110,6 @@ GARM sends, so both forms work; the live gate ran scale sets on GARM v0.2.2 on 2
 
 ## What has been verified
 
-The README's [verification status](../README.md#verification-status) table lists which GARM versions, dispatch
+The table in [Verification](verification.md#tested-setups) lists which GARM versions, dispatch
 modes and DinD modes the live gate ([`live-gate.md`](live-gate.md)) has covered, and
 [`live-gate-runs.md`](live-gate-runs.md) records each run and what is still unverified.
