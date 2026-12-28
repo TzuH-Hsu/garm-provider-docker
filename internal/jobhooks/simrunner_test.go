@@ -222,6 +222,11 @@ func runJobWith(t *testing.T, script string, env map[string]string, opt simOptio
 			t.Errorf("the simulated Listener ended by itself: %v", err)
 		}
 	}
+	if run.gone {
+		// The hook kills the Listener before it prints why, so it can still be writing.
+		hook := simPID(t, dir, "hook-pid")
+		waitFor(t, "the hook to end", func() bool { return ended(processState(hook)) })
+	}
 	run.out, run.reason = readSim(t, dir, "hook-out"), readSim(t, dir, "worker-stderr")
 	run.steps = strings.Fields(readSim(t, dir, "steps"))
 	run.killed = readSim(t, dir, "worker-status") == "137\n"
