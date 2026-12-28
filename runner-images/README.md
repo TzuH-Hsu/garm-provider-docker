@@ -93,7 +93,7 @@ Entrypoint tuning, not part of the provider's contract:
 | `GARM_CRED_WAIT_SECONDS` | `120` | How long to wait for the `.delivered` marker. |
 | `WAIT_FOR_DOCKER_SECONDS` | `120` | How long to wait for the Docker daemon, in DinD modes. |
 | `GARM_EXTERNALS_WAIT_SECONDS` | `600` | How long to wait for the externals marker. On a warm volume it is already there. |
-| `UV_CACHE_DIR` | `<work directory>/.uv-cache` | uv's cache, on the job's workspace volume so that uv can hard-link. A value from the image, the pool or the workflow wins. See [`package-store-installs.md`](../docs/package-store-installs.md#uv). |
+| `UV_CACHE_DIR` | `<work directory>/.uv-cache` | uv's cache, on the job's workspace volume so that uv can hard-link or clone instead of copying. A value from the image, the pool or the workflow wins. See [`package-store-installs.md`](../docs/package-store-installs.md#uv). |
 | `RUN_AS_ROOT` | unset | `true` runs the runner, and so the job, as root. If unset and `gosu` is missing, the entrypoint refuses to start. `extra_specs` cannot set it. |
 
 ## Entrypoint steps
