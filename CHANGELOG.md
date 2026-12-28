@@ -31,8 +31,9 @@ Earlier versions are described on the
   `disable_jit_config`, the DinD image cache or the new dependency cache.
 - If several providers share one Docker daemon, upgrade all of them before a pool
   sets `cache_tier`.
-- A proxy or a CA bundle that is already set in GARM takes effect in new runners
-  after the upgrade. Before, the runner got neither.
+- A proxy that is already set in GARM takes effect in new runners after the
+  upgrade. A CA bundle does too, once the runner image is updated. Before, the
+  runner got neither.
 
 **Before you downgrade:**
 
@@ -49,14 +50,16 @@ Earlier versions are described on the
 - On pools with `disable_jit_config`, the registration token was on the command
   line of `config.sh`, where every local user of the Docker host could read it
   while the runner registered. The token can register more runners in the same
-  scope while it is valid. It is now passed in that command's environment. Low
+  scope while it is valid. It is now passed in that command's environment,
+  which only root and a user with the runner's UID and GID can read. Low
   severity; pools with just-in-time configuration, the default, and scale sets
   never used this token. Needs the new runner image. ([#140])
 - On pools with `disable_jit_config`, a line break in an `extra_env` value could
-  set variables that `[extra_specs].allowed_env` does not allow. Such values are
-  now rejected. Low severity; pools with just-in-time configuration and scale
-  sets are not affected, nor is an empty `allowed_env`, the default.
-  ([GHSA-2rp6-3f3r-gfxq], [#178])
+  set variables that `[extra_specs].allowed_env` does not list, or that the
+  provider reserves. Such values are now rejected. Low severity; it needs an
+  `allowed_env`, empty by default, that lists a variable that `config.sh` copies,
+  such as `LANG`. Pools with just-in-time configuration and scale sets are not
+  affected. ([GHSA-2rp6-3f3r-gfxq], [#178])
 
 ### Added
 
@@ -68,8 +71,10 @@ Earlier versions are described on the
 - **Experimental:** a persistent Go module and build cache per repository, off by
   default. It needs `[dep_cache] enabled = true`, `{"dep_cache": ["go"]}` in the
   pool's `extra_specs`, the new runner images and, with rotation on (the
-  default), `[host_gc] mode = "act"`. Workflows need `cache: false` on
-  `actions/setup-go`, and `-count=1` on Go tests of external services. See
+  default), `[host_gc] mode = "act"`. Organization and enterprise pools also need
+  `allow_org_shared = true` in both `[cache]` and `[dep_cache]`. Workflows
+  need `cache: false` on `actions/setup-go`, and `-count=1` on Go tests of
+  external services. See
   [Dependency cache](docs/config-reference.md#dep_cache-dependency-cache-experimental).
   ([#117])
 - A trust gate for that cache, on by default. On a trusted pool, a job from a
@@ -105,15 +110,16 @@ Earlier versions are described on the
 
 - A create that is removed while it still runs, for example during an image pull
   of more than 20 minutes, no longer leaves volumes without labels, which no
-  cleanup finds. Earlier releases may have left some, named
-  `<instance>-<32 hex>-workspace`, `-socket` or `-dind-state`. ([#155])
+  cleanup finds. Earlier releases may have left some: they have no labels and are
+  named `<instance>-<32 hex>-workspace`, `-socket` or `-dind-state`. ([#155])
 - With `[cache].enabled = false`, a create that takes more than 20 minutes now
   fails and GARM retries it, as with the cache on. Before, its runner could start
   on the network of a newer create, and `DeleteInstance` could not remove the
   result. ([#155])
 - `DeleteInstance` no longer fails with `removal of container ... is already in
-  progress`. It waits up to 15 seconds for the other removal, and so does the
-  orphan sweep inside `CreateInstance` and `ListInstances`. ([#155])
+  progress`. It waits up to 15 seconds for the other removal. The orphan sweep
+  inside `CreateInstance` and `ListInstances` does the same, so these calls can
+  take that much longer for each such container. ([#155])
 - The orphan sweep no longer removes the network and volumes of a create that has
   just taken over the instance name, or a runner that a slow create has just
   started. ([#155])
