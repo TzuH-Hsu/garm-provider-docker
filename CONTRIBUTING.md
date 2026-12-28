@@ -32,7 +32,7 @@ These are the checks CI runs on every pull request:
 
 ```sh
 scripts/check-go-version.sh
-scripts/check-codenames.sh
+scripts/check-wording.sh
 go build ./...
 go vet ./...
 golangci-lint run ./...
@@ -61,9 +61,9 @@ fixed version, and reports the rest. It is a separate check, not part of the
 required one, because a new advisory can turn it red on a pull request that
 did not cause it.
 
-`scripts/check-codenames.sh` rejects short internal tracking codes, such as a
-letter and a number standing for a work item, in comments and docs. Explain the
-reason in words, or link an issue or ADR.
+`scripts/check-wording.sh` rejects unexplained short codes, such as a letter and
+a number standing for a work item, in any tracked file. Explain the reason in
+words, or link an issue or ADR.
 
 CI runs golangci-lint v2.15.0 with the settings in `.golangci.yml`. Install the
 same version from its
@@ -86,9 +86,8 @@ The [Live tests workflow](.github/workflows/live-tests.yml) runs both on `main`
 once a week, and a maintainer can start it by hand. It does not run on pull
 requests, so if you change what a live test covers, run that test yourself.
 
-[`docs/live-gate.md`](docs/live-gate.md) describes the end-to-end run against a
-real GARM and GitHub. If your change affects the runner lifecycle, say whether
-you ran it.
+The [end-to-end test with a real GARM (live gate)](docs/live-gate.md) runs real
+GitHub jobs. If your change affects the runner lifecycle, say whether you ran it.
 
 ## Project layout
 
@@ -112,7 +111,7 @@ you ran it.
 | `internal/releasecheck` | Tests of `scripts/check-tag-on-main.sh` (no production code) |
 | `internal/version` | The version string that release builds stamp in |
 | `runner-images/` | Runner images, their entrypoint and job-started hook |
-| `scripts/` | CI checks (`check-go-version.sh`, `check-codenames.sh`, `govulncheck.sh`, `check-runner-version.sh`), the release tag check (`check-tag-on-main.sh`) and the live gate (`live-gate.sh`) |
+| `scripts/` | CI checks (`check-go-version.sh`, `check-wording.sh`, `govulncheck.sh`, `check-runner-version.sh`), the release tag check (`check-tag-on-main.sh`) and the live gate (`live-gate.sh`) |
 | `examples/` | Example provider configs; a test loads both |
 | `docs/adr/` | Design decisions and their reasoning ([index](docs/adr/README.md)) |
 
@@ -164,8 +163,17 @@ Name branches `<type>/<short-description>`, for example
 | `refactor` | Code changes with no behaviour change |
 | `test` | Tests only |
 | `perf` | Performance |
+| `build` | Go toolchain, module and base image updates |
 | `ci` | Workflows and repository automation |
-| `chore` | Maintenance and dependencies |
+| `chore` | Other maintenance |
+
+A scope is optional, for example `fix(images): ...`.
+
+Mark a breaking change with `!`, for example
+`fix!: reject multi-line extra_env values`, and add a line to the pull request
+description that starts with `BREAKING CHANGE:` and says what to do. A change is
+breaking if a config, `extra_specs` or setup that worked before can stop
+working, even when the change is a fix.
 
 Please don't use tool-generated branch names such as `claude/...`, `codex/...`
 or `copilot/...`.
@@ -173,12 +181,20 @@ or `copilot/...`.
 ## Pull requests
 
 - Keep each pull request to one change.
-- Explain the problem and how you tested the fix.
+- Fill in the template. 60 to 200 words are enough for most changes; put design
+  reasoning in an issue or ADR and link it.
+- Under Testing, give what CI does not run, and what you did not test. Leave out
+  the checks that CI repeats.
 - Add tests for behaviour changes. Update the docs when behaviour or
   configuration changes.
 - CI must pass, and review threads must be resolved.
-- Pull requests are squash-merged. The PR title and description become the
-  commit, so write the title in the commit form above.
+- Write the title in the commit form above and say what changes for the user,
+  without ADR numbers or phases: `feat: remove old cache volumes automatically
+  (opt-in)`, not `feat: host GC act mode (phase 2)`. Titles appear in the release
+  notes.
+- Pull requests are squash-merged. The title becomes the commit title. The
+  description is the default commit message, which the maintainer may shorten
+  when merging, keeping any `BREAKING CHANGE:` line.
 
 ## AI tools
 
