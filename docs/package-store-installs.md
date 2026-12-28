@@ -160,4 +160,29 @@ To keep jobs running while you fix a store, the operator can set `job_hooks = "w
   store. Removing only the `links` entries is not enough, because the emptied file in `v11/files` stays and pnpm
   links it again.
 
+## uv
+
+uv hard-links or clones packages from its cache into the job's virtual environment. Its default cache,
+`$HOME/.cache/uv`, is in the container's writable layer, and the environment is on the workspace volume, so neither
+works: uv prints `Failed to hardlink files; falling back to full copy` and every package is stored twice. For one job
+with a large PyTorch install that was about 15 GB instead of 7.6 GB.
+
+The runner images therefore set `UV_CACHE_DIR` to `/actions-runner/_work/.uv-cache` (`.uv-cache` in
+`RUNNER_WORKDIR`). The cache is on the job's own volume and is removed with it, so it carries nothing to the next job.
+
+- **Another location.** A `UV_CACHE_DIR` in the workflow's `env`, or in the pool's `extra_env` (add the name to
+  `[extra_specs].allowed_env`), replaces the default.
+- **A `cache-dir` in the project's `uv.toml` or `pyproject.toml` no longer applies,** because uv prefers the variable.
+  `setup-uv` with caching on would still restore into the project's directory while uv uses the other one. Set
+  `UV_CACHE_DIR` in the workflow's `env` to the same path to keep it.
+- **`astral-sh/setup-uv` v7 and later** adopt the variable, also for the cache they save and restore, unless the
+  `cache-local-path` input is set. The path is part of a GitHub cache's identity, so the first run after the image
+  update misses once.
+- **`astral-sh/setup-uv` v6 and earlier** export `UV_CACHE_DIR=$HOME/.cache/uv` themselves. Update the action, or set
+  `cache-local-path: ${{ runner.temp }}/setup-uv-cache`.
+- **Container jobs** (`jobs.<id>.container`) do not get the runner's environment. Set
+  `UV_CACHE_DIR: /__w/.uv-cache` in the job's `env`; the workspace volume is mounted at `/__w` there.
+- **An environment outside the workspace**, such as `uv tool install` or `uv pip install --system`, is on another mount
+  than the cache, and uv copies.
+
 Go, Gradle, Maven and Cargo read their caches in place, so they are not affected.
