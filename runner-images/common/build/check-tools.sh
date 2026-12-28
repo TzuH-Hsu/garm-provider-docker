@@ -21,6 +21,8 @@ tools=(
   patch perl pip3 pkg-config python3 rsync ssh sudo tar unzip wget xz yq zip zstd
   # Added by the Dockerfiles.
   clang-format clang-tidy cmake fc-list file ninja pipx pnpm
+  # Node.js, which hides the base image's own Node in /usr/bin.
+  corepack nodejs npm npx yarn
 )
 for tool in "${tools[@]}"; do
   command -v "${tool}" >/dev/null || fail "${tool} is not on PATH"
@@ -57,6 +59,36 @@ for node in "${externals}"/node*/bin/node; do
     || fail "npm of the runner's ${name} did not install a package"
 done
 [[ "${checked}" -gt 0 ]] || fail "no bundled Node found in ${externals}"
+
+# Node.js on a job's PATH, and each package manager with it. The installs are
+# offline: the only dependency is the local package from above.
+readonly NODE_MAJOR=24
+for node in node nodejs /usr/local/bin/node; do
+  [[ "$("${node}" -p 'process.versions.node.split(".")[0]')" == "${NODE_MAJOR}" ]] \
+    || fail "${node} is not Node ${NODE_MAJOR}"
+done
+[[ "$(command -v node)" == /usr/local/bin/node ]] || fail "node is not the one in /usr/local/bin"
+corepack --version >/dev/null || fail "corepack does not run"
+export YARN_CACHE_FOLDER="${work}/yarn-cache"
+for manager in npm yarn pnpm; do
+  project="${work}/job-${manager}"
+  mkdir -p "${project}"
+  printf '{"name":"job","version":"1.0.0","private":true,"dependencies":{"fixture":"file:%s"}}\n' \
+    "${work}/fixture" > "${project}/package.json"
+  case "${manager}" in
+    npm) install=(npm install --offline --no-audit --no-fund) ;;
+    yarn) install=(yarn install --offline --no-progress) ;;
+    pnpm) install=(pnpm install --offline --store-dir "${work}/pnpm-store") ;;
+  esac
+  (cd "${project}" && HOME="${work}" "${install[@]}") >/dev/null || fail "${manager} does not run"
+  [[ -f "${project}/node_modules/fixture/package.json" ]] || fail "${manager} did not install a package"
+done
+# `npm install -g` writes here, without sudo.
+prefix=$(npm prefix -g)
+[[ "${prefix}" == /usr/local ]] || fail "npm installs global packages in ${prefix}"
+for dir in bin lib/node_modules lib/node_modules/npm share/man; do
+  [[ -w "${prefix}/${dir}" ]] || fail "$(id -un) cannot write to ${prefix}/${dir}"
+done
 
 if [[ "${failed}" -eq 0 ]]; then
   echo "check-tools: ${#tools[@]} tools and npm in ${checked} bundled Node version(s) are fine"

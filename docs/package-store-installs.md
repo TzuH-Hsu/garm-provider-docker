@@ -105,9 +105,9 @@ helps commands that resolve (`pnpm add`, `pnpm update`, an install without a fro
 pnpm 11 can install another pnpm version by itself (`pnpm self-update`, and the automatic switch to a version
 pinned in `packageManager` or `devEngines.packageManager`). `pnpm/action-setup` relies on it: it installs a
 bootstrap pnpm 11 and runs `pnpm self-update <version>`. The bootstrap is the standalone `@pnpm/exe` build when
-the workflow sets `standalone: true` or the `node` on `PATH` is older than 22.13, as on the Ubuntu 24.04 runner
-image (Node 18) unless `actions/setup-node` installs a newer Node first. pnpm puts the version it switches to in
-`<store>/v11/links` and records the install under `<store>/v11/projects`. Both paths derive from `store-dir`,
+the workflow sets `standalone: true` or the `node` on `PATH` is older than 22.13. That was the case on Ubuntu 24.04
+runner images before they had Node 24, and still is when a job sets up an older Node first. pnpm puts the version
+it switches to in `<store>/v11/links` and records the install under `<store>/v11/projects`. Both paths derive from `store-dir`,
 and pnpm 11 has no setting that moves them, so with the persistent store the switched pnpm lands on the
 repository's pnpm volume and is reused by later jobs.
 

@@ -139,8 +139,9 @@ inside its own container, as on GitHub-hosted runners. The container is unprivil
 ([ADR-001](../docs/adr/ADR-001-dind-strategy.md)). To remove sudo, use a derived image without the rule.
 Installing system packages on every job is slow anyway. The policy:
 
-- **Languages and toolchains** (Node, Python, Go, Java) come from the `setup-*` actions at job time, through the
-  toolcache.
+- **Languages and toolchains** (Python, Go, Java, another Node.js version) come from the `setup-*` actions at job
+  time, through the toolcache. Node.js 24 is in the images, because many workflows call `npm` or `npx` without
+  a setup step.
 - **Commonly needed apt-level dependencies live in the images.** They do not mirror GitHub-hosted runner images and
   carry only the system packages ordinary jobs assume.
 - **Single-binary tools a job installs itself go into `/usr/local`.** CI scripts written for GitHub-hosted runners
@@ -153,7 +154,7 @@ Installing system packages on every job is slow anyway. The policy:
 
 Already in the `myoung34/github-runner` bases: `git`, `git-lfs`, `gh`, `curl`, `wget`, `jq`, `yq`, `zip`, `unzip`,
 `xz-utils`, `zstd`, `bzip2`, `rsync`, `openssh-client`, `gnupg`, `build-essential` (gcc, g++, make, libc6-dev),
-`libssl-dev`, `pkg-config`, `python3` with `venv` and `pip`, `perl`, `patch`, `tzdata`, `locales`, the AWS CLI, Node
+`libssl-dev`, `pkg-config`, `python3` with `venv` and `pip`, `perl`, `patch`, `tzdata`, `locales`, the AWS CLI
 and the Docker CLI with Compose. Both images add the following, for both `linux/amd64` and `linux/arm64`:
 
 | Packages | Why |
@@ -177,12 +178,26 @@ gives jobs about 65536. The entrypoint raises the soft limit to 65536 (clamped t
 the `gosu` drop, so `run.sh` and every step inherit it. A runner already at or above the target is left alone. It
 is done in the entrypoint and not as a `HostConfig.Ulimits` entry so that images built `FROM` these also get it.
 
-**pnpm.** The `myoung34/github-runner` bases ship Node (18 on Noble, 22 on Resolute) but not `pnpm`, `npm` or
-`corepack`, so the provider's persistent pnpm store would be unused. Both images install a pinned pnpm
-(`ARG PNPM_VERSION`, default `9.15.9`): the registry tarball is extracted to `/opt/pnpm` and run by the base
-image's own Node through a small `/usr/local/bin/pnpm` wrapper. The pnpm **major** version must match the
-provider's `[cache].pnpm_major` (default `9`), because the store layout is tied to it. When you change one,
-change the other.
+**Node.js.** Both images have Node.js 24 with `npm`, `npx`, `corepack` and `yarn` 1, so `npm ci`, `yarn` and
+`pnpm install` work in a job without a setup step. The files come from the Docker Official Image `node`, pinned by
+digest on a `FROM` line of each Dockerfile. That image's build checks the signatures of the Node.js and Yarn
+releases. Renovate proposes new 24.x releases for both Dockerfiles in one pull request. A new major is changed by
+hand, on both `FROM` lines and in `common/build/check-tools.sh`.
+
+Node.js is in `/usr/local`, so it comes before the base image's own Node in `/usr/bin` (18 on Noble, 22 on
+Resolute), which stays there. `actions/setup-node` puts the version it installs first on `PATH`, so it still wins.
+The runner user owns `/usr/local/lib/node_modules`, so `npm install -g` works without `sudo` and can replace the
+packages the image ships. It is not in the toolcache: a persistent toolcache volume would hide it.
+
+Images up to `v0.4.1` had Node 18 (Noble) or 22 (Resolute) as `node`, and no `npm`, `npx` or `yarn`. A job that
+needs the older version sets it up with `actions/setup-node`.
+
+**pnpm.** The `myoung34/github-runner` bases do not ship `pnpm`, so the provider's persistent pnpm store would be
+unused. Both images install a pinned pnpm (`ARG PNPM_VERSION`, default `9.15.9`): the registry tarball is extracted
+to `/opt/pnpm`, and the `pnpm` command always runs it with the image's own Node.js 24, also after
+`actions/setup-node`. `pnpm/action-setup` puts its own pnpm first on `PATH`, so it still wins. The pnpm **major**
+version must match the provider's `[cache].pnpm_major` (default `9`), because the store layout is tied to it. When
+you change one, change the other.
 
 The build checks the tarball against `ARG PNPM_INTEGRITY` before it extracts it, and fails on a mismatch. A
 version bump therefore changes both arguments, in both Dockerfiles; no bot does it. The same goes for a build
@@ -202,13 +217,11 @@ followed by `npm audit signatures` checks the registry's signature over that has
 `npm`, `npx` and `corepack` there, so both images put `npm` and `npx` back, in the version that Node release ships
 (`ARG NPM_VERSION`, checked against `ARG NPM_INTEGRITY` like pnpm). When the base brings a new Node 24, look up its
 npm version in <https://nodejs.org/dist/index.json> and change both arguments in both Dockerfiles. This npm is not on
-a job's `PATH`. A job that runs `npm` itself, or needs `corepack`, sets up Node.js with `actions/setup-node`, and
-doing that before `pnpm/action-setup` also makes it independent of the runner's npm. On Noble it is required for
-v6 of that action, which runs the npm with the Node on `PATH`: Noble's Node 18 is too old for it.
+a job's `PATH`: a job gets the `npm` in `/usr/local/bin`, and so does `pnpm/action-setup` v6.
 
 **Tool check.** The last build step runs [`common/build/check-tools.sh`](common/build/check-tools.sh), which fails the
-build when a tool listed above is missing or the bundled npm cannot install a package. When you add a tool to the
-images, add it there.
+build when a tool listed above is missing, or when `npm`, `yarn`, `pnpm` or the bundled npm cannot install a
+package. When you add a tool to the images, add it there.
 
 **Dependency cache (experimental).** Both images carry the label `garm.docker/dep-cache=1`, which tells the
 provider the image can take a per-repository dependency cache, and create `/opt/dep-cache` owned by the runner

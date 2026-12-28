@@ -1697,7 +1697,8 @@ sample_workflow_name() {
 # npm_steps_yaml prints the steps that prove the npm of the runner's bundled
 # Node works. The first one calls it directly. pnpm/action-setup then installs
 # itself with that npm if the job has set up no Node.js, so actions/setup-node
-# runs only where the image's own Node is too old for the action (18 on Noble).
+# runs only where the image's own Node is too old for the action (18 in Noble
+# images before Node 24 was added).
 # The pnpm the runner image ships is in /usr/local/bin, so the last step also
 # checks that the action's pnpm is the one found.
 npm_steps_yaml() {
