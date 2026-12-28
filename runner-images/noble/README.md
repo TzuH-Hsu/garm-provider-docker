@@ -17,10 +17,10 @@ For workflows that target `ubuntu-24.04`, or that do not need the Ubuntu 26.04 t
 | Tool | Version | Source |
 |---|---|---|
 | `gcc`, `g++` | 13 | base image (`build-essential`) |
-| `clang-format`, `clang-tidy` | 18 (`clang-format-18`, `clang-tidy-18`) | Ubuntu archive; the unversioned names via `update-alternatives` |
+| `clang`, `clang++`, `clang-format`, `clang-tidy` | 18 (`clang-18`, `clang-format-18`, ...) | Ubuntu archive; the unversioned names via `update-alternatives` |
 | `cmake` | 3.28 | Ubuntu archive |
 | `ninja` | 1.11 | Ubuntu archive (`ninja-build`) |
-| Python | 3.12, with `pipx` | base image, `pipx` from the Ubuntu archive |
+| Python (`python`, `python3`) | 3.12, with `pipx` | base image, `pipx` from the Ubuntu archive |
 | Node | 18 | base image (`pnpm` 9 added by this image) |
 
 LLVM 18 is Noble's own default (the release its unversioned `clang-format` and `clang-tidy` packages depend on)
