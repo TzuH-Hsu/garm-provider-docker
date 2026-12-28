@@ -56,12 +56,13 @@ These are documented and are not vulnerabilities by themselves:
   volumes. One job can fill the host's disk and stop the other jobs.
 - The opt-in [DinD image cache](docs/config-reference.md#dind_cache-dind-image-cache)
   and [dependency cache](docs/config-reference.md#dep_cache-dependency-cache-experimental),
-  both experimental, keep state between jobs. By default, state from an
-  untrusted job is wiped from a DinD slot, and a trusted-tier dependency cache
-  pool refuses such a job. These checks are defense in depth, not a boundary: a
-  trusted job can still poison later ones. Enable the DinD cache only on pools
-  whose jobs are all trusted. Pools with `cache_tier = "untrusted"` get caches
-  of their own, but on a `privileged-sidecar` pool that separates nothing.
+  both experimental, keep state between jobs. By default, a pool's DinD cache
+  keeps state only from a job on a trusted ref, and a trusted-tier dependency
+  cache pool refuses jobs from forks, listed bots and other untrusted triggers.
+  These checks are defense in depth, not a boundary: a trusted job can still
+  poison later ones. Enable the DinD cache only on pools whose jobs are all
+  trusted. Pools with `cache_tier = "untrusted"` get caches of their own, but on
+  a `privileged-sidecar` pool that separates nothing.
 - Runner and DinD containers have memory and CPU limits only when the operator
   sets them (`[resources]`), and never PID limits. Without them, one job can slow
   down or starve the other jobs on the host.
