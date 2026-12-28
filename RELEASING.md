@@ -34,19 +34,27 @@ have to take a minor release to get one.
 
 ### Release candidates
 
-A tag with a hyphen, such as `v0.3.0-rc.1`, builds the same files and images as
-a full release but never moves `:latest`. Use one when the published files
-themselves need a test before the full release. Check its draft as in
-[Publish](#publish), and publish it as a pre-release before you run the
+A tag with a hyphen, such as `v0.3.0-rc.1`, builds the same set of files and
+images as a full release. Use one when the release files need a test before the
+full release. Check its draft as in [Publish](#publish), and publish it as a
+pre-release before you run the
 [end-to-end test with a real GARM (live gate)](docs/live-gate.md) on it, so that
 anyone can download the files a result refers to.
+
+The full release is built again from its own tag. A result on the candidate
+proves the commit and the candidate's files, not the final files.
+
+Publishing a candidate as a pre-release does not move `:latest`. Do not turn it
+into a full release by clearing its pre-release flag: that would move `:latest`
+to the candidate's images. Tag the same commit as `vX.Y.Z` instead.
 
 ### Deprecation
 
 Before a config key, an `extra_specs` field or an accepted value is removed or
 rejected, at least one minor release accepts it, logs a warning and lists it
-under `Deprecated` in the changelog. A security fix may skip this; its release
-page then says so at the top.
+under `Deprecated` in the changelog. A value that never worked, or that fails
+later anyway, may be rejected in the next minor release without this step. A
+security fix may skip it too; its release page then says so at the top.
 
 ### Towards v1.0.0
 
@@ -77,7 +85,9 @@ There is no date. `v1.0.0` needs all of these:
    commit without them is refused.
 4. **Live gate.** For a change that touches the runner lifecycle, the runner
    images or GARM compatibility, run the [live gate](docs/live-gate.md) on the
-   commit you will tag, with a binary built from it (see
+   commit you will tag: with a published
+   [release candidate](#release-candidates) of that commit, or with a binary
+   built from it (see
    [Release mode with a locally built binary](docs/live-gate.md#release-mode-with-a-locally-built-binary)
    or source mode). Record the result as described in
    [Recording a result](docs/live-gate.md#recording-a-result). A result from a
@@ -132,7 +142,7 @@ version number is then used up: tag a commit on `main` with the next one.
 
 1. Open the draft release. Check that it has both binaries, `SHA256SUMS` and
    the `.sigstore.json` bundle. Do not replace a file after publishing; a broken
-   one means a new patch release.
+   one means a new patch release or a new release candidate.
 2. Write the top of the release page by hand, above the generated notes:
 
    - one sentence on what the release is for; a patch release or a release
@@ -142,11 +152,14 @@ version number is then used up: tag a commit on `main` with the next one.
    - each security fix, with its severity and who is affected. Its advisory link
      is added in step 5;
    - a link to the version's section of `CHANGELOG.md` at the tag, which is the
-     full record.
+     full record. If the release fixes a vulnerability, link the section on
+     `main` instead, because step 5 adds the security entry after the tag.
 
    Use absolute URLs, because relative links do not resolve there. Check that the
    generated list starts at the previous full release, not at a release
-   candidate, and fold it in a `<details>` block.
+   candidate. If it does not, choose that release as the previous tag in the
+   draft and generate the notes again before you write the top. Fold the list in
+   a `<details>` block.
 3. Check that the images exist:
 
    ```sh

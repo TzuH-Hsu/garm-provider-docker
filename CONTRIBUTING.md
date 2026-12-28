@@ -194,7 +194,7 @@ or `copilot/...`.
   notes.
 - Pull requests are squash-merged. The title becomes the commit title. The
   description is the default commit message, which the maintainer may shorten
-  when merging.
+  when merging, keeping any `BREAKING CHANGE:` line.
 
 ## AI tools
 
