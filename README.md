@@ -40,7 +40,8 @@
 and removes self-hosted GitHub Actions runners as jobs arrive. It handles GitHub
 authentication, scale sets and scheduling, and calls a provider to create each
 runner. This is a provider for Docker: every job gets its own container, network
-and workspace on your machine, and all three are removed when the job ends.
+and workspace on your machine, and all three are removed when the job ends. It is
+one static binary that GARM runs when needed; there is no extra service.
 
 - **For:** one Linux machine with Docker, running jobs from repositories you control.
 - **Not for:** public repositories, fork pull requests, Windows or macOS jobs, or Gitea.
@@ -96,10 +97,12 @@ All optional features are off by default and can stay off.
 | Optional | [Docker-in-Docker](docs/how-it-works.md#dind-modes) |
 | Optional, experimental | [DinD image cache](docs/config-reference.md#dind_cache-dind-image-cache), only for pools whose jobs are all trusted; [Go dependency cache](docs/how-it-works.md#dependency-cache-experimental); [host GC in `act` mode](docs/hosts.md#host-gc-rounds), which empties superseded cache volumes and removes retired runner and DinD images |
 
-In `log` mode, host GC keeps its records in containers that never start:
-`garm-hostgc-*`, `garm-gcresult-*`, `garm-gcprobe-*` and `garm-gcprot-*` in
-`docker ps -a` ([what they hold](docs/how-it-works.md#host-gc-rounds)). Set
-`mode = "off"` under `[host_gc]` to do without them and its low-space warnings.
+In `log` mode, host GC keeps its records in containers that never start
+(`garm-hostgc-*`, `garm-gcresult-*`, `garm-gcprobe-*` and `garm-gcprot-*` in
+`docker ps -a`) and in empty volumes
+([what they hold](docs/how-it-works.md#host-gc-rounds)). Set `mode = "off"` under
+`[host_gc]` to stop creating them. That also stops the low-space warnings.
+Containers and volumes that already exist stay until you remove them.
 
 ## Quick start
 
@@ -146,8 +149,8 @@ sha256sum --check --ignore-missing SHA256SUMS
 ```
 
 The checksum only catches a bad download. To check who built the binary, see
-[Verify the build provenance](docs/install.md#verify-the-build-provenance). Then
-install it:
+[Verify the build provenance](docs/install.md#verify-the-build-provenance) before
+you install it. If the command above printed `OK`, install the binary:
 
 ```sh
 sudo install -D -m 0755 "garm-provider-docker_${VERSION}_linux_amd64" \
@@ -161,11 +164,12 @@ download. A pinned runner image is the only required setting.
 docker pull "ghcr.io/tzuh-hsu/garm-runner-resolute:${VERSION}"
 ```
 
-Copy the `sha256:...` value from the `Digest:` line it prints:
+Replace `<digest>` with the whole `sha256:...` value from the `Digest:` line it
+prints:
 
 ```toml
 # /etc/garm/garm-provider-docker.toml
-runner_image = "ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:<digest>"
+runner_image = "ghcr.io/tzuh-hsu/garm-runner-resolute@<digest>"
 ```
 
 You can [check the config](docs/install.md#check-the-installed-version) without GARM.
@@ -214,7 +218,8 @@ jobs:
 
 During the `sleep`, `docker ps` on the host shows the runner's container. The setup
 works when the run turns green; the container goes away shortly after. If the job
-does not start, see [A job stays queued](docs/troubleshooting.md#a-job-stays-queued). Jobs have no
+does not start, see
+[A job stays queued](docs/troubleshooting.md#a-job-stays-queued). Jobs have no
 Docker daemon yet; to give them one, see
 [Let jobs use Docker](docs/install.md#let-jobs-use-docker).
 
@@ -231,10 +236,13 @@ workflows from fork pull requests.
 
 - A host compromise reaches every job, and GARM and its GitHub credentials if they
   are on that host. Keep high-value secrets off it.
-- A job can reach the internet, your LAN and, on a cloud VM, the instance metadata
-  service, which can hand out the VM's cloud credentials. It can also reach
+- By default a job can reach the internet, your LAN and, on a cloud VM, the instance
+  metadata service, which can hand out the VM's cloud credentials. With
+  `[network].internal = true` it has no route to other networks, so the runner needs
+  something like a proxy on the host to reach GitHub (not tested with a real
+  runner). Either way, a job can reach
   [services on the host](docs/hosts.md#traffic-from-jobs-to-the-host) that listen
-  on all interfaces, even with `[network].internal = true`.
+  on all interfaces.
 - Jobs for the same repository share caches, so one job can affect a later one.
   With the DinD image cache, that includes the images the next job runs.
 - Memory and CPU limits apply only if you
