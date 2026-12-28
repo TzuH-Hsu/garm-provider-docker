@@ -2,8 +2,8 @@
 #
 # runner_image is the only required key. Every other key has a default; see
 # docs/config-reference.md. With the defaults, jobs get no Docker daemon and no
-# privileged container, caches persist per repository, and memory and CPU are
-# not limited.
+# privileged container, jobs have outbound network access, caches persist per
+# repository, and memory and CPU are not limited.
 #
 # A test (internal/config/examples_test.go) loads this file with the real
 # loader.

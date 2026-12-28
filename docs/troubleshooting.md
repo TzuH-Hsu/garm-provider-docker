@@ -253,7 +253,8 @@ set's ID.
 1. **Is the scale set right?** `garm-cli scaleset show <id>` must show it enabled,
    with this provider, the job's repository or its organization or enterprise, and
    a `Max Runners` above the number of jobs already running. The workflow's
-   `runs-on` must be the scale set's name.
+   `runs-on` must be the scale set's name, or labels it was created with
+   (`Labels` in the output).
 2. **Did GARM get the job?** `garm-cli scaleset job list <id>` (GARM v0.2.2 and
    later) lists queued and running jobs. If the job is missing, the problem is
    between GitHub and GARM: check `runs-on` again, whether the runner group allows

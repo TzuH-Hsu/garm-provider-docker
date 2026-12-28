@@ -33,7 +33,7 @@ start cold whenever it is rebuilt.
 `docker buildx imagetools inspect ghcr.io/tzuh-hsu/garm-runner-noble:<tag>` (or
 `skopeo inspect docker://ghcr.io/tzuh-hsu/garm-runner-noble:<tag>`), and use the multi-arch index digest it
 prints, so one reference works on `linux/amd64` and `linux/arm64`. Images for both have passed the
-live gate, `linux/arm64` not for every release; see the [verification status](../README.md#verification-status).
+live gate, but `linux/arm64` is not run for every release; see the [verification status](../README.md#verification-status).
 
 ## Why a custom entrypoint
 

@@ -1,9 +1,10 @@
 # Host requirements
 
 The provider needs a Linux host running Docker Engine, on amd64 or arm64. Both
-have passed the live gate, arm64 not for every release. The recorded arm64 run
-used Docker Desktop on a Mac, not an arm64 server or single-board computer. See
-the README's [verification status](../README.md#verification-status).
+have passed the live gate, but arm64 is not run for every release. The recorded
+arm64 run used Docker Desktop on a Mac, not an arm64 server or single-board
+computer. See the README's
+[verification status](../README.md#verification-status).
 
 A pool's `arch` must match the host's architecture. The provider does not run
 images under emulation, so it rejects a pool whose `arch` differs from the
@@ -26,10 +27,10 @@ Give it only to GARM's service user, and treat that user, and anyone who can
 act as it, as a host administrator.
 
 **Engine versions.** The [recorded live gate runs](live-gate-runs.md) used
-Docker Engine 29.x (29.9.0 to 29.10.2). Earlier Engine releases
-have not been tested. The provider's Docker client negotiates the API version
-with the daemon when it connects, so a daemon whose API is older than the
-client's is spoken to at the daemon's version.
+Docker Engine 29.x (29.9.0 to 29.10.2). Earlier Engine releases have not been
+tested. The provider's Docker client negotiates the API version with the daemon
+when it connects, so a daemon whose API is older than the client's is spoken to
+at the daemon's version.
 
 **Rootless Docker and `userns-remap`.** The provider has not been tested with a
 [rootless](https://docs.docker.com/engine/security/rootless/) host daemon or one

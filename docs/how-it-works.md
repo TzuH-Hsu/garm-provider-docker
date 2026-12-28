@@ -233,7 +233,8 @@ the environment or in the container's writable layer.
 
 This keeps the credentials off the disk, not away from the job. Job code can read
 these three files, because the runner needs them and the job runs as the same
-user.
+user. They identify one single-job runner and nothing else. Without JIT, the
+registration token is deleted before the job starts.
 
 There are two exceptions to keeping credentials in memory:
 

@@ -18,8 +18,9 @@ Images are multi-arch, with SBOM and provenance attestations, and tagged
 `:<tag>`. `:latest` moves only when the tag's GitHub Release becomes a full
 release.
 
-Both architectures have passed the live gate, `linux/arm64` not for every
-release. See the README's [verification status](../README.md#verification-status).
+Both architectures have passed the live gate, but `linux/arm64` is not run for
+every release. See the README's
+[verification status](../README.md#verification-status).
 
 ## From the release page
 
@@ -189,6 +190,11 @@ By default a job has no Docker daemon and a `docker` call in it fails. In
      --extra-specs '{"dind_mode": "privileged-sidecar"}'
    ```
 
+   `<repo>` is the `owner/name` or ID of a repository in GARM, and
+   `docker_local` is the provider name from the
+   [quick start](../README.md#quick-start). On an arm64 host, use
+   `--os-arch arm64`.
+
 4. Use `runs-on: docker-runners-dind` in the workflows that need Docker.
 
 `allowed_dind_modes` is a ceiling for the whole provider config: once it is
@@ -243,9 +249,9 @@ Images and resources come from the provider config and, per pool,
 `extra_specs.flavor`. See the [configuration reference](config-reference.md).
 
 Keep `--runner-bootstrap-timeout` at 20 minutes, GARM's default, or less, for
-pools and scale sets alike. The provider's cache cleanup assumes that a create
-mounts its caches within 20 minutes, and the provider cannot check the value
-([host GC rounds](hosts.md#host-gc-rounds)).
+pools and scale sets alike, also with host GC and the caches off. The provider's
+cache cleanup assumes that a create mounts its caches within 20 minutes, and the
+provider cannot check the value ([host GC rounds](hosts.md#host-gc-rounds)).
 
 ## Check the installed version
 
@@ -269,7 +275,8 @@ The same call is also a config check. Like every GARM call, it loads and
 validates the provider config before it runs the command, so a config the
 binary rejects makes it exit `1` with a `failed to load provider config` line
 that names the problem. It does not contact Docker or a registry, so it checks
-neither socket access nor that the images exist. `GARM_CONTROLLER_ID` only has to be non-empty here.
+neither socket access nor that the images exist. `GARM_CONTROLLER_ID` only has
+to be non-empty here.
 
 ## Upgrade
 
@@ -279,8 +286,10 @@ time, so it picks up a new binary without a restart. Restart GARM only when
 you change its own `config.toml`.
 
 1. **Read the [changelog](../CHANGELOG.md)** for every release between yours
-   and the new one. A patch release contains only fixes. A minor release adds
-   features and, before `v1.0.0`, may include breaking changes.
+   and the new one. After v0.4.0, a patch release contains only fixes. A minor
+   release adds features and, before `v1.0.0`, may include breaking changes.
+   Several v0.2.x patch releases also added features, and v0.2.18 breaks some
+   configs.
 2. **Download the new binary** and check its checksum as in the README's
    [quick start](../README.md#quick-start), then
    [verify its build provenance](#verify-the-build-provenance). Do not install
