@@ -18,183 +18,128 @@ Earlier versions are described on the
 
 ## [0.4.0] - 2026-12-27
 
-**Before you upgrade:** check that `[cache] toolcache_path` and
-`pnpm_store_path` are not at, inside or around `/opt/garm` or `/etc/garm`.
-Such a config no longer loads; the default paths are fine. Update the runner
-images together with the provider if you have pools with `disable_jit_config`,
-the DinD image cache or the new dependency cache. If several providers share one
-Docker daemon, upgrade all of them before a pool sets `cache_tier`.
+**Before you upgrade:**
 
-A proxy or a CA bundle that is already set in GARM takes effect in new runners
-after the upgrade; before, the runner did not get either.
+- Check that `[cache] toolcache_path` and `pnpm_store_path` are not at, inside
+  or around `/opt/garm` or `/etc/garm`, where the runner images keep the
+  job-started hook and its settings. Such a config no longer loads. The default
+  paths are fine. ([#117])
+- Check every pool's `extra_env` for a value with a line break or a NUL byte. It
+  is now rejected, and every create on that pool fails with the name of the
+  variable. Encode such a value first, for example as base64. ([#178])
+- Update the runner images together with the provider if you have pools with
+  `disable_jit_config`, the DinD image cache or the new dependency cache.
+- If several providers share one Docker daemon, upgrade all of them before a pool
+  sets `cache_tier`.
+- A proxy or a CA bundle that is already set in GARM takes effect in new runners
+  after the upgrade. Before, the runner got neither.
 
-A multi-line value in a pool's `extra_env` is now rejected, so every create on
-that pool fails. Encode such a value first.
+**Before you downgrade:**
+
+- Remove `runner_cpus`, `dind_cpus`, `dep_cache` and `cache_tier` from every
+  pool's `extra_specs`. Older versions reject these keys, and every create on
+  that pool fails.
+- Then remove the volumes labelled `garm.docker/cache-tier=untrusted`. Older
+  versions cannot tell the tiers apart and could mount an untrusted toolcache or
+  pnpm store on a trusted pool. The commands are at the end of
+  [the dependency cache section](docs/config-reference.md#dep_cache-dependency-cache-experimental).
 
 ### Security
 
-- On pools with `disable_jit_config`, the runner image passed the registration
-  token to the runner's `config.sh` as a command-line argument, which every local
-  user of the Docker host could read for the seconds that registration takes. The
-  token can register more runners in the same scope while it is valid. It is now
-  passed in the environment of that command, which only root and a user with the
-  runner's UID and GID can read. Pools with just-in-time configuration, the
-  default, and scale sets never used this token. Low severity: it takes a local
-  account on the host. If you use such pools, update the runner image.
+- On pools with `disable_jit_config`, the registration token was on the command
+  line of `config.sh`, where every local user of the Docker host could read it
+  while the runner registered. The token can register more runners in the same
+  scope while it is valid. It is now passed in that command's environment. Low
+  severity; pools with just-in-time configuration, the default, and scale sets
+  never used this token. Needs the new runner image. ([#140])
+- On pools with `disable_jit_config`, a line break in an `extra_env` value could
+  set variables that `[extra_specs].allowed_env` does not allow. Such values are
+  now rejected. Low severity; pools with just-in-time configuration and scale
+  sets are not affected, nor is an empty `allowed_env`, the default.
+  ([GHSA-2rp6-3f3r-gfxq], [#178])
 
 ### Added
 
-- Optional CPU limits: `runner_cpus` and `dind_cpus` in `[resources]` and
-  `[flavors.<name>]`, as quoted numbers such as `"2"` or `"1.5"`. They are hard
-  caps, like Docker's `--cpus`, and the ceilings for the new `extra_specs` keys
-  of the same names. Unset means unlimited, as before. Most tools in a job still
-  see every core of the host, so set the parallelism of build tools yourself.
-  Remove the keys from every pool's `extra_specs` before you downgrade: an older
-  provider rejects them. See
-  [CPU limits](docs/config-reference.md#cpu-limits).
-- An experimental, opt-in per-repository Go dependency cache (ADR-008, phase
-  1). With `[dep_cache] enabled = true` (needs `[cache].enabled`; with
-  rotation on, `[host_gc] mode = "act"`) and `{"dep_cache": ["go"]}` in a
-  pool's `extra_specs`, the runner gets a `deps` cache volume at
-  `/opt/dep-cache` and `GOMODCACHE`/`GOCACHE` under it. Volumes are keyed on
-  the repository, the runner image's OS release, the pool's trust tier,
-  `generation`, the tier's rotation (`rotate_days`, default 30; or
-  `untrusted_rotate_days`, default 7 and never off) and a rotation epoch from
-  the Docker daemon's clock, plus the pool with `scope = "pool"`. Organization
-  pools need `allow_org_shared` in both `[cache]` and `[dep_cache]`. Host GC
-  rounds in `act` mode empty superseded volumes and warn when they pile up;
-  those in their current epoch stay while a runner image is not pulled yet. A
-  create that cannot use the cache goes on without it and logs the reason.
-  Workflows on such a pool need `cache: false` on `actions/setup-go`, and
-  `-count=1` on Go tests of external services, because `GOCACHE` keeps test
-  results as well; see
-  [the config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental).
-  `pip`, `uv` and `npm` are specified but rejected in this release.
-- A trust gate for the dependency cache. On a trusted-tier `dep_cache` pool,
-  with the default `[dep_cache] untrusted = "fail"`, the runner images'
-  job-started hook ends a job before its first step when its
-  event is not in `trusted_events`, its actor or triggering actor is in
-  `untrusted_actors` (Dependabot and Renovate by default), it is a fork's pull
-  request, a pull request event's payload carries no pull request, or its
-  event payload cannot be read; the gate failing itself ends the job too. The
-  runner runs `if: always()` steps and the `pre:` scripts of actions after a
-  failed hook, so the hook stops `Runner.Worker` before it decides and kills it
-  to refuse a job, instead of only failing; the job fails within seconds with
-  the reason as its annotation. A hook that is itself killed first, for example
-  when memory runs out, leaves a job that looks busy until it is cancelled or
-  times out, and runs no step. The gate runs whatever `job_hooks` says.
-  `trusted_events` may list only `push`, `schedule`, `workflow_dispatch`,
-  `merge_group`, `release`, `repository_dispatch`, `pull_request`,
-  `pull_request_review` and `pull_request_review_comment`; the loader, the
-  schema and the runner image refuse every other event, `pull_request_target`,
-  `issue_comment` and `workflow_run` included. The gate reads its settings only from
-  `/etc/garm/dep-cache.conf`, which the entrypoint writes as root before the
-  runner starts, root-owned and read-only, never from the environment; the
-  hook ends every job on a runner whose file is missing or malformed, and the
-  entrypoint refuses to start when it cannot write the file. Route untrusted
-  triggers to a pool with `cache_tier = "untrusted"` or without `dep_cache`.
-  A runner that does not run the stock job-started hook, because the pool's
-  `extra_env` or the image sets another `ACTIONS_RUNNER_HOOK_JOB_STARTED`,
-  gets no dependency cache, and `ValidatePoolInfo` rejects such a pool. A
-  runner with a dependency cache whose image sets that variable in
-  `/actions-runner/.env`, which the provider cannot see, does not start.
-- `extra_specs.cache_tier` (`trusted`, the default, or `untrusted`). An
-  untrusted-tier pool gets its own toolcache, pnpm store and dependency cache,
-  named with `-u` and labelled `garm.docker/cache-tier=untrusted`, which no
-  trusted-tier pool mounts. Trusted-tier volumes keep their names and labels.
-  Tiers separate nothing on `privileged-sidecar` pools, whose jobs are
-  root-equivalent on the host, and jobs of both tiers share the repository's
-  diagnostic-log volume read-write.
-- The runner images carry the `garm.docker/dep-cache` label and a
-  `dep-cache.sh` hook that holds the trust gate and moves a damaged tool
-  directory to a job-local one.
-- **Downgrading:** older binaries reject `dep_cache` and `cache_tier`, and
-  cannot tell the tiers apart, so they could mount an untrusted-tier toolcache
-  or pnpm store on a trusted pool. Remove both keys from every pool's
-  `extra_specs` and remove the volumes labelled
-  `garm.docker/cache-tier=untrusted` before downgrading.
-- A proxy that GARM has set on a pool or scale set now reaches the runner and its
-  DinD sidecar, as `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` in both cases.
-  `localhost` and `127.0.0.1` never go through it. Before, the provider
-  ignored it. See
+- Optional CPU limits for the runner and the DinD sidecar: `runner_cpus` and
+  `dind_cpus`, in `[resources]`, in `[flavors.<name>]` and, up to the operator's
+  value, in `extra_specs`. Unset means unlimited, as before. Most tools still
+  see every core, so set their parallelism yourself. See
+  [CPU limits](docs/config-reference.md#cpu-limits). ([#150])
+- **Experimental:** a persistent Go module and build cache per repository, off by
+  default. It needs `[dep_cache] enabled = true`, `{"dep_cache": ["go"]}` in the
+  pool's `extra_specs`, the new runner images and, with rotation on (the
+  default), `[host_gc] mode = "act"`. Workflows need `cache: false` on
+  `actions/setup-go`, and `-count=1` on Go tests of external services. See
+  [Dependency cache](docs/config-reference.md#dep_cache-dependency-cache-experimental).
+  ([#117])
+- A trust gate for that cache, on by default. On a trusted pool, a job from a
+  fork's pull request, from Dependabot or Renovate, or from an event outside
+  `trusted_events` ends before its first step. Send such jobs to a pool with
+  `cache_tier = "untrusted"` or without `dep_cache`. The
+  [config reference](docs/config-reference.md#dep_cache-dependency-cache-experimental)
+  says what the gate cannot do. ([#117])
+- `extra_specs.cache_tier`: `trusted`, the default, or `untrusted`. An untrusted
+  pool gets a toolcache, pnpm store and dependency cache of its own. The tiers
+  separate nothing on `privileged-sidecar` pools, whose jobs are root-equivalent
+  on the host, and both tiers share the repository's diagnostic logs. ([#117])
+- A proxy that is set on a pool or scale set in GARM reaches the runner and its
+  DinD sidecar. See
   [A proxy for the runners](docs/config-reference.md#a-proxy-for-the-runners).
-- The CA bundle set in GARM is installed in the runner, so jobs trust it, as with
-  GARM's cloud providers. Before, only the provider used it. `NODE_EXTRA_CA_CERTS`
-  is set as well, unless the image sets it. This needs the new runner image. See
+  ([#176])
+- The CA bundle set in GARM is installed in the runner, so jobs trust it. Needs
+  the new runner image. See
   [A private certificate authority](runner-images/README.md#a-private-certificate-authority).
+  ([#177])
 
 ### Changed
 
-- `extra_env` values in a pool's `extra_specs` must be a single line. A value with
-  a line break or a NUL byte is now rejected, and every create on that pool fails
-  with the name of the variable. Encode a multi-line value, for example as base64,
-  before you upgrade.
-- A create whose GARM metadata URL breaks the provider's rule (`https`, or
-  `http` to a loopback address) now fails before any image pull. Before, it
-  failed only after the pulls.
-- `[cache] toolcache_path` and `pnpm_store_path` may no longer be at, inside or
-  around `/opt/garm` or `/etc/garm`, where the runner images keep the job-started
-  hook and its settings. Such a config fails to load.
-- The runner images' job-started dispatcher runs `job-started.d` drop-ins
-  without `GITHUB_ENV` and `GITHUB_PATH` in their environment, so a check
-  cannot change later steps' environment. Only the fixed dependency cache
-  pre-check receives `GITHUB_ENV`.
-- The documentation of `job_hooks = "fail"` no longer says that no step runs
-  after a check found damage. The job fails, and the runner still runs the
-  steps that run in a failed job: those with `if: always()` or
-  `if: failure()`, and the `pre:` scripts of actions. The behaviour has not
-  changed.
+- A create whose GARM metadata URL is neither `https` nor `http` to a loopback
+  address fails before any image pull, not after. ([#158])
+- Custom checks in `job-started.d` run without `GITHUB_ENV` and `GITHUB_PATH`, so
+  a check can no longer change the environment of later steps. ([#117])
+- The documentation of `job_hooks = "fail"` was wrong: after a check finds
+  damage, steps with `if: always()` or `if: failure()` and the `pre:` scripts of
+  actions still run. The behaviour has not changed. ([#117])
 
 ### Fixed
 
-- A create whose allocation is removed while it still runs, for example because
-  its image pull takes more than 20 minutes, no longer leaves a volume without
-  labels behind, which no later cleanup would find. A volume that Docker
-  recreates for a job's container now gets the job's labels, so the create's
-  rollback, the orphan sweep and `RemoveAllInstances` find it, even if the
-  create was killed before its rollback. Earlier releases may have left some:
-  they are named `<instance>-<32 hex>-workspace`, `-socket` or `-dind-state` and
-  have no labels.
-- With `[cache].enabled = false` a create now also fails when it takes more than
-  20 minutes from its claim network to its created runner, as it already did with
-  the cache on, and GARM retries it. Before, such a create could start its runner
-  on the network of a newer create of the same instance, and `DeleteInstance`
-  could not remove the result.
+- A create that is removed while it still runs, for example during an image pull
+  of more than 20 minutes, no longer leaves volumes without labels, which no
+  cleanup finds. Earlier releases may have left some, named
+  `<instance>-<32 hex>-workspace`, `-socket` or `-dind-state`. ([#155])
+- With `[cache].enabled = false`, a create that takes more than 20 minutes now
+  fails and GARM retries it, as with the cache on. Before, its runner could start
+  on the network of a newer create, and `DeleteInstance` could not remove the
+  result. ([#155])
 - `DeleteInstance` no longer fails with `removal of container ... is already in
-  progress` when an orphan sweep is removing the same container. It waits up to 15
-  seconds for that removal to finish. The sweep inside `CreateInstance` and
-  `ListInstances` waits the same way, so these calls can take that much longer
-  for each such container.
-- The orphan sweep no longer removes the network and volumes of a create that
-  took over the instance name just after the sweep found the old allocation
-  abandoned. It removes only the allocation it looked at.
-- The orphan sweep no longer removes a runner that a slow create started just
-  after the sweep listed its allocation. It checks again before it removes
-  anything, and leaves the whole allocation alone if its runner is now active.
-- A create whose image pull fails partway, for example because the disk is full,
-  now fails with the image's name and Docker's reason. Before, the provider took
-  the pull for finished, and the create failed later with `No such image`.
-- When the Docker daemon restarted with `live-restore` while a new runner was
-  coming up, GARM was told that the runner had stopped, or could not be
-  confirmed, although it was still running. The runner was then never reported
-  `idle`, so GARM could remove it at its bootstrap timeout. The status watcher
-  now waits for the daemon and goes on until `[status_report] timeout_seconds`.
-- Where GARM's container has no init process, the log said that the runner status
-  watcher had started after that watch was already over, and the message about
-  PID 1 in the log and in `host-gc status` contained a line break.
-- `[dind_cache].untrusted_actors` matches a login whatever its case, as GitHub
-  does. Before, an entry written as `Some-Bot` did not match `some-bot`. The
-  default list is unchanged. This needs the new runner image.
-- `[dind_cache].untrusted_actors` accepts the logins of Enterprise Managed Users,
-  such as `mona-cat_octo`. Before, the underscore made the config fail to load.
+  progress`. It waits up to 15 seconds for the other removal, and so does the
+  orphan sweep inside `CreateInstance` and `ListInstances`. ([#155])
+- The orphan sweep no longer removes the network and volumes of a create that has
+  just taken over the instance name, or a runner that a slow create has just
+  started. ([#155])
+- An image pull that fails partway, for example because the disk is full, fails
+  the create with the image's name and Docker's reason, not later with
+  `No such image`. ([#156])
+- A Docker daemon restart with `live-restore` while a runner comes up no longer
+  makes GARM believe that the runner stopped. Before, GARM could remove a healthy
+  runner at its bootstrap timeout. ([#162])
+- Two log messages for a GARM container without an init process are correct: when
+  the status watcher started, and the one about PID 1, which had a line break in
+  it. ([#162])
+- `[dind_cache].untrusted_actors` ignores case, as GitHub logins do. Before,
+  `Some-Bot` did not match `some-bot`. Needs the new runner image. ([#159])
+- `[dind_cache].untrusted_actors` accepts logins of Enterprise Managed Users, such
+  as `mona-cat_octo`. Before, the underscore made the config fail to load.
+  ([#159])
 - Host GC in `act` mode empties a cache volume in which a job left a file or a
   symlink named `.garm-trash`. Before, every wipe of that volume was aborted.
+  ([#117])
 - A repository URL with an empty name, such as `https://github.com/acme/.git`, is
-  rejected. Before, it counted as a repository without a name.
-- A disk reading whose size does not fit in 64 bits is rejected. Before, it could
-  count as negative free space in host GC.
+  rejected. ([#174])
+- Host GC rejects a disk size that does not fit in 64 bits. Before, it could
+  count as negative free space. ([#174])
 
-## [0.3.0] - 2026-12-25
+## [0.3.0] - 2026-12-26
 
 **Before you upgrade:** check every pool and scale set whose `extra_specs` sets
 `extra_env`. If one sets a variable listed under Security below, its creates
@@ -727,3 +672,17 @@ with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
 [0.2.11]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.8...v0.2.9
+
+[#117]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/117
+[#140]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/140
+[#150]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/150
+[#155]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/155
+[#156]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/156
+[#158]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/158
+[#159]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/159
+[#162]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/162
+[#174]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/174
+[#176]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/176
+[#177]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/177
+[#178]: https://github.com/TzuH-Hsu/garm-provider-docker/pull/178
+[GHSA-2rp6-3f3r-gfxq]: https://github.com/TzuH-Hsu/garm-provider-docker/security/advisories/GHSA-2rp6-3f3r-gfxq
