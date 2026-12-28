@@ -6,6 +6,18 @@ says what to do before an upgrade, and describes the versions before `v0.2.9`.
 The project follows [Semantic Versioning](https://semver.org/). Before `v1.0.0`,
 a minor release may include breaking changes.
 
+## [0.4.1](https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.4.0...v0.4.1) (2026-12-28)
+
+
+### 🐛 Bug Fixes
+
+* **images:** put uv's cache on the workspace volume ([#180](https://github.com/TzuH-Hsu/garm-provider-docker/issues/180)) ([5349ef7](https://github.com/TzuH-Hsu/garm-provider-docker/commit/5349ef7dd74a65944a3cef495461854fbfcb7592))
+
+
+### 📦 Dependencies
+
+* bump the container-base-images group across 2 directories with 1 update ([#191](https://github.com/TzuH-Hsu/garm-provider-docker/issues/191)) ([3dceabe](https://github.com/TzuH-Hsu/garm-provider-docker/commit/3dceabe1939965d62581aecb13aeaaa75bc2a439))
+
 ## [0.4.0] - 2026-12-27
 
 **Before you upgrade:**
