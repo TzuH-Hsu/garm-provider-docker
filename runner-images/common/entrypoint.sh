@@ -1,39 +1,27 @@
 #!/usr/bin/env bash
 # entrypoint.sh - garm-provider-docker runner image entrypoint.
 #
-# Replaces the myoung34/github-runner base image's own config.sh-based
-# entrypoint entirely (ADR-002). This script never fetches JIT config or a
-# registration token itself: the provider fetches those out-of-band and
-# streams them into this container's memory-backed tmpfs (/run/garm) via a
-# `docker exec`-run `tar -x` after start (ADR-002). The contract
-# implemented here is:
+# Replaces the entrypoint of the myoung34/github-runner base image (ADR-002).
+# It never fetches the JIT config or a registration token: the provider writes
+# them into this container's tmpfs (/run/garm) after start, with `tar -x` run
+# through `docker exec`. The entrypoint then:
 #
-#   1. Wait for the provider's atomic delivery marker (/run/garm/.delivered).
-#   2. In DinD modes (DOCKER_HOST set), wait for the Docker daemon to answer,
-#      independently of and concurrently with step 1.
-#   3. Install the credentials and exec the runner:
-#      - JIT: symlink the tmpfs files into the install dir and exec run.sh
-#        directly (no config.sh, no --jitconfig). All JIT files are delivered
-#        up front, so the symlinks are never dangling.
-#      - non-JIT: read the registration token and delete its tmpfs file at once,
-#        then run config.sh (as the runner user via gosu) to register,
-#        letting it write .runner/.credentials/.credentials_rsaparams into the
-#        install dir normally; THEN, only after config.sh SUCCEEDS, move those
-#        files onto the tmpfs and replace them with symlinks, so steady-state
-#        credentials are tmpfs-resident. This is a post-config move, NOT a
-#        pre-link: the real .NET runner's `Runner.Listener configure` reads
-#        .credentials in its startup HostContext constructor, so a symlink
-#        pre-created before config.sh — whose tmpfs target does not exist yet
-#        in non-JIT mode (only registration-token is delivered) — makes that
-#        read fail (FileNotFoundException, exit 134) BEFORE registration. A
-#        scrub-on-failure trap guards the phase so no failure path leaves
-#        credentials on the writable layer.
+#   1. waits for the provider's delivery marker (/run/garm/.delivered);
+#   2. in DinD modes (DOCKER_HOST set), waits at the same time for the Docker
+#      daemon to answer;
+#   3. installs the credentials and execs the runner:
+#      - JIT: symlinks the tmpfs files into the install dir and execs run.sh,
+#        without config.sh or --jitconfig.
+#      - non-JIT: reads the registration token, deletes its file, registers with
+#        config.sh as the runner user, and then moves the credential files that
+#        config.sh wrote onto the tmpfs, leaving symlinks. They cannot be linked
+#        beforehand: the runner reads .credentials when config.sh starts, and a
+#        link without a target makes it exit before it registers.
 #
-# With JIT, credentials never land on the container's disk-backed writable
-# layer: they stay on the memory-backed tmpfs, reached from the install dir only
-# through symlinks (ADR-002). Without JIT they are on the writable layer from
-# config.sh until the move, and a SIGKILL in between leaves them there. The host
-# can swap tmpfs pages out. Never echo/log credential file contents.
+# With JIT, credentials never reach the container's disk-backed writable layer
+# (ADR-002). Without JIT they are on it from config.sh until the move. A failure
+# or a HUP, INT or TERM in between removes them; a SIGKILL leaves them there. The
+# host can swap tmpfs pages out. Never log the contents of a credential file.
 
 set -euo pipefail
 
@@ -41,10 +29,8 @@ readonly CRED_DIR="/run/garm"
 readonly RUNNER_DIR="/actions-runner"
 readonly RUNNER_USER="runner"
 
-# ReadyMarker: the provider writes this file as the LAST entry of the
-# credential tar, so it appears only once every credential file is fully
-# delivered (ADR-002). Waiting for it — instead of the individual files —
-# means this entrypoint never observes a partial credential set.
+# The provider writes this file as the last entry of the credential tar, so once
+# it exists every credential file is complete (ADR-002).
 readonly READY_MARKER=".delivered"
 
 # The non-JIT registration token file the provider delivers into CRED_DIR (keep
@@ -59,10 +45,8 @@ readonly CA_INSTALL_DIR="/usr/local/share/ca-certificates/garm"
 
 readonly CRED_WAIT_SECONDS="${GARM_CRED_WAIT_SECONDS:-120}"
 readonly DOCKER_WAIT_SECONDS="${WAIT_FOR_DOCKER_SECONDS:-120}"
-# The externals seed can copy ~380MB on a cold volume (the provider bounds its own
-# seed at 10 min), so this consumer-side wait is generous headroom over that while
-# still bounding a wedged seed. On the common warm path the marker is already
-# present and the wait returns immediately.
+# The first seed of the externals volume can copy about 380 MB. The provider limits
+# its own seed to 10 minutes, and so does this wait.
 readonly EXTERNALS_WAIT_SECONDS="${GARM_EXTERNALS_WAIT_SECONDS:-600}"
 readonly POLL_INTERVAL_SECONDS=1
 
@@ -123,37 +107,25 @@ wait_for_docker_ready() {
   return 0
 }
 
-# require_gosu fails CLOSED: if gosu is not on PATH we cannot drop privileges,
-# so we refuse to run rather than silently continue as root (ADR-002).
+# require_gosu stops the runner when gosu is missing: without it the entrypoint
+# cannot drop root (ADR-002).
 require_gosu() {
   command -v gosu >/dev/null 2>&1 && return 0
   fail "gosu is required to drop privileges to ${RUNNER_USER} but was not found on PATH; refusing to run as root (set RUN_AS_ROOT=true to override deliberately)"
 }
 
-# ensure_docker_socket_group makes the unprivileged runner user able to reach
-# the shared DinD daemon socket. In DinD modes the provider launches the
-# sidecar's dockerd with `--group ${DOCKER_SOCK_GID}`, so /run/docker.sock is
-# group-owned by that GID and group-writable. gosu re-derives the runner's
-# supplementary groups from /etc/group when it drops privileges, so the runner
-# user must be a MEMBER of a group with that GID here (the container's
-# HostConfig.GroupAdd alone does not survive gosu's initgroups) — otherwise a
-# `docker` call as the runner user is permission-denied. No-op when
-# DOCKER_SOCK_GID is unset (none mode). Fails CLOSED in DinD mode: without the
-# membership the runner cannot use Docker at all, which the job needs.
+# ensure_docker_socket_group lets the runner user reach the DinD daemon's socket,
+# which the sidecar's dockerd creates group-writable for DOCKER_SOCK_GID. The user
+# needs a group with that GID in /etc/group: gosu takes the supplementary groups
+# from there and drops the ones the container was started with (GroupAdd). No-op
+# when DOCKER_SOCK_GID is unset (none mode). A failure of groupadd or usermod stops
+# the runner, because its jobs could not use Docker.
 ensure_docker_socket_group() {
   local gid="${DOCKER_SOCK_GID:-}"
   [[ -z "${gid}" ]] && return 0
 
-  # Looking up the group is CONTROL FLOW, not an error condition: on a clean
-  # image no group owns this GID (the NORMAL case), so getent exits non-zero.
-  # Under `set -euo pipefail` (line 35) an un-guarded `grp="$(getent … | cut …)"`
-  # assignment would abort the whole entrypoint here — before the groupadd branch
-  # below ever runs. Suppress getent's diagnostics and neutralize the
-  # pipeline's exit status with `|| true`, so a missing group yields an empty
-  # `grp` and we fall through to CREATE it, while a pre-existing group (custom
-  # image already owning this GID) is REUSED by name — acceptable for socket
-  # access. groupadd/usermod remain fail-closed: a genuine failure of either
-  # still aborts, because without the membership the runner cannot use Docker.
+  # No group with this GID is the normal case, so a failed lookup must not end the
+  # script. A group that a custom image already has for the GID is reused.
   local grp
   grp="$(getent group "${gid}" 2>/dev/null | cut -d: -f1 || true)"
   if [[ -z "${grp}" ]]; then
@@ -207,9 +179,8 @@ install_ca_bundle() {
   fi
 }
 
-# Step 2: Docker readiness, DinD modes only. Independent of, and run
-# concurrently with, step 1 (ADR-001, ADR-002) - skipped entirely when
-# DOCKER_HOST is unset (none mode).
+# Step 2: Docker readiness, in DinD modes only. Runs at the same time as step 1
+# (ADR-001, ADR-002).
 maybe_wait_for_docker() {
   if [[ -z "${DOCKER_HOST:-}" ]]; then
     log "DOCKER_HOST unset (none mode): skipping Docker readiness wait"
@@ -221,18 +192,12 @@ maybe_wait_for_docker() {
     || fail "timed out waiting for Docker daemon readiness at ${DOCKER_HOST}"
 }
 
-# wait_for_externals_seeded is the CONSUMER-side externals seed gate (ADR-003):
-# it blocks until the seed-completion marker (GARM_EXTERNALS_SEEDED_MARKER, set by
-# the provider ONLY when an externals cache is mounted) exists in the read-only
-# externals mount, bounded by $EXTERNALS_WAIT_SECONDS. The provider seeds the
-# externals volume under an in-volume flock and writes the atomic `.garm-seeded`
-# marker LAST, so the marker's presence proves the tree is fully populated — and the
-# flock guarantees the marker EVENTUALLY appears even if a peer/GC reincarnated the
-# volume in the provider's unpin→runner-pin gap. Waiting here, at the point of use,
-# makes a half-seeded start IMPOSSIBLE regardless of provider-side pin timing — the
-# robust backstop the provider-side seed alone cannot guarantee. No-op when the env
-# is unset (cache disabled / no externals mount). Fails CLOSED on timeout so a
-# never-seeded externals tree never runs the runner against empty Node runtimes.
+# wait_for_externals_seeded waits until the provider has filled the shared externals
+# volume (ADR-003). The provider writes the marker last, under a lock in the volume,
+# so a tree with a marker is complete. The wait is needed although the provider seeds
+# the volume before it creates the runner: the volume can be removed and created again
+# in between. No-op when GARM_EXTERNALS_SEEDED_MARKER is unset (no externals cache).
+# Fails on timeout, because the runner cannot work with a partial Node tree.
 wait_for_externals_seeded() {
   local marker="${GARM_EXTERNALS_SEEDED_MARKER:-}"
   [[ -z "${marker}" ]] && return 0
@@ -270,15 +235,10 @@ run_concurrent_waits() {
   return 0
 }
 
-# prepare_diag ensures the mounted diagnostic-logs directory (GARM_DIAG_DIR, set
-# by the provider ONLY when a persistent diag-logs volume is mounted, ADR-003)
-# exists and is owned by the runner user before privileges are dropped: a fresh
-# named volume mounts root-owned, so without this the unprivileged runner could
-# not write its _diag logs into it. This is DIRECTORY SETUP only — retention and
-# pruning are enforced provider-side, out of band, NEVER in this untrusted
-# entrypoint (ADR-003). The chown is non-recursive: logs from prior jobs are
-# already runner-owned, and recursing a full log history every job would be
-# needless. No-op when GARM_DIAG_DIR is unset (cache disabled or ineligible).
+# prepare_diag gives the runner user the diagnostic-logs volume (GARM_DIAG_DIR, set
+# only when one is mounted, ADR-003), because a new volume is owned by root. The chown
+# is not recursive: older logs already belong to the runner. Old logs are pruned by the
+# provider, never here.
 prepare_diag() {
   local dir="${GARM_DIAG_DIR:-}"
   [[ -z "${dir}" ]] && return 0
@@ -287,20 +247,11 @@ prepare_diag() {
   log "prepared diagnostic-logs dir ${dir} (owned by ${RUNNER_USER})"
 }
 
-# prepare_cache_dirs ensures the mounted persistent-cache directories exist and
-# are owned by the runner user BEFORE privileges are dropped (ADR-003). A
-# fresh named volume mounts ROOT-owned 0755 whenever its target path is absent
-# from the image (Moby copies image ownership onto an empty volume only when the
-# path already exists), so without this a real `pnpm install` as the unprivileged
-# runner (uid 1001) fails EACCES on the pnpm store. It is driven by the env the
-# provider sets — npm_config_store_dir (the pnpm store, set ONLY when a persistent
-# store volume is actually mounted) and RUNNER_TOOL_CACHE (the toolcache) — so it
-# honors the OPERATOR-CONFIGURED store path, not a hardcoded one. This is
-# directory OWNERSHIP setup only; retention/pruning is never done in this
-# untrusted entrypoint (ADR-003). The chown is non-recursive: a fresh volume
-# is empty and a warm one's contents are already runner-owned from prior jobs, so
-# recursing a full cache every job would be needless. No-op for any dir whose env
-# is unset (cache disabled or ineligible).
+# prepare_cache_dirs gives the runner user the pnpm store (npm_config_store_dir) and
+# the toolcache (RUNNER_TOOL_CACHE), each skipped when its variable is unset (ADR-003).
+# A new volume is owned by root when the image has no directory at its path, and
+# `pnpm install` would then fail with EACCES. The chown is not recursive: the contents
+# of a used volume already belong to the runner. Old entries are never pruned here.
 prepare_cache_dirs() {
   local dir
   for dir in "${npm_config_store_dir:-}" "${RUNNER_TOOL_CACHE:-}"; do
@@ -311,16 +262,14 @@ prepare_cache_dirs() {
   done
 }
 
-# prepare_dep_cache owns the dependency cache mount point (GARM_DEP_CACHE_DIR, set
-# by the provider ONLY when a deps volume is mounted, ADR-008) as the runner user.
-# Unlike the caches above, every job of the repository can write this volume, so
-# root touches only the mount root: it checks that the path is a directory and a
-# mount point and chowns that one directory, not recursively and not following a
-# symlink. It never creates, follows or repairs anything inside the volume; the
-# job-started pre-check (hooks/dep-cache.sh) creates the tool directories as the
-# runner user and redirects a tool whose directory is damaged. A path that fails a
-# check is left alone and logged, and the runner still starts: the pre-check then
-# redirects the tools. No-op when GARM_DEP_CACHE_DIR is unset.
+# prepare_dep_cache gives the runner user the dependency cache mount point
+# (GARM_DEP_CACHE_DIR, set only when a deps volume is mounted, ADR-008). Every job of
+# the repository can write this volume, so root touches only the mount point: it
+# checks that the path is a directory and a mount point and chowns that directory
+# alone, without following a symlink. It never creates, follows or repairs anything
+# inside. The job-started pre-check (hooks/dep-cache.sh) creates the tool directories
+# as the runner user and redirects a tool whose directory is damaged, so a path that
+# fails a check here is logged and left alone, and the runner still starts.
 prepare_dep_cache() {
   local dir="${GARM_DEP_CACHE_DIR:-}"
   [[ -z "${dir}" ]] && return 0
@@ -363,14 +312,12 @@ dep_cache_conf_content() {
   printf '%s\n' "${DEP_CACHE_CONF_HEADER}" "${lines[@]}"
 }
 
-# write_dep_cache_conf writes the dependency cache settings to DEP_CACHE_CONF for the
-# job-started trust gate, on every runner, with or without a dependency cache. The
-# gate reads the file and never the environment, which a job's workflow must not be
-# able to steer; the file is written here, as root, before the runner starts, so no
-# job can have touched it, and it is root-owned and read-only, in a root-owned
-# directory, so no job can change it. The replacement is atomic. Fails CLOSED: the
-# hooks end every job of a runner without a valid file, so a runner that cannot
-# write it never starts.
+# write_dep_cache_conf writes DEP_CACHE_CONF for the job-started trust gate, on every
+# runner, with or without a dependency cache. The gate reads this file and never the
+# environment, which a workflow could steer. The file is written before the runner
+# starts and is root-owned and read-only in a root-owned directory, so no job can
+# change it. The replacement is atomic. A failure stops the runner: the hooks would end
+# every one of its jobs anyway.
 write_dep_cache_conf() {
   local dir="${DEP_CACHE_CONF%/*}" content tmp
   content="$(dep_cache_conf_content)" \
@@ -413,14 +360,10 @@ refuse_replaced_hook() {
   esac
 }
 
-# raise_nofile_soft_limit lifts the open-file soft limit (RLIMIT_NOFILE) toward
-# NOFILE_SOFT_TARGET while still root. Docker starts containers with a 1024 soft
-# limit (the hard limit is typically 524288), far below the ~65536 a GitHub-hosted
-# runner gives a job, and bundlers, test runners and watchers routinely exceed
-# 1024. Raising the SOFT limit needs no privilege and never goes past the hard
-# cap; gosu keeps rlimits across the privilege drop, so run.sh and every job step
-# inherit it. The target is clamped to the hard limit. This is best effort and
-# must never keep a runner from starting: any failure is logged and ignored.
+# raise_nofile_soft_limit raises the open-file soft limit to NOFILE_SOFT_TARGET, or to
+# the hard limit when that is lower. Docker's usual soft limit of 1024 is too low for
+# many bundlers, test runners and file watchers. gosu keeps the limit, so run.sh and
+# every job step inherit it. A failure is logged and ignored.
 raise_nofile_soft_limit() {
   local soft hard target
   soft="$(ulimit -Sn)"
@@ -480,14 +423,9 @@ default_uv_cache_dir() {
   export UV_CACHE_DIR
 }
 
-# install_jit_credentials points the runner install dir at the provider-
-# delivered credential files via SYMLINKS. The credential files themselves
-# stay resident on the memory-backed tmpfs — only the symlinks live on the
-# container's writable layer, so this path never writes a credential there
-# (ADR-002). No config.sh, no --jitconfig. run.sh reads .runner /
-# .credentials / .credentials_rsaparams and follows the symlinks; the tmpfs
-# files are owned by (and readable by) the runner user the provider's delivery
-# exec created them as.
+# install_jit_credentials links the delivered credential files into the install dir. The
+# files stay on the tmpfs, owned by the runner user, and only the links are on the
+# writable layer (ADR-002).
 install_jit_credentials() {
   log "linking JIT credential files from ${CRED_DIR} into ${RUNNER_DIR}"
   ln -sfn "${CRED_DIR}/runner" "${RUNNER_DIR}/.runner"
@@ -515,12 +453,9 @@ build_non_jit_url() {
   fi
 }
 
-# own_runner_dir_as_runner chowns the install dir's top-level entries, skipping
-# the large image-shipped bin/externals trees that already ship runner-owned
-# (mirrors the base image's own optimization: recursing over those defeats
-# overlay copy-up performance for no ownership benefit). It runs before
-# config.sh so the runner user (via gosu) can write .runner/.credentials* into
-# the install dir.
+# own_runner_dir_as_runner lets config.sh write .runner and .credentials* as the runner
+# user. It skips bin and externals: they are large, already belong to the runner, and a
+# recursive chown would copy them into the writable layer.
 own_runner_dir_as_runner() {
   chown "${RUNNER_USER}:${RUNNER_USER}" "${RUNNER_DIR}"
   find "${RUNNER_DIR}" -mindepth 1 -maxdepth 1 \
@@ -528,11 +463,9 @@ own_runner_dir_as_runner() {
     -exec chown -R "${RUNNER_USER}:${RUNNER_USER}" {} +
 }
 
-# run_config_sh runs config.sh with privilege handling that satisfies the base
-# runner's own root guard (ADR-002): by default it drops to the runner user
-# via gosu (config.sh refuses to run as root without RUNNER_ALLOW_RUNASROOT);
-# only when RUN_AS_ROOT=true is set deliberately does it run as root with
-# RUNNER_ALLOW_RUNASROOT=1. Fails CLOSED when gosu is missing.
+# run_config_sh runs config.sh as the runner user through gosu. Only with
+# RUN_AS_ROOT=true does it run as root, with RUNNER_ALLOW_RUNASROOT=1, which config.sh
+# requires for that (ADR-002).
 #
 # The first argument is the registration token; the rest go to config.sh. The
 # token is set in the environment of that command and its children, where the
@@ -541,16 +474,8 @@ own_runner_dir_as_runner() {
 # user of the Docker host can read a process's command line, but only root and a
 # user with the same UID and GID can read its environment.
 #
-# config.sh runs BACKGROUNDED, with the function then `wait`-ing on it,
-# rather than as a plain foreground command — deliberately: bash only acts on
-# a trapped signal (the HUP/INT/TERM traps install_non_jit_registration sets
-# around this call) once it regains control between commands. A signal
-# arriving while bash is synchronously blocked on a *foreground* child is not
-# acted on until that child exits on its own; `wait` is the one bash builtin
-# that IS interrupted immediately by a trapped signal, returning early so the
-# trap runs promptly instead of only after config.sh finishes (verified
-# empirically against bash 3.2 and 5.3 — this is not version-specific).
-# `wait`'s own exit status becomes run_config_sh's return value unchanged.
+# config.sh runs in the background because bash runs a trap during `wait`, but not
+# until a foreground child has ended.
 run_config_sh() {
   local token="$1" pid
   shift
@@ -567,27 +492,10 @@ run_config_sh() {
   wait "${pid}"
 }
 
-# move_non_jit_credentials_to_tmpfs relocates the .runner/.credentials/
-# .credentials_rsaparams that config.sh generated on the disk-backed writable
-# layer onto the memory-backed tmpfs, replacing each with a symlink pointing at
-# its tmpfs bare-name target (exactly like install_jit_credentials's steady
-# state). It runs ONLY after config.sh SUCCEEDS, so at steady state the non-JIT
-# credentials live only on tmpfs (ADR-002), reached from the install dir
-# through symlinks.
-#
-# This is deliberately a post-config move rather than a pre-config symlink: the
-# real .NET runner's `Runner.Listener configure` reads .credentials in its
-# startup HostContext constructor, so a symlink pre-created before config.sh —
-# whose tmpfs target does not exist yet in non-JIT mode (only registration-token
-# is delivered; .credentials is CREATED by config.sh during registration) —
-# makes that read fail (FileNotFoundException, exit 134) BEFORE registration
-# runs (verified against the real runner on a live daemon).
-#
-# The move runs as root (the entrypoint has not dropped privileges yet), so it
-# can write into the runner-owned, mode-0700 tmpfs; config.sh generated the
-# files as the runner user, and mv preserves that ownership, so the runner can
-# still read them through the symlinks after run.sh drops to it. The per-file
-# guard tolerates a runner that (for any scope) did not emit one of the files.
+# move_non_jit_credentials_to_tmpfs moves the credential files that config.sh wrote onto
+# the tmpfs and leaves symlinks, as in install_jit_credentials. The file header says why
+# they are not linked before config.sh. It runs as root, and mv keeps the runner user as
+# the owner, so the runner can read them. A file that config.sh did not write is skipped.
 move_non_jit_credentials_to_tmpfs() {
   local f bare
   for f in .runner .credentials .credentials_rsaparams; do
@@ -600,15 +508,9 @@ move_non_jit_credentials_to_tmpfs() {
   done
 }
 
-# scrub_non_jit_credentials unconditionally removes the credential-pattern
-# files — the dotted install-dir names AND their tmpfs bare-name
-# counterparts — so no failure path leaves credentials on the container's
-# disk-backed writable layer (ADR-002). It also removes the registration token
-# file. The normal path has already deleted that file right after reading it, so
-# this only matters when a failure or signal arrives before the read completes,
-# or when the removal itself failed. Shared by the EXIT-trap and signal-trap
-# handlers below, which are its only callers and are armed before the token is
-# read.
+# scrub_non_jit_credentials removes the credential files, in the install dir and on the
+# tmpfs, and the registration token file, which is still there when the failure came
+# before it was read and deleted. Only the two trap handlers below call it.
 scrub_non_jit_credentials() {
   local f
   for f in .runner .credentials .credentials_rsaparams; do
@@ -618,18 +520,12 @@ scrub_non_jit_credentials() {
   rm -f "${CRED_DIR}/${REGISTRATION_TOKEN_FILE}"
 }
 
-# scrub_non_jit_credentials_on_failure is the EXIT-trap belt-and-braces for the
-# non-JIT registration phase: if reading the token or running config.sh fails, it
-# removes any credential-pattern files and the registration token so no failure
-# path leaves credentials on the container's disk-backed writable layer
-# (ADR-002). It preserves the triggering exit code so a failed registration
-# still exits non-zero for GARM.
+# scrub_non_jit_credentials_on_failure is the EXIT trap of the non-JIT registration. It
+# keeps the exit status, so GARM sees a failed registration as failed.
 #
-# This does NOT cover an unhandled TERM/INT/HUP: bash only runs the EXIT trap
-# on normal exit (including the `exit` builtin), never when the process is
-# killed by a signal it has no trap for — that terminates the shell
-# immediately (exit 143/130/129) without running EXIT-trap commands at all.
-# scrub_non_jit_credentials_on_signal below covers that case explicitly.
+# It is not enough for a signal. Bash runs the EXIT trap then too, but $? is the status
+# of the last command, which can be 0, and this function would remove nothing. The
+# handler below gives a signal a defined scrub, log line and exit status.
 scrub_non_jit_credentials_on_failure() {
   local code=$?
   if (( code == 0 )); then
@@ -640,14 +536,9 @@ scrub_non_jit_credentials_on_failure() {
   return "${code}"
 }
 
-# scrub_non_jit_credentials_on_signal is the HUP/INT/TERM-trap handler for the
-# non-JIT registration phase: it scrubs the same credential-pattern files as the
-# EXIT trap above, then exits with the conventional 128+signum status
-# (143/130/129) so the container's exit code still reports "killed by
-# signal" to GARM/the container runtime. It clears every trap this phase set
-# first, so the `exit` call below triggers the EXIT trap only once (as a
-# no-op — the scrub already ran) rather than re-running
-# scrub_non_jit_credentials_on_failure with a stale $?.
+# scrub_non_jit_credentials_on_signal is the HUP, INT and TERM trap of the non-JIT
+# registration. It exits with 128 plus the signal number, and clears the traps first so
+# that the EXIT trap does not run after it.
 scrub_non_jit_credentials_on_signal() {
   local signum="$1"
   trap - EXIT HUP INT TERM
@@ -656,45 +547,26 @@ scrub_non_jit_credentials_on_signal() {
   exit "$(( 128 + signum ))"
 }
 
-# install_non_jit_registration registers the runner with config.sh (as the
-# runner user via gosu by default, ADR-002), appending --disableupdate
-# unconditionally because the image is digest-managed (ADR-002). It reads the
-# registration token and DELETES its tmpfs file before anything else runs, so
-# the file is gone before any job runs: jobs run as the file's owner, and the
-# token would let one register further runners in the scope. The token then
-# lives only in a local, unexported shell variable and, while config.sh runs
-# (before any job starts), in config.sh's environment. config.sh writes
-# .runner/.credentials/.credentials_rsaparams into the install dir normally;
-# ONLY after it SUCCEEDS are those files moved onto the tmpfs and replaced with
-# symlinks (move_non_jit_credentials_to_tmpfs), so steady-state credentials are
-# tmpfs-resident. The credentials are deliberately NOT pre-linked before
-# config.sh: the real runner's configure step reads .credentials in its startup
-# constructor and a dangling pre-created symlink (its tmpfs target is not
-# delivered in non-JIT mode) crashes it before registration. The whole phase,
-# including the token read, is guarded by an EXIT trap plus HUP/INT/TERM traps
-# so no failure path — including an unhandled signal — leaves credentials or the
-# token behind.
+# install_non_jit_registration registers the runner with config.sh, always with
+# --disableupdate, because the image is managed by digest (ADR-002). It deletes the
+# token file before anything else runs: jobs run as the file's owner, and the token can
+# register further runners in the scope. After that the token is only in an unexported
+# shell variable and, while config.sh runs, in the environment of config.sh.
 install_non_jit_registration() {
   # Declared apart from their assignments so a failing $(...) is handled
   # explicitly below, instead of aborting under `set -e` without a message.
   local token url
   local token_file="${CRED_DIR}/${REGISTRATION_TOKEN_FILE}"
 
-  # Scrub credential-pattern files and the registration token from the writable
-  # layer (and tmpfs) if anything below fails, or if the container receives
-  # HUP/INT/TERM (an unhandled signal would otherwise bypass the EXIT trap
-  # entirely — see scrub_non_jit_credentials_on_signal above), then clear every
-  # trap on success so the tmpfs-resident credentials are kept. Armed before the
-  # token is read so a failure or signal between the read and the removal still
-  # removes the token.
+  # Set before the token is read, so that a failure or signal between the read and the
+  # removal still removes it. Cleared after the move, which keeps the credentials.
   trap scrub_non_jit_credentials_on_failure EXIT
   trap 'scrub_non_jit_credentials_on_signal 1' HUP
   trap 'scrub_non_jit_credentials_on_signal 2' INT
   trap 'scrub_non_jit_credentials_on_signal 15' TERM
 
-  # Read the token, then delete its file before the URL, the arguments or
-  # config.sh. Fails CLOSED: a missing, unreadable or empty token, or a file that
-  # cannot be removed, stops the runner here instead of leaving the token for jobs.
+  # A missing, unreadable or empty token, or a file that cannot be removed, stops the
+  # runner, so that no job can find the token.
   [[ -f "${token_file}" ]] \
     || fail "registration token ${token_file} is missing"
   token="$(cat "${token_file}")" \
@@ -722,18 +594,14 @@ install_non_jit_registration() {
 
   log "registering runner via config.sh (non-JIT)"
   run_config_sh "${token}" "${args[@]}"
-  # config.sh SUCCEEDED (set -e would have exited into the EXIT-trap scrub
-  # otherwise): relocate the generated credentials onto the tmpfs and symlink
-  # them, so steady-state credentials are tmpfs-resident like the JIT path.
   move_non_jit_credentials_to_tmpfs
   trap - EXIT HUP INT TERM
 
   prepare_workdir
 }
 
-# exec_as_runner drops root via gosu (mirroring the base image's own
-# convention) unless RUN_AS_ROOT=true, then execs the runner in the foreground
-# so it receives signals directly. Fails CLOSED when gosu is missing.
+# exec_as_runner drops root through gosu, unless RUN_AS_ROOT=true, and execs the runner,
+# so that it receives signals directly.
 exec_as_runner() {
   if [[ "${RUN_AS_ROOT:-false}" == "true" ]]; then
     log "RUN_AS_ROOT=true: running as $(id -un)"
@@ -753,32 +621,15 @@ main() {
   # Trust the CA bundle set in GARM before anything connects to GitHub.
   install_ca_bundle
 
-  # Raise the open-file soft limit while still root, so run.sh and the jobs it
-  # spawns inherit it across the gosu drop. Best effort; never fails the runner.
+  # Before root is dropped: the runner inherits the limit, and the rest needs root.
   raise_nofile_soft_limit
-
-  # DinD modes: make the runner user a member of the DinD socket group before
-  # dropping privileges, so `docker` works as the unprivileged runner.
   ensure_docker_socket_group
-
-  # Own the mounted diagnostic-logs dir (if any) so the unprivileged runner
-  # can write into the persistent diag volume (ADR-003; no-op when unset).
   prepare_diag
-
-  # Own the mounted pnpm store / toolcache dirs (if any) so the unprivileged
-  # runner can write into a fresh, root-owned persistent-cache volume (ADR-003;
-  # no-op when the corresponding env is unset).
   prepare_cache_dirs
-
-  # Own the dependency cache mount point (if any); nothing inside it (ADR-008).
   prepare_dep_cache
 
-  # Refuse to start a runner whose .env replaces the hook with the trust gate
-  # (ADR-008). No-op when GARM_DEP_CACHE_DIR is unset.
+  # Both must come before the runner, and so any job, starts (ADR-008).
   refuse_replaced_hook "${RUNNER_DIR}/.env"
-
-  # Write the settings the dependency cache trust gate reads, root-owned and
-  # read-only, before the runner (and so any job) starts (ADR-008).
   write_dep_cache_conf
 
   if [[ "${JIT_CONFIG_ENABLED:-false}" == "true" ]]; then
@@ -789,21 +640,13 @@ main() {
 
   default_uv_cache_dir
 
-  # Consumer-side externals seed gate: block until the read-only externals
-  # cache is fully seeded (ADR-003) before launching run.sh, which executes the
-  # Node runtimes THROUGH that mount. No-op when no externals cache is mounted.
+  # run.sh starts Node from this volume.
   wait_for_externals_seeded
 
   exec_as_runner ./run.sh
 }
 
-# Run main only when EXECUTED directly (the container's ENTRYPOINT), not when
-# SOURCED. Sourcing loads the functions without running the full flow, so the
-# live non-root verification harness (internal/verify) can invoke the REAL
-# ensure_docker_socket_group under this file's own `set -euo pipefail` — proving
-# the group setup against the production code verbatim rather than a
-# re-implementation. In the production container ${BASH_SOURCE[0]} == ${0} ==
-# /entrypoint.sh, so main runs exactly as before.
+# Tests source this file to call single functions.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   main "$@"
 fi

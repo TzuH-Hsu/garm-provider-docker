@@ -26,61 +26,44 @@
 # printed escaped inside an annotation, so a check cannot start a workflow
 # command (::set-env, ::add-mask, ...) of its own.
 #
-# GARM_JOB_HOOKS selects what damage does. The provider sets it from the
-# job_hooks setting (provider config, overridable per pool in extra_specs); an
-# image built on this one may also set it directly:
-#   fail   (default) the annotation is an error, and the hook exits 1 after all
-#          checks ran: "Set up runner" fails and the job is red instead of falsely
-#          green. The runner skips the job's steps, except those whose condition
-#          holds after a failure: if: always() or failure(), and the pre: scripts
-#          of actions. That is enough here, because damage is no security matter;
-#          the dependency cache trust gate below does not rely on it.
+# GARM_JOB_HOOKS selects what damage does. The provider sets it from the job_hooks
+# setting (provider config, overridable per pool in extra_specs); an image built on
+# this one may also set it directly:
+#   fail   (default) the annotation is an error, and the hook exits 1 after all checks
+#          ran. The runner then skips the job's steps, except those whose condition
+#          holds after a failure (if: always() or failure()) and the pre: scripts of
+#          actions. That is enough for damage; the trust gate below does not rely on it.
 #   warn   the annotation is a warning, and the hook exits 0.
 #   off    run nothing.
-# An unset or empty value means fail. An unknown value also means fail, with
-# a warning that names it: the checks guard against silent false greens, so a
-# typo such as "wran" must not quietly switch them off, and it fails only a
-# job whose state really is damaged.
+# Unset or empty means fail. So does an unknown value, with a warning that names it, so
+# that a typo cannot switch the checks off.
 #
 # Each check gets CHECK_TIMEOUT_SECONDS, so a stuck check cannot hold the job.
 
 set -u
 
-# The dependency cache trust gate and pre-check (dep-cache.sh, ADR-008) also run
-# whatever GARM_JOB_HOOKS says: an untrusted job must not run on a cache the
-# repository's trusted jobs share because the checks are off, and the pre-check
-# creates the cache directories as the runner user. It is the one hook that keeps
-# GITHUB_ENV, to point a damaged tool at a job-local directory.
+# The dependency cache trust gate and pre-check (dep-cache.sh, ADR-008 "Trust gate")
+# run whatever GARM_JOB_HOOKS says. The gate is active when the settings file names a
+# mount point, its tier is not "untrusted" and its untrusted mode is not "allow". The
+# job then runs only when "dep-cache.sh gate" exits 0; any other status, a timeout or a
+# missing dep-cache.sh refuses it. A missing or malformed settings file refuses every
+# job, because nothing else tells whether there is a gate.
 #
-# Whether the gate is active comes from the root-owned settings file the entrypoint
-# wrote before the runner started (read_dep_cache_conf below), never from the
-# environment. A missing, unreadable or malformed file refuses the job at once with
-# one fixed annotation, whether or not the runner has a dependency cache: without
-# the file nothing can tell. The gate is active when the file names a mount point
-# and neither its tier is "untrusted" nor its untrusted mode "allow", the rule
-# dep-cache.sh applies. While it is, the job runs only when "dep-cache.sh gate" exits
-# 0: exit 20 (untrusted), a timeout, a crash, any other status and a missing
-# dep-cache.sh all refuse the job with one annotation from a fixed template, before
-# any drop-in runs. The reason in it is rebuilt from a fixed set.
-#
-# Refusing a job takes more than a non-zero exit. The runner treats this hook as an
-# ordinary step: after it fails, the runner still runs every step whose condition
-# holds, such as if: always(), and the pre: scripts of actions, on the mounted
-# volume. So the hook does not let the runner decide:
-#   1. Before anything else it stops (SIGSTOP) the process that runs the job's steps,
-#      Runner.Worker. From then on, a hook that dies, whatever kills it, leaves a job
-#      that hangs and not one that goes on. That includes the kernel's OOM killer,
-#      for which the runner makes the hook a likelier victim than the Worker, and
-#      after which no trap runs. Until then a hook that dies fails open, so nothing
-#      that the stop does not need may stand in front of it.
-#   2. When the gate has let the job pass, and slot-trust.sh has removed its key, the
-#      hook continues the Worker (SIGCONT).
-#   3. When it does not, the hook kills the Worker (SIGKILL), which also works on a
-#      stopped process, and returns only once it is dead.
-# Steps 1 and 3 use only what bash does itself, because no process can be started when
-# memory or PIDs have run out, and bash ends a script at the first fork that fails.
-# The Worker reads this hook's output, so the hook prints nothing while it is stopped.
-# A runner whose settings say it has no gate never has its Worker stopped.
+# A failed hook alone does not refuse a job: the runner still runs if: always() steps
+# and the pre: scripts of actions, on the mounted volume. So the hook stops (SIGSTOP)
+# Runner.Worker, the process that runs the steps, continues it (SIGCONT) when the gate
+# and slot-trust.sh are done, and kills it (SIGKILL) when the job is refused. Rules for
+# a change here:
+#   - Put nothing in front of the stop that it does not need. Until the stop, a hook
+#     that dies lets the job go on; after it, the job hangs, even when the OOM killer
+#     ends the hook and no trap runs.
+#   - Stop and kill with bash builtins only. No process can be started when memory or
+#     PIDs have run out, and bash ends a script at the first fork that fails.
+#   - Print nothing while the Worker is stopped: it reads this hook's output.
+#   - Take the gate's settings only from the root-owned file the entrypoint wrote, never
+#     from the environment.
+#   - Build every annotation of the gate from fixed text, never from output.
+# The Worker is not stopped when the settings file says that there is no gate.
 # --- dep-cache.conf reader: keep identical in job-started.sh and dep-cache.sh ---
 # The runner entrypoint, as root and before the runner starts, writes the
 # provider's dependency cache settings to DEP_CACHE_CONF (ADR-008, Amendments):
@@ -396,14 +379,12 @@ if [ -n "$conf_dir" ] && [ "$conf_tier" != untrusted ] && [ "$conf_mode" != allo
   fi
 fi
 
-# The DinD image cache's trust attestation (slot-trust.sh, ADR-006) runs
-# whatever GARM_JOB_HOOKS says: job_hooks governs the damage checks, and a slot
-# whose job wrote no attestation is wiped. It removes the request that holds the job's
-# key, which no step may read, so the Worker is continued only after it. The gate has let
-# the job pass by now, so nothing that goes wrong here refuses it: the status is ignored,
-# and if this script ends here, the runner decides about the job as it does after any
-# failed hook. Only the first line of the output is printed, once the Worker can read it,
-# and only with its fixed prefix, so it cannot start a workflow command.
+# The DinD image cache's trust attestation (slot-trust.sh, ADR-006) also runs whatever
+# GARM_JOB_HOOKS says: a slot whose job wrote no attestation is wiped. It removes the
+# request that holds the job's key, which no step may read, so the Worker continues only
+# after it. The gate has let the job pass, so a failure here does not refuse it. Only the
+# first line of the output is printed, once the Worker can read it, and only with its
+# fixed prefix, so it cannot start a workflow command.
 trap continue_runner EXIT
 trust_out=
 if [ -f "$hooks_dir/slot-trust.sh" ]; then

@@ -27,9 +27,8 @@ jobs:
     name: dockerverify (live Docker daemon)
     # Not ubuntu-slim: it has no Docker daemon (actions/runner-images#13541).
     runs-on: ubuntu-latest
-    # Backstop above the test steps' own timeouts. The last manual run on this
-    # runner type (amd64, 2026-11-17) passed in 12 minutes, 11m44s of it in
-    # internal/verify; the internal/provider tests were not part of that run.
+    # Backstop above the test steps' own timeouts. A normal run takes about
+    # 15 to 20 minutes.
     timeout-minutes: 45
     steps:
       - name: Checkout
