@@ -114,7 +114,7 @@ func (p *Provider) logStaleCaches(ctx context.Context, stale []topology.StaleCac
 	}
 	purgeCmd := fmt.Sprintf("docker volume prune -a --filter label=%s=true --filter label=%s=%s",
 		spec.LabelCache, spec.LabelControllerID, p.controllerID)
-	slog.InfoContext(ctx, "cache GC: cache volume(s) are stale/superseded/aged and eligible for operator pruning; NOT auto-deleted (ADR-003: opportunistic auto-GC of a volume is inherently TOCTOU/foreign-unsafe)",
+	slog.InfoContext(ctx, "cache GC: stale cache volumes are eligible for operator pruning; purge_command removes every unused cache volume of this controller, current ones included",
 		"resource", "cache-volume", "count", len(stale), "purge_command", purgeCmd, "stale_caches", strings.Join(parts, ", "))
 }
 
@@ -134,7 +134,7 @@ func (p *Provider) logUnprovableCacheCruft(ctx context.Context) int {
 	if len(shown) > cacheGCCruftLogMax {
 		shown = shown[:cacheGCCruftLogMax]
 	}
-	slog.InfoContext(ctx, "cache GC: cache-named volume(s) carry no managed cache labels (unlabeled auto-created replacements or foreign squatters); NOT deleting them (ADR-003: a volume that cannot be proved ours is never deleted) — an operator may reclaim disk manually if genuinely stale",
+	slog.InfoContext(ctx, "cache GC: found volumes with a cache name but without the provider's labels; the provider never removes them, remove them by hand if nothing uses them",
 		"resource", "cache-volume", "count", len(cruft), "cruft_volumes", strings.Join(shown, ", "))
 	return len(cruft)
 }

@@ -59,9 +59,9 @@ func seedDindSidecar(t *testing.T, fake *docker.FakeClient, instanceName, poolID
 }
 
 // TestResolveSelectsRunnerNotSidecar: with a DinD sidecar
-// present under the same instance name, a by-name Get resolves the RUNNER
+// present under the same instance name, a by-name Get resolves the runner
 // (never the sidecar, whatever order the daemon lists them in), and Delete
-// reaps the whole allocation — runner AND the lingering privileged sidecar.
+// reaps the whole allocation — runner and the lingering privileged sidecar.
 func TestResolveSelectsRunnerNotSidecar(t *testing.T) {
 	p, fake := newTestProvider(t)
 	// Sidecar exited, runner running: if resolution picked the sidecar, the
@@ -80,7 +80,7 @@ func TestResolveSelectsRunnerNotSidecar(t *testing.T) {
 		t.Errorf("ProviderID=%q, want the instance name job-1", inst.ProviderID)
 	}
 
-	// Delete reaps the whole allocation: runner AND the lingering sidecar.
+	// Delete reaps the whole allocation: runner and the lingering sidecar.
 	if err := p.DeleteInstance(context.Background(), "job-1"); err != nil {
 		t.Fatalf("DeleteInstance(job-1) returned unexpected error: %v", err)
 	}
@@ -92,19 +92,15 @@ func TestResolveSelectsRunnerNotSidecar(t *testing.T) {
 	}
 }
 
-// TestResolveByInstanceNameCollidingWithAnotherRunnerID: an
-// instance name that equals ANOTHER runner's container ID must resolve to the
-// runner that OWNS that instance name, not the id-colliding one — the exact
-// mis-resolution an inspect-by-ID-first resolver would produce.
+// TestResolveByInstanceNameCollidingWithAnotherRunnerID: an instance name that equals
+// another runner's container ID must resolve to the runner that owns the name. A
+// resolver that inspects by ID first would get this wrong.
 func TestResolveByInstanceNameCollidingWithAnotherRunnerID(t *testing.T) {
 	p, fake := newTestProvider(t)
-	// Runner X owns instance "alpha"; it is EXITED.
 	xID := seedRunner(t, fake, "alpha", "p1", "controller-abc", "exited")
-	// Runner Y's instance NAME is exactly X's container ID; it is RUNNING.
+	// Runner Y's instance name is X's container ID.
 	yID := seedRunner(t, fake, xID, "p1", "controller-abc", "running")
 
-	// Resolving by that colliding id/name must select Y (owner of the label),
-	// not X (whose container ID it happens to equal).
 	inst, err := p.GetInstance(context.Background(), xID)
 	if err != nil {
 		t.Fatalf("GetInstance(%q) returned unexpected error: %v", xID, err)
@@ -162,7 +158,7 @@ func TestResolveRawContainerIDNoLongerResolves(t *testing.T) {
 	p, fake := newTestProvider(t)
 	id := seedRunner(t, fake, "runner-a", "p1", "controller-abc", "running")
 
-	// The runner's own instance-name label is "runner-a", NOT its container id.
+	// The runner's own instance-name label is "runner-a", not its container id.
 	_, found, err := p.resolve(context.Background(), id)
 	if err != nil {
 		t.Fatalf("resolve returned unexpected error: %v", err)
@@ -211,7 +207,7 @@ func assertForeignUntouched(t *testing.T, p *Provider, fake *docker.FakeClient, 
 	}
 }
 
-// assertGetStopStartNotFound asserts the three RUNNER-scoped lifecycle methods
+// assertGetStopStartNotFound asserts the three runner-scoped lifecycle methods
 // (which resolve the runner container) treat ref as not-found — used both for
 // genuinely foreign containers and for our own wrong-role (DinD sidecar)
 // containers, which are not runners and so must never be operated on as one.
@@ -230,7 +226,7 @@ func assertGetStopStartNotFound(t *testing.T, p *Provider, ref string) {
 
 func TestResolveRejectsForeignController(t *testing.T) {
 	p, fake := newTestProvider(t)
-	// A managed runner owned by a DIFFERENT controller, whose Docker name and
+	// A managed runner owned by a different controller, whose Docker name and
 	// container ID both collide with what a lookup might resolve (ADR-004).
 	foreignID := seedRunner(t, fake, "runner-foreign", "p1", "different-controller", "running")
 
@@ -242,7 +238,7 @@ func TestResolveRejectsForeignController(t *testing.T) {
 func TestResolveRejectsWrongRole(t *testing.T) {
 	p, fake := newTestProvider(t)
 	// A container this controller owns, but with a non-runner role (a DinD
-	// sidecar). It must not be resolvable as a RUNNER — Get/Stop/Start operate on
+	// sidecar). It must not be resolvable as a runner — Get/Stop/Start operate on
 	// the runner, so they treat it as not-found and never touch it.
 	resp, err := fake.ContainerCreate(context.Background(), &container.Config{
 		Labels: map[string]string{
@@ -257,14 +253,14 @@ func TestResolveRejectsWrongRole(t *testing.T) {
 	}
 	fake.SetState(resp.ID, "running", false)
 
-	// By the sidecar's OWN container ID, nothing resolves (its ID is not the
+	// By the sidecar's own container ID, nothing resolves (its ID is not the
 	// instance-name label), so every op is not-found and it is untouched.
 	assertForeignUntouched(t, p, fake, resp.ID, resp.ID)
 
-	// By the allocation's instance NAME, the runner-scoped ops still reject the
+	// By the allocation's instance name, the runner-scoped ops still reject the
 	// wrong-role container...
 	assertGetStopStartNotFound(t, p, "sidecar-1")
-	// ...but DeleteInstance MUST reap the lingering sidecar: a managed DinD
+	// ...but DeleteInstance must reap the lingering sidecar: a managed DinD
 	// sidecar under this instance-name is part of an allocation whose runner is
 	// gone, and the privileged sidecar must never be left behind.
 	if err := p.DeleteInstance(context.Background(), "sidecar-1"); err != nil {
@@ -308,7 +304,7 @@ func TestGetInstanceStatusMapping(t *testing.T) {
 			id := seedRunner(t, fake, "runner-x", "p1", "controller-abc", tt.state)
 			fake.SetState(id, tt.state, tt.oomKilled)
 
-			// GARM_INSTANCE_ID is the instance NAME, resolved by the
+			// GARM_INSTANCE_ID is the instance name, resolved by the
 			// instance-name label — never the raw container id.
 			inst, err := p.GetInstance(context.Background(), "runner-x")
 			if err != nil {
@@ -317,7 +313,7 @@ func TestGetInstanceStatusMapping(t *testing.T) {
 			if inst.Status != tt.want {
 				t.Errorf("Status = %q, want %q", inst.Status, tt.want)
 			}
-			// provider_id is the stable instance NAME, not the container id.
+			// provider_id is the stable instance name, not the container id.
 			if inst.ProviderID != "runner-x" || inst.Name != "runner-x" {
 				t.Errorf("ProviderID/Name = %q/%q, want runner-x/runner-x", inst.ProviderID, inst.Name)
 			}
@@ -374,7 +370,7 @@ func TestDeleteInstanceByRawContainerIDNoLongerResolves(t *testing.T) {
 	if n := listAll(t, p); n != 1 {
 		t.Errorf("after delete-by-raw-id, %d runners remain, want 1 (untouched)", n)
 	}
-	// And deleting by the instance NAME does reap it.
+	// And deleting by the instance name does reap it.
 	if err := p.DeleteInstance(context.Background(), "runner-byid"); err != nil {
 		t.Fatalf("DeleteInstance(name) returned unexpected error: %v", err)
 	}
@@ -531,7 +527,7 @@ func TestRemoveAllInstancesSurfacesRemoveErrorButDoesNotFailFast(t *testing.T) {
 	seedRunner(t, fake, "job-b", "p1", "controller-abc", "running")
 	fake.RemoveErr = errors.New("remove failed")
 
-	// Best-effort (does not fail fast: BOTH containers are still attempted,
+	// Best-effort (does not fail fast: both containers are still attempted,
 	// not just the first), but not silent: the aggregated error is surfaced to the
 	// caller, so an operator running this rescue command can tell an incomplete sweep
 	// apart from a clean one.
@@ -583,7 +579,7 @@ func TestRemoveAllInstancesRemovesJobScopedOnly(t *testing.T) {
 		t.Fatalf("seed unmanaged container: %v", err)
 	}
 
-	// A managed container WITHOUT an instance-name label (not job-scoped):
+	// A managed container without an instance-name label (not job-scoped):
 	// the ADR-004 predicate must exclude it.
 	noInstance, err := fake.ContainerCreate(context.Background(), &container.Config{
 		Labels: map[string]string{

@@ -30,14 +30,13 @@ func filtersForNonce(controllerID, nonce string) filters.Args {
 
 // TeardownAllocation removes instanceName's current generation for this controller:
 // runner, DinD sidecar, job-scoped volumes, then the job network last (ADR-004,
-// Teardown order). If a claim network exists, resources carrying another create-nonce
-// are left alone, so a same-name create that claims a new generation mid-teardown
-// survives. If none exists, everything under the name is a leftover to reap, except what
-// carries the nonce of a claim made since (ADR-004, Teardown scope). NotFound is
-// tolerated at every step, and a failed removal does not stop the rest: errors are
-// joined. found reports whether anything existed to remove, so DeleteInstance can return
-// exit 30 when the instance is already gone. Cache and diagnostic volumes are never
-// matched.
+// Teardown order). Resources with another create-nonce than the claim network's are
+// left alone, so a same-name create that starts mid-teardown survives. If no claim
+// network exists, everything under the name is a leftover and is removed, except what
+// carries the nonce of a claim made since (ADR-004, Teardown scope). Cache and
+// diagnostic volumes are never matched. A resource already gone is not an error, and a
+// failed removal does not stop the rest: errors are joined. found reports whether
+// anything existed to remove; DeleteInstance returns exit 30 when nothing did.
 func (m *Manager) TeardownAllocation(ctx context.Context, instanceName string) (found bool, err error) {
 	return m.teardownGeneration(ctx, m.instanceScopedFilter(instanceName), false)
 }
@@ -45,7 +44,7 @@ func (m *Manager) TeardownAllocation(ctx context.Context, instanceName string) (
 // TeardownAllocationReportingIO is TeardownAllocation that first logs, before any
 // container stops, the exit details of a runner that is not running
 // (reportStoppedRunners) and each DinD sidecar's block-device writes and images
-// (ADR-006, phase 0). The reports are best-effort and time-bounded: they never change
+// (ADR-006, Rollout). The reports are best-effort and time-bounded: they never change
 // what is removed, and their failures are logged, not returned. The orphan sweep does
 // not use it, since it runs inside other instances' creates and must not slow them, and
 // it logs its own line about an exited runner.
@@ -57,8 +56,8 @@ func (m *Manager) TeardownAllocationReportingIO(ctx context.Context, instanceNam
 // order, for the RemoveAllInstances rescue. Unlike TeardownAllocation it is not scoped
 // to a generation, so it removes live allocations too: a scoped pass skips an older
 // generation's residue while a newer generation holds the claim network (ADR-004,
-// Teardown scope). Cache and diagnostic volumes
-// are never matched. Per-resource errors are joined and the teardown continues.
+// Teardown scope). Cache and diagnostic volumes are never matched. Per-resource errors
+// are joined and the teardown continues.
 func (m *Manager) TeardownAll(ctx context.Context) error {
 	f := spec.MatchPredicateFilters(m.controllerID)
 	scope := &teardownScope{m: m, mode: teardownModeAll}

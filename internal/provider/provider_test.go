@@ -13,7 +13,7 @@ import (
 
 // inspectRunner inspects the runner container CreateInstance built for
 // instanceName, resolved by its (lowercased) Docker name. A created
-// instance's provider_id is the instance NAME, not the container ID, so tests
+// instance's provider_id is the instance name, not the container ID, so tests
 // that want the actual runner container inspect it by its derived Docker name
 // rather than by provider_id.
 func inspectRunner(t *testing.T, fake *docker.FakeClient, instanceName string) container.InspectResponse {

@@ -50,10 +50,9 @@ func countCacheVolumes(t *testing.T, fake *docker.FakeClient) int {
 	return len(listCacheVolumes(t, fake))
 }
 
-// TestEnsureCacheVolumeMissThenHit is the core create-or-reuse contract: the
-// first call MISSES (fresh, empty) and the second call for the SAME name HITS
-// (reuse), with exactly ONE volume and its ORIGINAL contents/labels preserved —
-// never removed-and-recreated (that would discard the cache).
+// TestEnsureCacheVolumeMissThenHit: the first call creates the volume and the second
+// call for the same name reuses it. It is never removed and recreated, which would
+// discard the cache.
 func TestEnsureCacheVolumeMissThenHit(t *testing.T) {
 	m, fake := newManager(t)
 	ctx := context.Background()
@@ -62,7 +61,6 @@ func TestEnsureCacheVolumeMissThenHit(t *testing.T) {
 	t1 := time.Date(2026, 7, 21, 10, 0, 0, 0, time.UTC)
 	t2 := time.Date(2026, 7, 21, 11, 0, 0, 0, time.UTC)
 
-	// First allocation: MISS.
 	res1, err := m.EnsureCacheVolume(ctx, name, cacheIdentity().ToolcacheLabels("1", t1))
 	if err != nil {
 		t.Fatalf("EnsureCacheVolume (first) returned error: %v", err)
@@ -79,7 +77,6 @@ func TestEnsureCacheVolumeMissThenHit(t *testing.T) {
 		t.Errorf("created last-used = %q, want %q", labels1[spec.LabelLastUsed], t1.UTC().Format(time.RFC3339))
 	}
 
-	// Second allocation for the SAME repo/generation: HIT.
 	res2, err := m.EnsureCacheVolume(ctx, name, cacheIdentity().ToolcacheLabels("1", t2))
 	if err != nil {
 		t.Fatalf("EnsureCacheVolume (second) returned error: %v", err)
@@ -88,9 +85,8 @@ func TestEnsureCacheVolumeMissThenHit(t *testing.T) {
 		t.Error("second EnsureCacheVolume for the same name reported a MISS, want a HIT (reuse)")
 	}
 
-	// Still exactly one cache volume of that name, and its ORIGINAL last-used is
-	// preserved (the daemon does not mutate a local volume's labels; the reuse
-	// did NOT remove-and-recreate, which is what preserves the cache contents).
+	// The daemon does not change a local volume's labels, so the original last-used
+	// shows that the volume was not recreated.
 	labels2, ok := cacheVolumeByName(t, fake, name)
 	if !ok {
 		t.Fatal("toolcache volume disappeared after reuse")
@@ -104,9 +100,8 @@ func TestEnsureCacheVolumeMissThenHit(t *testing.T) {
 	}
 }
 
-// rawVolumeLabels inspects a volume by name directly (bypassing the cache=true
-// label filter), so a test can assert a FOREIGN/UNLABELED volume the reconcile
-// must PRESERVE is still present with its ORIGINAL labels.
+// rawVolumeLabels inspects a volume by name, without the cache=true label filter, so a
+// test can check a foreign or unlabeled volume.
 func rawVolumeLabels(t *testing.T, fake *docker.FakeClient, name string) (map[string]string, bool) {
 	t.Helper()
 	v, err := fake.VolumeInspect(context.Background(), name)
@@ -116,14 +111,10 @@ func rawVolumeLabels(t *testing.T, fake *docker.FakeClient, name string) (map[st
 	return v.Labels, true
 }
 
-// TestEnsureCacheVolumeReconcilesAroundForeignSquatter pins that
-// a FOREIGN volume squatting the deterministic cache name is NEVER deleted (a
-// Moby auto-created unlabeled volume and a genuinely foreign one are
-// indistinguishable, so name-based deletion can never be foreign-safe) and NEVER
-// wedges creation. EnsureCacheVolume reconciles AROUND it to a deterministic
-// alternate name; the foreign volume is PRESERVED verbatim, our cache is created
-// under the alternate, and — because discovery is by LABEL — the alternate is
-// found and reused on the next allocation.
+// TestEnsureCacheVolumeReconcilesAroundForeignSquatter: a foreign volume on the
+// deterministic cache name is never deleted, because it cannot be told from an
+// unlabeled volume the daemon auto-created. EnsureCacheVolume uses a deterministic
+// alternate name instead, and the next allocation finds that volume by label.
 func TestEnsureCacheVolumeReconcilesAroundForeignSquatter(t *testing.T) {
 	m, fake := newManager(t)
 	ctx := context.Background()
@@ -146,7 +137,6 @@ func TestEnsureCacheVolumeReconcilesAroundForeignSquatter(t *testing.T) {
 		t.Error("EnsureCacheVolume reported a HIT for a freshly reconciled cache; want a MISS")
 	}
 
-	// The foreign volume is PRESERVED verbatim — never deleted, never adopted.
 	lbls, ok := rawVolumeLabels(t, fake, name)
 	if !ok {
 		t.Fatalf("the foreign volume %q was DELETED — the provider must never delete a volume it cannot prove is ours", name)
@@ -155,7 +145,6 @@ func TestEnsureCacheVolumeReconcilesAroundForeignSquatter(t *testing.T) {
 		t.Errorf("the foreign volume %q was mutated/adopted (labels=%v)", name, lbls)
 	}
 
-	// Our cache exists under the ALTERNATE name with our identity.
 	altLabels, ok := cacheVolumeByName(t, fake, res.Name)
 	if !ok {
 		t.Fatalf("our cache was not created under the reconciled name %q", res.Name)
@@ -164,7 +153,7 @@ func TestEnsureCacheVolumeReconcilesAroundForeignSquatter(t *testing.T) {
 		t.Errorf("reconciled cache lost its identity: %v", altLabels)
 	}
 
-	// Discovery-by-label finds the alternate on the next allocation → HIT, same name.
+	// The next allocation finds the alternate by label.
 	res2, err := m.EnsureCacheVolume(ctx, name, cacheIdentity().ToolcacheLabels("1", time.Now()))
 	if err != nil {
 		t.Fatalf("second EnsureCacheVolume errored: %v", err)
@@ -177,11 +166,10 @@ func TestEnsureCacheVolumeReconcilesAroundForeignSquatter(t *testing.T) {
 	}
 }
 
-// TestEnsureCacheVolumeReconcilesAroundRepokeyCollision: a DIFFERENT repository whose
-// cache collided on the truncated repokey (same name and managed+cache markers, but a
-// DIFFERENT full repo-url-digest) is NEVER adopted (one repo must not mount another's
-// cache) and NEVER deleted. The provider reconciles around it to an alternate name, and
-// the colliding cache is preserved.
+// TestEnsureCacheVolumeReconcilesAroundRepokeyCollision: another repository's cache
+// whose truncated repokey collides (same name and markers, different full
+// repo-url-digest) is never adopted, since one repo must not mount another's cache, and
+// never deleted. The provider uses an alternate name.
 func TestEnsureCacheVolumeReconcilesAroundRepokeyCollision(t *testing.T) {
 	m, fake := newManager(t)
 	ctx := context.Background()
@@ -202,7 +190,6 @@ func TestEnsureCacheVolumeReconcilesAroundRepokeyCollision(t *testing.T) {
 		t.Fatalf("EnsureCacheVolume adopted the colliding name %q; want a reconciled alternate", name)
 	}
 
-	// The colliding repo's cache is PRESERVED with its own digest.
 	lbls, ok := rawVolumeLabels(t, fake, name)
 	if !ok {
 		t.Fatalf("the colliding cache %q was deleted — never delete another repo's cache", name)
@@ -211,7 +198,6 @@ func TestEnsureCacheVolumeReconcilesAroundRepokeyCollision(t *testing.T) {
 		t.Errorf("the colliding cache %q was mutated (labels=%v)", name, lbls)
 	}
 
-	// Our cache under the alternate carries OUR digest.
 	altLabels, ok := cacheVolumeByName(t, fake, res.Name)
 	if !ok {
 		t.Fatalf("our cache was not created under the reconciled name %q", res.Name)
@@ -221,7 +207,7 @@ func TestEnsureCacheVolumeReconcilesAroundRepokeyCollision(t *testing.T) {
 	}
 }
 
-// TestEnsureCacheVolumeUnlabeledSquatterDoesNotWedge: an UNLABELED volume holding the
+// TestEnsureCacheVolumeUnlabeledSquatterDoesNotWedge: an unlabeled volume holding the
 // deterministic name (a daemon auto-created one, for example) must not permanently
 // block creation. EnsureCacheVolume reconciles around it, so a create for the same
 // identity succeeds, while the unlabeled volume is left as logged cruft, never deleted.
@@ -241,20 +227,17 @@ func TestEnsureCacheVolumeUnlabeledSquatterDoesNotWedge(t *testing.T) {
 	if res.Name == name {
 		t.Fatalf("EnsureCacheVolume adopted the unlabeled squatter %q instead of reconciling", name)
 	}
-	// The unlabeled volume is left as cruft (not deleted).
 	if _, ok := rawVolumeLabels(t, fake, name); !ok {
 		t.Errorf("the unlabeled volume %q was deleted — cruft must be left, not deleted", name)
 	}
-	// A cache for our identity now exists (creation is not wedged).
 	if _, ok := cacheVolumeByName(t, fake, res.Name); !ok {
 		t.Errorf("no cache was created after reconciling around the unlabeled squatter")
 	}
 }
 
-// TestEnsureCacheVolumeCrossControllerSharedReuseOK is the flip side: a
-// legitimately shared cache first LABELED by ANOTHER controller (different
-// controller-id, different creation timestamp, but the SAME repo identity) IS
-// adopted — controller-id/last-used are not identity keys (ADR-003 shared caches).
+// TestEnsureCacheVolumeCrossControllerSharedReuseOK: a shared cache first labeled by
+// another controller for the same repo identity is adopted. controller-id and last-used
+// are not identity keys (ADR-003).
 func TestEnsureCacheVolumeCrossControllerSharedReuseOK(t *testing.T) {
 	m, fake := newManager(t)
 	ctx := context.Background()
@@ -296,10 +279,9 @@ func TestEnsureCacheVolumeDistinctKinds(t *testing.T) {
 	}
 }
 
-// TestCacheVolumesSurviveTeardownAndSweep is the isolation guarantee: cache
-// volumes must survive DeleteInstance (TeardownAllocation), the orphan sweep,
-// AND the RemoveAllInstances rescue (TeardownAll), because they carry no
-// instance-name and cache=true and so never match ADR-004's predicate.
+// TestCacheVolumesSurviveTeardownAndSweep: cache volumes carry cache=true and no
+// instance-name, so DeleteInstance, the orphan sweep and RemoveAllInstances never match
+// them (ADR-004).
 func TestCacheVolumesSurviveTeardownAndSweep(t *testing.T) {
 	m, fake := newManager(t)
 	ctx := context.Background()
@@ -310,9 +292,8 @@ func TestCacheVolumesSurviveTeardownAndSweep(t *testing.T) {
 		t.Fatalf("EnsureCacheVolume: %v", err)
 	}
 
-	// A full allocation for the same "repo" (network + workspace volume + an
-	// exited runner aged well past the sweep grace) that teardown/sweep SHOULD
-	// reap — while leaving the cache volume alone.
+	// A full allocation whose exited runner is past the sweep grace: teardown and sweep
+	// reap it.
 	const inst = "job-1"
 	const nonce = "cafe1234"
 	old := time.Now().Add(-2 * time.Hour)
@@ -345,8 +326,7 @@ func TestCacheVolumesSurviveTeardownAndSweep(t *testing.T) {
 	}
 	assertCachePresent("after SweepOrphans")
 
-	// RemoveAllInstances rescue path (generation-agnostic wipe of managed
-	// job-scoped resources) — still must not touch caches.
+	// RemoveAllInstances path.
 	seedNetworkFor(t, fake, testControllerID, inst, old, nonce)
 	seedWorkspaceVolumeFor(t, fake, testControllerID, inst, old, nonce)
 	if err := m.TeardownAll(ctx); err != nil {
@@ -354,7 +334,6 @@ func TestCacheVolumesSurviveTeardownAndSweep(t *testing.T) {
 	}
 	assertCachePresent("after TeardownAll")
 
-	// And it is still the only cache volume (nothing duplicated it either).
 	if n := countCacheVolumes(t, fake); n != 1 {
 		t.Errorf("cache volume count = %d after all teardown paths, want 1", n)
 	}

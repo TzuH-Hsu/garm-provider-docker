@@ -164,15 +164,14 @@ func (p *Provider) checkSeedTombstone(ctx context.Context, volume string) error 
 // a time that cannot be read, fails closed, and GARM retries with a fresh lookup
 // (ADR-007, One constant sets the windows).
 //
-// This bound is what keeps tombstoneExpired safe. A wipe ends within
-// timing.WipeDeadline of its helper's start, which follows its tombstone's creation by
-// a few daemon calls. An allocation whose lookups began before the wipe ended passes
-// this check only if its tombstone checks ran within InflightCreateGrace of that, so
-// within grace + wipe deadline (plus those calls) of the tombstone's creation. That is
-// inside timing.TombstoneHold (grace + wipe deadline + 5 minutes), so the tombstone
-// was not yet expired and blocked it, unless the seed proved the volume reseeded. Only
-// an allocation that looked the volume up after the wipe ended, and so saw its result,
-// can meet an expired tombstone.
+// This bound keeps tombstoneExpired safe. A wipe ends within timing.WipeDeadline of its
+// helper's start, which is a few daemon calls after the tombstone's creation. An
+// allocation that looked the volume up before the wipe ended passes only if it checked
+// the tombstone within InflightCreateGrace of that lookup, so within grace + wipe
+// deadline (plus those calls) of the tombstone's creation. timing.TombstoneHold is 5
+// minutes longer than grace + wipe deadline, so the tombstone still blocked it, unless
+// the seed proved the volume reseeded. Only an allocation that looked the volume up
+// after the wipe, and so saw its result, can meet an expired tombstone.
 func (p *Provider) checkCreateWindow(ctx context.Context, nonce string) error {
 	netCreated, err := p.claimNetworkCreated(ctx, nonce)
 	if err != nil {

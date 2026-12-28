@@ -41,17 +41,9 @@ func newDindTestProvider(t *testing.T) (*Provider, *docker.FakeClient) {
 	return p, fake
 }
 
-// TestCreateInstanceRejectsDindModeWithoutDindImage covers the pre-Docker
-// dind_image gate. config.Load already requires dind_image whenever the
-// CONFIG's own dind_mode is non-none, but that check cannot see a pool's
-// extra_specs: an operator running dind_mode="none" (so Load never demanded a
-// dind_image of them) who has widened allowed_dind_modes can still be handed a
-// pool that selects privileged-sidecar. That combination clears the ceiling
-// and would otherwise run the sweep, the claim network, the volumes and the
-// credential fetch before failing at the sidecar pull.
-//
-// The assertions are all "nothing happened yet": no container, no image pull,
-// no credential exec — i.e. the rejection really is ahead of every Docker op.
+// TestCreateInstanceRejectsDindModeWithoutDindImage: config.Load cannot see that a pool
+// selects a DinD mode when the config's own dind_mode is none, so CreateInstance must
+// reject a missing dind_image before any Docker call.
 func TestCreateInstanceRejectsDindModeWithoutDindImage(t *testing.T) {
 	fake := docker.NewFakeClient()
 	cfg := config.Config{
@@ -70,7 +62,6 @@ func TestCreateInstanceRejectsDindModeWithoutDindImage(t *testing.T) {
 		t.Fatalf("New returned unexpected error: %v", err)
 	}
 
-	// The pool escalates within the (widened) ceiling to a DinD mode.
 	b := jitBootstrap("https://metadata.invalid/")
 	b.ExtraSpecs = []byte(`{"dind_mode": "privileged-sidecar"}`)
 
@@ -113,14 +104,13 @@ func TestCreateInstanceDinDFullTopology(t *testing.T) {
 
 	name := "Test-Instance-01"
 
-	// Both images are pulled (runner and dind, both missing in the fake).
 	if len(fake.PulledImages) != 2 ||
 		!slices.Contains(fake.PulledImages, "ghcr.io/example/runner@sha256:deadbeef") ||
 		!slices.Contains(fake.PulledImages, "docker:dind@sha256:beefdead") {
 		t.Errorf("PulledImages = %v, want the runner and dind images", fake.PulledImages)
 	}
 
-	// --- job network (claim marker) ---
+	// Job network (claim marker).
 	n, ok := netByName(t, fake, spec.JobNetworkName(name))
 	if !ok {
 		t.Fatalf("job network %q was not created", spec.JobNetworkName(name))
@@ -130,7 +120,7 @@ func TestCreateInstanceDinDFullTopology(t *testing.T) {
 		t.Fatal("job network is missing the create-nonce (claim marker)")
 	}
 
-	// --- three job-scoped volumes, all sharing the attempt's nonce ---
+	// Three job-scoped volumes, all with the attempt's nonce.
 	for _, tc := range []struct {
 		volName  string
 		resource string
@@ -151,7 +141,7 @@ func TestCreateInstanceDinDFullTopology(t *testing.T) {
 		}
 	}
 
-	// --- DinD sidecar container ---
+	// DinD sidecar.
 	dind, err := fake.ContainerInspect(context.Background(), spec.DindContainerName(name))
 	if err != nil {
 		t.Fatalf("DinD sidecar %q was not created: %v", spec.DindContainerName(name), err)
@@ -166,7 +156,7 @@ func TestCreateInstanceDinDFullTopology(t *testing.T) {
 	if dind.HostConfig == nil || !dind.HostConfig.Privileged {
 		t.Errorf("sidecar Privileged = %v, want true", dind.HostConfig)
 	}
-	// The RAW create request set no explicit runtime (privileged-sidecar uses
+	// The raw create request set no explicit runtime (privileged-sidecar uses
 	// the daemon default); inspect normalizes that to the daemon default,
 	// so the meaningful assertion is that no explicit sysbox runtime was set.
 	if raw := fake.RawRuntime(spec.DindContainerName(name)); raw != "" {
@@ -178,11 +168,10 @@ func TestCreateInstanceDinDFullTopology(t *testing.T) {
 	if !slices.Equal([]string(dind.Config.Cmd), wantCmd) {
 		t.Errorf("sidecar Cmd = %v, want %v", dind.Config.Cmd, wantCmd)
 	}
-	// TLS off.
 	if !hasEnv(dind.Config.Env, "DOCKER_TLS_CERTDIR=") {
 		t.Errorf("sidecar env = %v, want DOCKER_TLS_CERTDIR= (TLS off)", dind.Config.Env)
 	}
-	// Joins the RUNNER's network namespace (ADR-001): no
+	// Joins the runner's network namespace (ADR-001): no
 	// network attachment of its own, and no sysctl of its own.
 	runnerForNetns := inspectRunner(t, fake, name)
 	if dind.HostConfig.NetworkMode != spec.ContainerNetworkMode(runnerForNetns.ID) {
@@ -204,28 +193,26 @@ func TestCreateInstanceDinDFullTopology(t *testing.T) {
 	// Socket at /run and dind-state at /var/lib/docker; no host docker.sock.
 	assertContainerMount(t, dind.Mounts, spec.SocketVolumeName(name, nonce), spec.DindSocketDir)
 	assertContainerMount(t, dind.Mounts, spec.DindStateVolumeName(name, nonce), spec.DindStateDir)
-	// The runner's workspace volume is ALSO mounted into the sidecar at the
+	// The runner's workspace volume is also mounted into the sidecar at the
 	// runner workdir, so a nested `docker run -v "$PWD":/work` the job issues
 	// resolves its bind source (daemon-side) to the real checked-out files.
 	assertContainerMount(t, dind.Mounts, spec.WorkspaceVolumeName(name, nonce), spec.RunnerWorkDir)
 	assertNoHostSocketMount(t, dind.Mounts)
 
-	// --- runner container ---
+	// Runner.
 	runner := inspectRunner(t, fake, name)
 	if runner.Config.Labels[spec.LabelRole] != spec.RoleRunner {
 		t.Errorf("provider_id container role = %q, want runner", runner.Config.Labels[spec.LabelRole])
 	}
-	// DOCKER_HOST points at the sidecar socket.
 	if !hasEnv(runner.Config.Env, "DOCKER_HOST=unix:///run/docker.sock") {
 		t.Errorf("runner env = %v, want DOCKER_HOST=unix:///run/docker.sock", runner.Config.Env)
 	}
-	// No credential leak.
 	for _, e := range runner.Config.Env {
 		if strings.Contains(e, testInstanceToken) || strings.Contains(e, srv.URL) {
 			t.Errorf("runner env leaks the token or metadata URL: %q", e)
 		}
 	}
-	// Runner shares the SAME socket volume (at /run) + its workspace; no host socket.
+	// Runner shares the same socket volume (at /run) + its workspace; no host socket.
 	assertContainerMount(t, runner.Mounts, spec.SocketVolumeName(name, nonce), spec.DindSocketDir)
 	assertContainerMount(t, runner.Mounts, spec.WorkspaceVolumeName(name, nonce), spec.RunnerWorkDir)
 	assertNoHostSocketMount(t, runner.Mounts)
@@ -242,7 +229,6 @@ func TestCreateInstanceDinDFullTopology(t *testing.T) {
 		t.Error("runner is missing the credential tmpfs")
 	}
 
-	// Both containers are running; the provider reported running.
 	if inst.Status != "running" {
 		t.Errorf("Status = %q, want running", inst.Status)
 	}
@@ -251,10 +237,9 @@ func TestCreateInstanceDinDFullTopology(t *testing.T) {
 	}
 }
 
-// TestCreateInstanceDinDDeliverFailureRollsBackBothContainers proves the
-// nonce-keyed creation guard reclaims BOTH the runner AND the DinD sidecar (plus
-// the network and all three volumes) when credential delivery fails — zero
-// leftovers of any kind.
+// TestCreateInstanceDinDDeliverFailureRollsBackBothContainers: when credential delivery
+// fails, the rollback removes the runner, the sidecar, the network and all three
+// volumes.
 func TestCreateInstanceDinDDeliverFailureRollsBackBothContainers(t *testing.T) {
 	srv := newJITMetadataServer(t)
 	defer srv.Close()
@@ -265,8 +250,6 @@ func TestCreateInstanceDinDDeliverFailureRollsBackBothContainers(t *testing.T) {
 	if _, err := p.CreateInstance(context.Background(), jitBootstrap(srv.URL)); err == nil {
 		t.Fatal("expected CreateInstance to fail on credential delivery, got nil")
 	}
-	// The sidecar was created+started before delivery; the guard must remove it
-	// along with the runner, network, and all three volumes.
 	assertNoLeftovers(t, fake)
 }
 
@@ -397,7 +380,6 @@ func TestCreateInstanceDinDRunnerCreateFailureNeverCreatesSidecar(t *testing.T) 
 	if slices.Contains(createdNames(fake), spec.DindContainerName("Test-Instance-01")) {
 		t.Error("a runner-create failure must not create the sidecar")
 	}
-	// Foreign container survives.
 	if _, err := fake.ContainerInspect(context.Background(), foreignID); err != nil {
 		t.Errorf("rollback removed the foreign container: %v", err)
 	}
@@ -482,7 +464,6 @@ func TestCreateInstanceDinDDuplicateReturnsExit31(t *testing.T) {
 	if code := execcommon.ResolveErrorToExitCode(err); code != execcommon.ExitCodeDuplicate {
 		t.Errorf("exit code = %d, want %d (duplicate)", code, execcommon.ExitCodeDuplicate)
 	}
-	// The loser pulled nothing and created no DinD volumes or containers.
 	if len(fake.PulledImages) != 0 {
 		t.Errorf("duplicate must not pull an image, got %v", fake.PulledImages)
 	}
@@ -508,7 +489,6 @@ func TestDeleteInstanceDinDTearsDownFullTopology(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateInstance (DinD) returned unexpected error: %v", err)
 	}
-	// Two containers (runner + sidecar) exist.
 	if n := listAll(t, p); n != 2 {
 		t.Fatalf("container count after create = %d, want 2 (runner + sidecar)", n)
 	}
@@ -559,33 +539,29 @@ func TestDeleteInstanceReapsSidecarWhenRunnerRemovedOutOfBand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateInstance (DinD) returned unexpected error: %v", err)
 	}
-	// Runner + sidecar exist.
 	if n := listAll(t, p); n != 2 {
 		t.Fatalf("container count after create = %d, want 2 (runner + sidecar)", n)
 	}
 
-	// Remove ONLY the runner container out of band, leaving the privileged
+	// Remove only the runner container out of band, leaving the privileged
 	// sidecar, the network, and all volumes behind.
 	runnerID := runnerContainerID(t, fake, inst.Name)
 	if err := fake.ContainerRemove(context.Background(), runnerID, container.RemoveOptions{Force: true}); err != nil {
 		t.Fatalf("out-of-band runner removal returned unexpected error: %v", err)
 	}
-	// The sidecar is still present (the resource that would leak).
 	if _, err := fake.ContainerInspect(context.Background(), spec.DindContainerName(inst.Name)); err != nil {
 		t.Fatalf("precondition: DinD sidecar should still exist after removing only the runner: %v", err)
 	}
 
-	// DeleteInstance by the ORIGINAL provider_id (the instance name).
+	// DeleteInstance by the original provider_id (the instance name).
 	if err := p.DeleteInstance(context.Background(), inst.ProviderID); err != nil {
 		t.Fatalf("DeleteInstance(%q) returned unexpected error: %v", inst.ProviderID, err)
 	}
 
-	// The privileged sidecar + network + all volumes must be gone — no leak.
 	assertNoLeftovers(t, fake)
 }
 
-// TestVerifyRunning covers the shared BOTH-containers-running check's branches
-// directly: a running container passes; an exited one and a missing one fail.
+// TestVerifyRunning: a running container passes; an exited one and a missing one fail.
 func TestVerifyRunning(t *testing.T) {
 	p, fake := newDindTestProvider(t)
 
@@ -603,8 +579,6 @@ func TestVerifyRunning(t *testing.T) {
 		t.Error("verifyRunning(missing) = nil, want an error")
 	}
 }
-
-// --- helpers -----------------------------------------------------------------
 
 // assertContainerMount asserts a named-volume mount with the given source
 // (volume name) and destination exists among an inspected container's mounts.

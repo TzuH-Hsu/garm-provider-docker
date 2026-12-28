@@ -33,7 +33,7 @@ func TestNewRejectsEmptyOrMalformedCeiling(t *testing.T) {
 
 // TestCreateInstanceFailsClosedWhenDindModeOutsideCeiling drives the ceiling
 // violation through the real CreateInstance path: a constructed Config whose dind_mode falls outside its own
-// allowed_dind_modes must be rejected before ANY Docker operation — the
+// allowed_dind_modes must be rejected before any Docker operation — the
 // same "before any Docker op" contract validatePlatform already gets
 // (TestCreateInstanceRejectsUnsupportedPlatform, create_test.go) — so a
 // misconfigured host never leaves a partial allocation (network/volumes)

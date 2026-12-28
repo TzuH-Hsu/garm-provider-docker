@@ -16,7 +16,7 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
-// jobNetworkDriver is the driver of every job network (ADR-001).
+// jobNetworkDriver is the driver of every job network.
 const jobNetworkDriver = "bridge"
 
 // networkCleanupTimeout bounds the cleanup of a network an ambiguous NetworkCreate may
@@ -112,7 +112,7 @@ func (m *Manager) bestEffortRemoveOwnNetwork(ctx context.Context, nonce string) 
 }
 
 // CreateWorkspaceVolume creates the per-job workspace volume, mounted at the runner
-// workdir, in every mode (ADR-001).
+// workdir, in every mode.
 func (m *Manager) CreateWorkspaceVolume(ctx context.Context, identity spec.AllocationIdentity, nonce string) error {
 	return m.createFreshVolume(ctx, "workspace",
 		spec.WorkspaceVolumeName(identity.InstanceName, nonce),
@@ -120,7 +120,7 @@ func (m *Manager) CreateWorkspaceVolume(ctx context.Context, identity spec.Alloc
 }
 
 // CreateSocketVolume creates the per-job volume dockerd exposes its socket over and the
-// runner mounts (ADR-001). DinD modes only.
+// runner mounts. DinD modes only.
 func (m *Manager) CreateSocketVolume(ctx context.Context, identity spec.AllocationIdentity, nonce string) error {
 	return m.createFreshVolume(ctx, "socket",
 		spec.SocketVolumeName(identity.InstanceName, nonce),
@@ -128,7 +128,7 @@ func (m *Manager) CreateSocketVolume(ctx context.Context, identity spec.Allocati
 }
 
 // CreateDindStateVolume creates the per-job volume for dockerd's /var/lib/docker, so
-// image layers never leak across jobs (ADR-001). DinD modes only.
+// image layers never leak across jobs. DinD modes only.
 func (m *Manager) CreateDindStateVolume(ctx context.Context, identity spec.AllocationIdentity, nonce string) error {
 	return m.createFreshVolume(ctx, "dind-state",
 		spec.DindStateVolumeName(identity.InstanceName, nonce),

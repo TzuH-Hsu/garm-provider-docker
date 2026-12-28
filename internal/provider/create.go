@@ -380,7 +380,7 @@ func (p *Provider) revalidateReferencedCaches(ctx context.Context, plan cachePla
 			continue
 		}
 		if verr := spec.ValidateAdoptedCacheVolume(ref.name, v.Labels, ref.want); verr != nil {
-			slog.WarnContext(ctx, "CreateInstance: referenced cache volume is not our validated cache; leaving it in place as cruft and failing this allocation closed so GARM retries and reconciles around the slot",
+			slog.WarnContext(ctx, "CreateInstance: cache volume is not the one this create prepared; leaving it in place and failing the create so GARM retries",
 				"resource", "cache-volume", "volume", ref.name, "error", verr)
 			bad = append(bad, ref.name+" ("+verr.Error()+")")
 			continue

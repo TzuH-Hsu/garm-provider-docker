@@ -19,28 +19,23 @@ import (
 	"github.com/TzuH-Hsu/garm-provider-docker/internal/spec"
 )
 
-// Trusted refs for the DinD image cache (ADR-006, Amendments). With the trust check
-// on, a slot's state carries forward only when a host-side trusted record proves that
-// the last job on the slot attested a trusted ref; anything missing, unreadable,
-// foreign or failed means a wipe. Two never-started containers, both outside every
-// job's reach (unlike a flag inside the slot, which a privileged sidecar's job can
-// write), carry this:
+// Trusted refs for the DinD image cache (ADR-006, Amendments). With the trust check on,
+// a slot keeps its state only if a host-side record proves that its last job attested a
+// trusted ref; anything missing, unreadable, foreign or failed means a wipe. Two
+// never-started containers carry that record, outside every job's reach (a privileged
+// sidecar's job could write a flag inside the slot):
 //
-//   - The untrusted marker is created at every lease, before the job can run, and
-//     holds the job's HMAC key. A marker found at lease wipes the slot.
-//   - The trusted record is created at DeleteInstance, after the marker was removed,
-//     and only for a valid trusted attestation checked with the marker's key. Every
-//     lease removes it, so each job must earn it again; a lease that finds none wipes
-//     the slot.
+//   - The untrusted marker is created at every lease, before the job runs, and holds
+//     the job's HMAC key. A marker found at lease wipes the slot.
+//   - The trusted record is created at DeleteInstance, after the marker is removed, for
+//     a valid trusted attestation. Every lease removes it, so each job must earn it.
 //
-// Removing either container out of band (docker container prune, docker system
-// prune) only costs a wipe: a pruned marker leaves no key to check the attestation
-// with, so no record is created, and a pruned record is simply absent.
+// Pruning either container out of band only costs a wipe.
 //
-// The attestation is signed with a per-job HMAC key the marker holds, over the
-// instance, its create nonce and the verdict, and a request the hook did not delete
-// voids it. Job code that runs before the hook, on an image without it, or with the
-// sidecar's privileges can still read the key and sign; this is defense in depth.
+// The attestation is signed with the marker's key over the instance, its create nonce
+// and the verdict. A request the hook did not delete voids the attestation. Job code
+// that runs before the hook, on an image without it, or with the sidecar's privileges
+// can still read the key and sign; this is defense in depth.
 
 // Fallback reasons of the trust check.
 const (
@@ -197,9 +192,8 @@ func (p *Provider) markSlotTrusted(ctx context.Context, volume string) error {
 	return nil
 }
 
-// clearSlotTrust removes the slot's marker and trusted record after its data root was
-// wiped: an empty slot has nothing left to distrust or to trust. A failure costs at
-// most one more wipe.
+// clearSlotTrust removes the marker and trusted record of a slot whose data root was
+// wiped. A failure costs at most one more wipe.
 func (p *Provider) clearSlotTrust(ctx context.Context, volume string) {
 	m, err := p.findSlotMarker(ctx, volume)
 	if err == nil {
@@ -299,11 +293,10 @@ func (p *Provider) deliverSlotTrustRequest(ctx context.Context, runnerID string,
 	}
 }
 
-// settleSlotTrust reads, before DeleteInstance tears instanceName down, the trust
-// attestation of each of its slot sidecars' runners, and for a valid one replaces the
-// slot's marker with a trusted record. It is best-effort and never fails the delete:
-// any failure, running past slotTrustTimeout included, leaves no record, and the slot is
-// wiped at its next lease.
+// settleSlotTrust replaces the marker of each of instanceName's slots with a trusted
+// record when its runner left a valid trusted attestation. It runs before
+// DeleteInstance removes the containers and never fails the delete: after any failure,
+// or past slotTrustTimeout, there is no record and the slot is wiped at its next lease.
 func (p *Provider) settleSlotTrust(ctx context.Context, instanceName string) {
 	ctx, cancel := context.WithTimeout(ctx, slotTrustTimeout)
 	defer cancel()

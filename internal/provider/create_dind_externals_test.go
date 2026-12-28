@@ -86,7 +86,7 @@ func TestCreateInstanceDinDExternalsMount(t *testing.T) {
 				t.Fatalf("DinD sidecar was not created: %v", err)
 			}
 			if tc.wantMount {
-				// The SAME volume as the runner's, read-only, at the same path.
+				// The same volume as the runner's, read-only, at the same path.
 				assertReadOnlyMount(t, dind.Mounts, extName, spec.RunnerExternalsDir)
 			} else {
 				assertNoMountAt(t, dind.Mounts, spec.RunnerExternalsDir)

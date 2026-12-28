@@ -55,7 +55,7 @@ func TestCreateInstanceSysboxRuncFullTopology(t *testing.T) {
 
 	name := "Test-Instance-01"
 
-	// --- job network (claim marker) ---
+	// Job network (claim marker).
 	n, ok := netByName(t, fake, spec.JobNetworkName(name))
 	if !ok {
 		t.Fatalf("job network %q was not created", spec.JobNetworkName(name))
@@ -65,7 +65,7 @@ func TestCreateInstanceSysboxRuncFullTopology(t *testing.T) {
 		t.Fatal("job network is missing the create-nonce (claim marker)")
 	}
 
-	// --- three job-scoped volumes, identical to privileged-sidecar ---
+	// Three job-scoped volumes, as in privileged-sidecar mode.
 	for _, tc := range []struct {
 		volName  string
 		resource string
@@ -84,7 +84,8 @@ func TestCreateInstanceSysboxRuncFullTopology(t *testing.T) {
 		}
 	}
 
-	// --- DinD sidecar container: Privileged/Runtime and network placement differ from privileged-sidecar ---
+	// DinD sidecar: Privileged, Runtime and network placement differ from
+	// privileged-sidecar mode.
 	dind, err := fake.ContainerInspect(context.Background(), spec.DindContainerName(name))
 	if err != nil {
 		t.Fatalf("DinD sidecar %q was not created: %v", spec.DindContainerName(name), err)
@@ -111,7 +112,7 @@ func TestCreateInstanceSysboxRuncFullTopology(t *testing.T) {
 	assertContainerMount(t, dind.Mounts, spec.DindStateVolumeName(name, nonce), spec.DindStateDir)
 	assertNoHostSocketMount(t, dind.Mounts)
 
-	// --- runner container: unchanged from privileged-sidecar's shape ---
+	// Runner: the same as in privileged-sidecar mode.
 	runner := inspectRunner(t, fake, name)
 	if !hasEnv(runner.Config.Env, "DOCKER_HOST=unix:///run/docker.sock") {
 		t.Errorf("runner env = %v, want DOCKER_HOST=unix:///run/docker.sock", runner.Config.Env)

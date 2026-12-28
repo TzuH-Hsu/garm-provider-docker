@@ -13,7 +13,7 @@ import (
 )
 
 // dindIOReportTimeout bounds one sidecar's IO report as a whole. The report is a
-// measurement aid (ADR-006, phase 0), so on a stalled disk it gives up rather than hold
+// measurement aid (ADR-006, Rollout), so on a stalled disk it gives up rather than hold
 // up the teardown. Each report's budget counts from when it starts.
 const dindIOReportTimeout = 4 * time.Second
 
@@ -28,7 +28,7 @@ const dindIORepoTimeout = time.Second
 
 // dindIOReporter logs one line per DinD sidecar about to be torn down: how
 // much the sidecar wrote to block devices over its life, and what its daemon
-// holds, so an operator can compare the two (ADR-006, phase 0). It is
+// holds, so an operator can compare the two (ADR-006, Rollout). It is
 // best-effort and log-only; nothing it does can fail or change a teardown.
 type dindIOReporter struct {
 	m *Manager
