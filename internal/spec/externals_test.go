@@ -50,7 +50,7 @@ func TestExternalsLabels(t *testing.T) {
 		t.Error("externals volume must NOT carry a create-nonce label")
 	}
 
-	// The exclusion is load-bearing: neither teardown predicate may match it.
+	// Neither teardown predicate may match it.
 	if MatchesPredicate(labels, "ctrl-1") {
 		t.Error("externals volume MATCHED the ADR-004 teardown predicate — teardown would delete it")
 	}

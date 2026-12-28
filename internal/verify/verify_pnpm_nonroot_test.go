@@ -1,20 +1,9 @@
 //go:build dockerverify
 
-// Runs a real `pnpm install` as the non-root runner user (uid/gid 1001) into the
-// provider-created pnpm store volume. A root-run or config-only check would mask the
-// problem: a fresh, root-owned cache volume must be made writable by the
-// unprivileged runner before the gosu privilege drop, so `pnpm add` succeeds and
-// populates the store instead of failing with EACCES.
-//
-//	go test -tags dockerverify -v -run TestVerifyNonRootPnpmInstall ./internal/verify/
-//
-// It uses a custom [cache].pnpm_store_path that the runner Dockerfile does not
-// create, so Moby's image-ownership copy cannot help and only the entrypoint's
-// prepare_cache_dirs chown (run verbatim by sourcing the real entrypoint) can make
-// the fresh volume writable. That shows the fix handles the operator-configurable
-// store path, not just the baked-in default. Everything is scoped to a unique
-// controller ID and torn down by label, and a before/after snapshot of host
-// containers and volumes checks that no foreign resource was touched.
+// A real `pnpm install` as the non-root runner user (uid/gid 1001). The store path is one
+// the Dockerfile does not create, so Docker cannot copy its ownership from the image and
+// only the entrypoint's prepare_cache_dirs makes the fresh, root-owned volume writable.
+
 package verify
 
 import (
@@ -28,7 +17,7 @@ import (
 
 const (
 	pnpmInstance  = "pnpm-verify-01"
-	pnpmStorePath = "/opt/garm-pnpm-custom" // deliberately NOT created in the Dockerfile
+	pnpmStorePath = "/opt/garm-pnpm-custom" // not created in the Dockerfile
 )
 
 // buildPnpmWrapperImage layers a wrapper on the production runner image

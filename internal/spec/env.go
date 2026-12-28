@@ -78,10 +78,7 @@ func ParseEntity(repoURL string) (Entity, error) {
 		return Entity{}, fmt.Errorf("failed to parse repo_url %q: %w", repoURL, err)
 	}
 
-	switch scheme := strings.ToLower(u.Scheme); scheme {
-	case "http", "https":
-		// ok
-	default:
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
 		return Entity{}, fmt.Errorf("repo_url %q is not an absolute http(s) URL (scheme %q); refusing to classify its entity scope", repoURL, u.Scheme)
 	}
 	if u.Host == "" {

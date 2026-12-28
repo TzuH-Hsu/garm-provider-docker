@@ -57,8 +57,8 @@ func (c *fakeContainer) wakeLogFollowers() {
 // ContainerLogs models GET /containers/{id}/logs for a container created without a
 // TTY, as observed on a real daemon:
 //
-//   - the body is stdcopy-multiplexed, one frame per log line, so a caller must
-//     demultiplex it with stdcopy.StdCopy; a TTY container's body is raw bytes;
+//   - the body is stdcopy-multiplexed, one frame per log line; a TTY container's body
+//     is raw bytes;
 //   - at least one of ShowStdout and ShowStderr is required, and only the selected
 //     streams are returned;
 //   - Tail "N" starts at the last N lines recorded, counted across both streams before
@@ -66,8 +66,6 @@ func (c *fakeContainer) wakeLogFollowers() {
 //   - without Follow the body ends after the lines recorded so far; with Follow it
 //     stays open, streaming new lines, until the container is not running (EOF) or
 //     ctx is cancelled (the read fails with the context error).
-//
-// LogsErr, when set, is returned instead.
 func (f *FakeClient) ContainerLogs(ctx context.Context, containerID string, options container.LogsOptions) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

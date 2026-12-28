@@ -25,8 +25,8 @@ var cacheSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 // collide with. The runner install dir is on the list because it holds
 // registration credentials during a non-JIT setup, and /opt/garm and /etc/garm
 // because a job could then replace the job-started hook or its settings, which hold
-// the trust gate (ADR-008). The list mirrors
-// internal/spec, which this package does not import. Every entry is canonical.
+// the trust gate (ADR-008). The list mirrors internal/spec, which this package does
+// not import; a test in internal/extraspecs compares them. Every entry is canonical.
 var reservedMountPaths = []string{
 	"/run/garm",
 	"/run",

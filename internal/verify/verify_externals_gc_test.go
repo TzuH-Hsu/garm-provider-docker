@@ -17,31 +17,9 @@ import (
 // (NODE24_VERSION in actions/runner's src/Misc/externals.sh).
 const runnerNodeDir = "node24"
 
-// TestVerifyExternalsGCDiag proves the ADR-003 externals, GC and diagnostics
-// contract on a real daemon, using the real provider binary:
-//
-//   - The externals volume is seeded once (Node runtimes present) from the runner
-//     image's own externals, mounted read-only (a `touch` in it fails), and shared
-//     across two allocations with the same image digest.
-//   - A different runner-image digest gets a separate externals volume.
-//   - The opportunistic GC is non-destructive: a superseded-generation cache is
-//     logged for operator pruning but survives the pass.
-//   - The diagnostic-log prune helper deletes an aged file in a diag volume with
-//     full identity labels and keeps a recent one, but does not prune a same-shaped
-//     diag volume with incomplete identity.
-//   - The prune is throttled: a pass inside the interval prunes nothing and leaves
-//     the stamp alone.
-//   - The built runner image has a working pnpm that honors the provider's store.
-//
-// Only a real daemon shows volume labels, read-only mounts, and what survives a GC
-// pass.
-//
-// The controller ID and repo_url are unique per run, so cache volume names cannot
-// collide with existing volumes. Cleanup is label-scoped to the controller ID plus
-// removal of this run's cache volumes, and a before/after volume snapshot checks
-// that no foreign volume was removed.
-//
-// Run with: go test -tags dockerverify -v -run TestVerifyExternalsGCDiag ./internal/verify/
+// TestVerifyExternalsGCDiag checks the externals volume, the log-only cache GC and the
+// diagnostics prune (ADR-003) on a real daemon. The controller ID and repo_url are unique
+// per run, so cache volume names cannot collide with existing volumes.
 func TestVerifyExternalsGCDiag(t *testing.T) {
 	root := repoRoot(t)
 	controllerID := randControllerID(t)
@@ -126,7 +104,7 @@ mode = "off"
 		}
 	}()
 
-	// (1) Externals are seeded once, read-only, and shared across two allocations with
+	// Externals are seeded once, read-only, and shared across two allocations with
 	// the same digest.
 	bA1 := cacheBootstrapPayload("externals-job-a1", repoURL, srv.URL, caBundle)
 	if out, code := runProvider(t, bin, configA, controllerID, "CreateInstance", "", &bA1); code != 0 {
@@ -142,65 +120,62 @@ mode = "off"
 	// (shared across repos).
 	extLabels := dockerOut(t, "volume", "inspect", extVolA, "-f",
 		"cache={{index .Labels \"garm.docker/cache\"}} kind={{index .Labels \"garm.docker/cache-kind\"}} digest={{index .Labels \"garm.docker/image-digest\"}} inst={{index .Labels \"garm.docker/instance-name\"}} repo={{index .Labels \"garm.docker/repo\"}}")
-	t.Logf("[1] externals labels: %s", extLabels)
+	t.Logf("externals labels: %s", extLabels)
 	if !strings.Contains(extLabels, "cache=true") || !strings.Contains(extLabels, "kind=externals") || !strings.Contains(extLabels, "digest="+digestA) {
-		t.Errorf("(1) externals volume labels missing/incorrect: %s", extLabels)
+		t.Errorf("externals volume labels missing/incorrect: %s", extLabels)
 	}
 	for _, forbidden := range []string{"inst=externals-job", "repo=" + repoKey} {
 		if strings.Contains(extLabels, forbidden) {
-			t.Errorf("(1) externals volume must not carry %q: %s", forbidden, extLabels)
+			t.Errorf("externals volume must not carry %q: %s", forbidden, extLabels)
 		}
 	}
 
 	// Seeded once: the volume holds the runner's Node runtimes and the .garm-seeded
 	// marker, copied from the image's own /actions-runner/externals.
 	seededLs := dockerOut(t, "run", "--rm", "-v", extVolA+":/x:ro", "alpine:3.20", "ls", "-A", "/x")
-	t.Logf("[1] externals volume contents: %s", strings.ReplaceAll(seededLs, "\n", " "))
+	t.Logf("externals volume contents: %s", strings.ReplaceAll(seededLs, "\n", " "))
 	if !strings.Contains(seededLs, runnerNodeDir) || !strings.Contains(seededLs, ".garm-seeded") {
-		t.Errorf("(1) externals volume not seeded with Node runtimes + marker: %s", seededLs)
+		t.Errorf("externals volume not seeded with Node runtimes + marker: %s", seededLs)
 	}
 
-	// Both allocations mount the SAME externals volume, READ-ONLY.
+	// Both allocations mount the same externals volume, read-only.
 	for _, runner := range []string{"externals-job-a1", "externals-job-a2"} {
 		if src := mountSource(t, runner, spec.RunnerExternalsDir); src != extVolA {
-			t.Errorf("(1) %s externals mount = %q, want the shared %q", runner, src, extVolA)
+			t.Errorf("%s externals mount = %q, want the shared %q", runner, src, extVolA)
 		}
 	}
 	// The runner must not be able to write the externals: a touch fails.
 	if out, err := dockerTry("exec", "externals-job-a1", "sh", "-c", "touch "+spec.RunnerExternalsDir+"/evil 2>&1"); err == nil {
-		t.Errorf("(1) runner WROTE to the read-only externals mount — cross-repo RCE guard breached: %s", out)
+		t.Errorf("runner wrote to the read-only externals mount — cross-repo RCE guard breached: %s", out)
 	} else {
-		t.Logf("[1] runner write to externals correctly denied (read-only): %s", strings.TrimSpace(out))
+		t.Logf("runner write to externals correctly denied (read-only): %s", strings.TrimSpace(out))
 	}
 
 	// Exactly one externals volume for digest A (seeded once, shared).
 	if n := len(lines(dockerOut(t, "volume", "ls", "-q", "--filter", "name="+extVolA))); n != 1 {
-		t.Errorf("(1) found %d externals volumes for digest A, want exactly 1 (seeded once, shared)", n)
+		t.Errorf("found %d externals volumes for digest A, want exactly 1 (seeded once, shared)", n)
 	}
 
-	// (2) A different image digest gets a separate externals volume.
+	// A different image digest gets a separate externals volume.
 	bB1 := cacheBootstrapPayload("externals-job-b1", repoURL, srv.URL, caBundle)
 	if _, code := runProvider(t, bin, configB, controllerID, "CreateInstance", "", &bB1); code != 0 {
 		t.Fatalf("job b1 CreateInstance exit=%d, want 0", code)
 	}
 	if digestA == digestB {
-		t.Fatal("(2) image A and B share a content digest — the variant build failed to differ")
+		t.Fatal("image A and B share a content digest — the variant build failed to differ")
 	}
 	if _, err := dockerTry("volume", "inspect", extVolB); err != nil {
-		t.Errorf("(2) a different image digest did NOT get its own externals volume %q: %v", extVolB, err)
+		t.Errorf("a different image digest did not get its own externals volume %q: %v", extVolB, err)
 	} else {
-		t.Logf("[2] distinct digest B got a separate externals volume %s", extVolB)
+		t.Logf("distinct digest B got a separate externals volume %s", extVolB)
 	}
 	if src := mountSource(t, "externals-job-b1", spec.RunnerExternalsDir); src != extVolB {
-		t.Errorf("(2) job b1 externals mount = %q, want its own %q", src, extVolB)
+		t.Errorf("job b1 externals mount = %q, want its own %q", src, extVolB)
 	}
 
-	// (3) Log-only GC: a superseded-generation cache is logged but survives. Cache GC
-	// is non-destructive because Docker has no atomic label-qualified volume delete, so
-	// an opportunistic by-name delete could hit a foreign volume. A superseded cache is
-	// logged for the operator, with the exact `docker volume prune` command, and never
-	// auto-deleted. Pre-create a superseded, full-identity toolcache (generation "old",
-	// created 2h ago, past the 30-minute grace) for the same controller and repo.
+	// The log-only GC logs a superseded cache and never deletes it (ADR-003). Pre-create
+	// one with full identity labels for the same controller and repo: generation "old",
+	// created 2h ago, past the 30-minute grace.
 	supersededVol := "garm-cache-toolcache-" + repoKey + "-old"
 	twoHoursAgo := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
 	if out, err := dockerTry("volume", "create",
@@ -213,7 +188,7 @@ mode = "off"
 		"--label", "garm.docker/generation=old",
 		"--label", "garm.docker/last-used="+twoHoursAgo,
 		supersededVol); err != nil {
-		t.Fatalf("(3) seed superseded volume: %v\n%s", err, out)
+		t.Fatalf("seed superseded volume: %v\n%s", err, out)
 	}
 	currentVol := spec.ToolcacheVolumeName(repoKey, imageOSKey(t, imageA), "1")
 
@@ -222,63 +197,58 @@ mode = "off"
 	// capture the provider's stderr, where the stale-cache operator log line goes.
 	_, gcStderr, gcCode := runProviderIO(t, bin, configA, controllerID, "ListInstances", "", nil)
 	if gcCode != 0 {
-		t.Fatalf("(3) ListInstances exit=%d, want 0", gcCode)
+		t.Fatalf("ListInstances exit=%d, want 0", gcCode)
 	}
-	// The superseded cache SURVIVES the GC pass (log-only, never evicted).
 	if _, err := dockerTry("volume", "inspect", supersededVol); err != nil {
-		t.Errorf("(3) the log-only GC REMOVED the superseded-generation volume %q — cache GC must be non-destructive: %v", supersededVol, err)
+		t.Errorf("the log-only GC removed the superseded-generation volume %q — cache GC must be non-destructive: %v", supersededVol, err)
 	} else {
-		t.Logf("[3] the superseded-generation cache %s SURVIVED the GC pass (log-only)", supersededVol)
+		t.Logf("the superseded-generation cache %s survived the GC pass (log-only)", supersededVol)
 	}
-	// ...and it is LOGGED for operator pruning, with the purge command named.
+	// The log names the purge command.
 	if !strings.Contains(gcStderr, supersededVol) || !strings.Contains(gcStderr, "eligible for operator pruning") {
-		t.Errorf("(3) the superseded cache %q was not logged for operator pruning; stderr:\n%s", supersededVol, gcStderr)
+		t.Errorf("the superseded cache %q was not logged for operator pruning; stderr:\n%s", supersededVol, gcStderr)
 	} else if !strings.Contains(gcStderr, "docker volume prune") {
-		t.Errorf("(3) the stale-cache log did not name the operator purge command; stderr:\n%s", gcStderr)
+		t.Errorf("the stale-cache log did not name the operator purge command; stderr:\n%s", gcStderr)
 	} else {
-		t.Logf("[3] the superseded cache was logged for operator pruning with a docker-volume-prune command")
+		t.Logf("the superseded cache was logged for operator pruning with a docker-volume-prune command")
 	}
 	if _, err := dockerTry("volume", "inspect", currentVol); err != nil {
-		t.Errorf("(3) GC removed the CURRENT-generation toolcache %q — it must survive: %v", currentVol, err)
+		t.Errorf("GC removed the current-generation toolcache %q — it must survive: %v", currentVol, err)
 	} else {
-		t.Logf("[3] the current-generation toolcache %s survived GC", currentVol)
+		t.Logf("the current-generation toolcache %s survived GC", currentVol)
 	}
 
-	// (4) The diag-prune helper deletes an aged file and keeps a recent one.
+	// The diag-prune helper deletes an aged file and keeps a recent one.
 	if _, err := dockerTry("volume", "inspect", diagVol); err != nil {
-		t.Fatalf("(4) no diag volume %q was created by the repo-scoped allocation: %v", diagVol, err)
+		t.Fatalf("no diag volume %q was created by the repo-scoped allocation: %v", diagVol, err)
 	}
-	// Write an OLD file, FIFO and empty directory (mtime 10 days ago, past the 7-day
-	// retention) and a RECENT file into the diag volume. Busybox `touch -t` takes an absolute [[CC]YY]
-	// MMDDhhmm stamp (it does not parse relative "10 days ago"), so compute the
-	// stamp here rather than in the container.
+	// Write an old file, FIFO and empty directory (mtime 10 days ago, past the 7-day
+	// retention) and a recent file into the diag volume. Busybox `touch -t` takes only an
+	// absolute stamp, so compute it here.
 	oldStamp := time.Now().AddDate(0, 0, -10).Format("200601021504")
 	if out, err := dockerTry("run", "--rm", "-v", diagVol+":/logs", "alpine:3.20", "sh", "-c",
 		"mkfifo /logs/old.fifo && mkdir /logs/old.dir && touch -t "+oldStamp+" /logs/old.log /logs/old.fifo /logs/old.dir && touch /logs/recent.log && ls -la /logs"); err != nil {
-		t.Fatalf("(4) seed diag files: %v\n%s", err, out)
+		t.Fatalf("seed diag files: %v\n%s", err, out)
 	}
-	// Trigger the GC and prune pass again. The pass in step (3) already ran this
+	// Trigger the GC and prune pass again. The previous pass already ran this
 	// interval's diag-prune round, so expire the stamp first (ADR-003, Garbage
 	// collection).
-	expireDiagPruneStamp(t, controllerID, "(4)")
+	expireDiagPruneStamp(t, controllerID)
 	if _, code := runProvider(t, bin, configA, controllerID, "ListInstances", "", nil); code != 0 {
-		t.Fatalf("(4) ListInstances exit=%d, want 0", code)
+		t.Fatalf("ListInstances exit=%d, want 0", code)
 	}
 	diagLs := dockerOut(t, "run", "--rm", "-v", diagVol+":/logs", "alpine:3.20", "ls", "-A", "/logs")
-	t.Logf("[4] diag volume after prune: %s", strings.ReplaceAll(diagLs, "\n", " "))
+	t.Logf("diag volume after prune: %s", strings.ReplaceAll(diagLs, "\n", " "))
 	if strings.Contains(diagLs, "old.") {
-		t.Errorf("(4) the diag prune did NOT delete the aged old.log, old.fifo and old.dir: %s", diagLs)
+		t.Errorf("the diag prune did not delete the aged old.log, old.fifo and old.dir: %s", diagLs)
 	}
 	if !strings.Contains(diagLs, "recent.log") {
-		t.Errorf("(4) the diag prune wrongly deleted the recent file recent.log: %s", diagLs)
+		t.Errorf("the diag prune wrongly deleted the recent file recent.log: %s", diagLs)
 	}
 
-	// (4b) A diag-named volume with incomplete identity is not pruned. A diag volume
-	// for this controller that lacks a required identity key (no repo-url-digest) is
-	// not provably ours: the strict kind-aware enumeration excludes it, so the
-	// destructive find-delete never runs against it. Seed one with an aged file and
-	// confirm the file survives a GC pass. cleanupController removes it by label,
-	// since it carries this controller ID.
+	// A diag volume that lacks a required identity label (here repo-url-digest) is not
+	// provably ours, so the prune must skip it: an aged file in it survives.
+	// cleanupController removes the volume by its controller ID label.
 	incompleteDiagVol := spec.DiagVolumeName("incomplete-" + token)
 	if out, err := dockerTry("volume", "create",
 		"--label", "garm.docker/managed=true",
@@ -289,29 +259,29 @@ mode = "off"
 		// deliberately NO repo-url-digest → incomplete identity, not a prune target
 		"--label", "garm.docker/last-used="+time.Now().UTC().Format(time.RFC3339),
 		incompleteDiagVol); err != nil {
-		t.Fatalf("(4b) seed incomplete diag volume: %v\n%s", err, out)
+		t.Fatalf("seed incomplete diag volume: %v\n%s", err, out)
 	}
 	oldStamp2 := time.Now().AddDate(0, 0, -10).Format("200601021504")
 	if out, err := dockerTry("run", "--rm", "-v", incompleteDiagVol+":/logs", "alpine:3.20", "sh", "-c",
 		"touch -t "+oldStamp2+" /logs/old-incomplete.log && ls -la /logs"); err != nil {
-		t.Fatalf("(4b) seed incomplete diag file: %v\n%s", err, out)
+		t.Fatalf("seed incomplete diag file: %v\n%s", err, out)
 	}
 	// Expire the stamp so this pass runs a real prune round; a throttled pass
 	// would leave the file in place whatever the identity check decided.
-	expireDiagPruneStamp(t, controllerID, "(4b)")
+	expireDiagPruneStamp(t, controllerID)
 	if _, code := runProvider(t, bin, configA, controllerID, "ListInstances", "", nil); code != 0 {
-		t.Fatalf("(4b) ListInstances exit=%d, want 0", code)
+		t.Fatalf("ListInstances exit=%d, want 0", code)
 	}
 	incompleteLs := dockerOut(t, "run", "--rm", "-v", incompleteDiagVol+":/logs", "alpine:3.20", "ls", "-A", "/logs")
-	t.Logf("[4b] incomplete-identity diag volume after GC: %s", strings.ReplaceAll(incompleteLs, "\n", " "))
+	t.Logf("incomplete-identity diag volume after GC: %s", strings.ReplaceAll(incompleteLs, "\n", " "))
 	if !strings.Contains(incompleteLs, "old-incomplete.log") {
-		t.Errorf("(4b) the diag prune deleted a file in an INCOMPLETE-identity volume %q — strict validation must exclude it from the destructive prune: %s", incompleteDiagVol, incompleteLs)
+		t.Errorf("the diag prune deleted a file in an incomplete-identity volume %q — strict validation must exclude it from the destructive prune: %s", incompleteDiagVol, incompleteLs)
 	} else {
-		t.Logf("[4b] the incomplete-identity diag volume's aged file SURVIVED — strict validation excluded it from the destructive prune")
+		t.Logf("the incomplete-identity diag volume's aged file survived — strict validation excluded it from the destructive prune")
 	}
 
-	// (4c) The diag prune is throttled: a pass inside the interval prunes nothing. The
-	// (4b) pass claimed this interval's round, so an aged file written into the
+	// The diag prune is throttled: a pass inside the interval prunes nothing. The
+	// previous pass claimed this interval's round, so an aged file written into the
 	// complete diag volume now survives a further GC pass, and the stamp container is
 	// unchanged (ADR-003, Garbage collection).
 	stampName := spec.DiagPruneStampName(controllerID)
@@ -319,37 +289,37 @@ mode = "off"
 	expireCacheGCStamp(controllerID) // let the GC pass run so only the diag-prune stamp throttles it
 	if out, err := dockerTry("run", "--rm", "-v", diagVol+":/logs", "alpine:3.20", "sh", "-c",
 		"touch -t "+oldStamp+" /logs/old-throttled.log"); err != nil {
-		t.Fatalf("(4c) seed diag file: %v\n%s", err, out)
+		t.Fatalf("seed diag file: %v\n%s", err, out)
 	}
 	if _, code := runProvider(t, bin, configA, controllerID, "ListInstances", "", nil); code != 0 {
-		t.Fatalf("(4c) ListInstances exit=%d, want 0", code)
+		t.Fatalf("ListInstances exit=%d, want 0", code)
 	}
 	throttledLs := dockerOut(t, "run", "--rm", "-v", diagVol+":/logs", "alpine:3.20", "ls", "-A", "/logs")
 	if !strings.Contains(throttledLs, "old-throttled.log") {
-		t.Errorf("(4c) a GC pass inside the diag-prune interval pruned the diag volume: %s", throttledLs)
+		t.Errorf("a GC pass inside the diag-prune interval pruned the diag volume: %s", throttledLs)
 	} else {
-		t.Logf("[4c] a GC pass inside the interval left the diag volume alone (throttled)")
+		t.Logf("a GC pass inside the interval left the diag volume alone (throttled)")
 	}
 	if stampAfter := strings.TrimSpace(dockerOut(t, "inspect", "-f", "{{.Id}}", stampName)); stampAfter != stampBefore {
-		t.Errorf("(4c) a throttled pass replaced the diag-prune stamp (%s -> %s)", stampBefore, stampAfter)
+		t.Errorf("a throttled pass replaced the diag-prune stamp (%s -> %s)", stampBefore, stampAfter)
 	}
 
-	// (5) The built runner image has a working pnpm that honors the store env.
+	// The built runner image has a working pnpm that honors the store env.
 	// --platform is passed so an amd64 image on an arm64 host does not print a platform
 	// warning to stderr, which dockerOut merges into stdout. lastLine takes the
 	// command's real output regardless of daemon noise.
 	pnpmVer := lastLine(dockerOut(t, "run", "--rm", "--platform", "linux/amd64", "--entrypoint", "pnpm", imageA, "--version"))
 	if pnpmVer == "" {
-		t.Error("(5) `pnpm --version` produced no output in the runner image")
+		t.Error("`pnpm --version` produced no output in the runner image")
 	} else {
-		t.Logf("[5] runner image pnpm --version = %s", pnpmVer)
+		t.Logf("runner image pnpm --version = %s", pnpmVer)
 	}
 	storeDir := lastLine(dockerOut(t, "run", "--rm", "--platform", "linux/amd64", "-e", "npm_config_store_dir=/opt/pnpm-store",
 		"--entrypoint", "pnpm", imageA, "config", "get", "store-dir"))
 	if storeDir != "/opt/pnpm-store" {
-		t.Errorf("(5) pnpm config get store-dir = %q, want /opt/pnpm-store", storeDir)
+		t.Errorf("pnpm config get store-dir = %q, want /opt/pnpm-store", storeDir)
 	} else {
-		t.Logf("[5] pnpm honors the provider store: config get store-dir = /opt/pnpm-store")
+		t.Logf("pnpm honors the provider store: config get store-dir = /opt/pnpm-store")
 	}
 
 	// Tear the allocations down (their caches survive; the deferred cleanup
@@ -424,16 +394,16 @@ func imageDigestHex(t *testing.T, image string) string {
 // expireDiagPruneStamp removes the controller's diag-prune stamp, standing in
 // for the throttle interval elapsing, so the next GC pass runs a prune round. An
 // earlier pass must have claimed a round, so a missing stamp is an error.
-func expireDiagPruneStamp(t *testing.T, controllerID, step string) {
+func expireDiagPruneStamp(t *testing.T, controllerID string) {
 	t.Helper()
 	expireCacheGCStamp(controllerID)
 	stamp := spec.DiagPruneStampName(controllerID)
 	if _, err := dockerTry("inspect", stamp); err != nil {
-		t.Errorf("%s no diag-prune stamp %q after an earlier GC pass ran a prune round: %v", step, stamp, err)
+		t.Errorf("no diag-prune stamp %q after an earlier GC pass ran a prune round: %v", stamp, err)
 		return
 	}
 	if out, err := dockerTry("rm", "-f", stamp); err != nil {
-		t.Fatalf("%s remove the diag-prune stamp %q: %v\n%s", step, stamp, err, out)
+		t.Fatalf("remove the diag-prune stamp %q: %v\n%s", stamp, err, out)
 	}
 }
 

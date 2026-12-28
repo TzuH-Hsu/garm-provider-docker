@@ -64,11 +64,11 @@ func TestNewLeavesNoFileAndWritesStderrOnly(t *testing.T) {
 	}
 }
 
-func TestNewWithFileWritesTheSameLineToFileAndStderr(t *testing.T) {
+func TestNewWithFileAtWritesTheSameLineToFileAndStderr(t *testing.T) {
 	stderr := captureStderr(t)
 	path := filepath.Join(t.TempDir(), "provider.log")
 
-	l, closer := NewWithFile(path)
+	l, closer := NewWithFileAt(path, slog.LevelInfo)
 	l.Info("teardown: DinD sidecar IO", "instance", "gha-1", "written_bytes", 42)
 	if err := closer.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -90,12 +90,12 @@ func TestNewWithFileWritesTheSameLineToFileAndStderr(t *testing.T) {
 	}
 }
 
-func TestNewWithFileAppliesRedactionToTheFile(t *testing.T) {
+func TestNewWithFileAtAppliesRedactionToTheFile(t *testing.T) {
 	captureStderr(t)
 	path := filepath.Join(t.TempDir(), "provider.log")
 	const secret = "s3cr3t-instance-token"
 
-	l, closer := NewWithFile(path)
+	l, closer := NewWithFileAt(path, slog.LevelInfo)
 	l.Warn("callback failed", "error", Redact("POST /status?token="+secret+" refused", secret))
 	_ = closer.Close()
 
@@ -108,28 +108,12 @@ func TestNewWithFileAppliesRedactionToTheFile(t *testing.T) {
 	}
 }
 
-func TestNewWithFileHonoursTheConfiguredLevel(t *testing.T) {
-	captureStderr(t)
-	t.Setenv(LevelEnvVar, "warn")
-	path := filepath.Join(t.TempDir(), "provider.log")
-
-	l, closer := NewWithFile(path)
-	l.Info("dropped")
-	l.Warn("kept")
-	_ = closer.Close()
-
-	file := readFile(t, path)
-	if strings.Contains(file, "dropped") || !strings.Contains(file, "kept") {
-		t.Errorf("file = %q, want only the warn record", file)
-	}
-}
-
-func TestNewWithFileAppendsAcrossInvocations(t *testing.T) {
+func TestNewWithFileAtAppendsAcrossInvocations(t *testing.T) {
 	captureStderr(t)
 	path := filepath.Join(t.TempDir(), "provider.log")
 
 	for _, msg := range []string{"first", "second"} {
-		l, closer := NewWithFile(path)
+		l, closer := NewWithFileAt(path, slog.LevelInfo)
 		l.Info(msg)
 		_ = closer.Close()
 	}
@@ -140,9 +124,9 @@ func TestNewWithFileAppendsAcrossInvocations(t *testing.T) {
 	}
 }
 
-// TestNewWithFileUnusablePathWarnsOnceAndKeepsLogging covers every way the
+// TestNewWithFileAtUnusablePathWarnsOnceAndKeepsLogging covers every way the
 // open can fail: the call must still log to stderr and warn exactly once.
-func TestNewWithFileUnusablePathWarnsOnceAndKeepsLogging(t *testing.T) {
+func TestNewWithFileAtUnusablePathWarnsOnceAndKeepsLogging(t *testing.T) {
 	cases := map[string]string{
 		"missing directory": filepath.Join(t.TempDir(), "no-such-dir", "provider.log"),
 		"relative path":     "provider.log",
@@ -153,7 +137,7 @@ func TestNewWithFileUnusablePathWarnsOnceAndKeepsLogging(t *testing.T) {
 			stderr := captureStderr(t)
 			t.Chdir(t.TempDir())
 
-			l, closer := NewWithFile(path)
+			l, closer := NewWithFileAt(path, slog.LevelInfo)
 			l.Info("still logging")
 			if err := closer.Close(); err != nil {
 				t.Errorf("Close on a stderr-only logger: %v", err)
@@ -176,13 +160,13 @@ func TestNewWithFileUnusablePathWarnsOnceAndKeepsLogging(t *testing.T) {
 	}
 }
 
-// TestNewWithFileWriteFailureWarnsOnceAndStderrContinues simulates the file
+// TestNewWithFileAtWriteFailureWarnsOnceAndStderrContinues simulates the file
 // going bad after a successful open (disk full, descriptor closed under us).
-func TestNewWithFileWriteFailureWarnsOnceAndStderrContinues(t *testing.T) {
+func TestNewWithFileAtWriteFailureWarnsOnceAndStderrContinues(t *testing.T) {
 	stderr := captureStderr(t)
 	path := filepath.Join(t.TempDir(), "provider.log")
 
-	l, closer := NewWithFile(path)
+	l, closer := NewWithFileAt(path, slog.LevelInfo)
 	sink, ok := closer.(*fileSink)
 	if !ok {
 		t.Fatalf("closer is %T, want *fileSink", closer)
@@ -206,9 +190,9 @@ func TestNewWithFileWriteFailureWarnsOnceAndStderrContinues(t *testing.T) {
 	}
 }
 
-func TestNewWithFileCloseIsIdempotent(t *testing.T) {
+func TestNewWithFileAtCloseIsIdempotent(t *testing.T) {
 	captureStderr(t)
-	_, closer := NewWithFile(filepath.Join(t.TempDir(), "provider.log"))
+	_, closer := NewWithFileAt(filepath.Join(t.TempDir(), "provider.log"), slog.LevelInfo)
 	if err := closer.Close(); err != nil {
 		t.Fatalf("first Close: %v", err)
 	}
@@ -234,7 +218,7 @@ func TestHelperAppendProcess(t *testing.T) {
 	}
 	id := os.Getenv(helperIDEnv)
 	payload := strings.Repeat(id, helperPayloadN)
-	l, closer := NewWithFile(path)
+	l, closer := NewWithFileAt(path, slog.LevelInfo)
 	for i := 0; i < helperLines; i++ {
 		l.Info("load", "id", id, "payload", payload)
 	}

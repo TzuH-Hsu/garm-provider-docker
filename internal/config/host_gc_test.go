@@ -85,7 +85,7 @@ func TestLoadHostGCValidation(t *testing.T) {
 		{name: "refuse needs act", body: `hard_pressure_action = "refuse"`, wantErr: `needs mode = "act"`},
 		{name: "refuse needs the probe", body: "mode = \"act\"\nhard_pressure_action = \"refuse\"\nprobe_interval_minutes = 0", wantErr: "probe_interval_minutes"},
 		{name: "unknown hard pressure action", body: `hard_pressure_action = "block"`, wantErr: "hard_pressure_action"},
-		{name: "evict pressure is not available yet", body: `evict_current_caches = "pressure"`, wantErr: "not available in this release"},
+		{name: "evict pressure is not supported", body: `evict_current_caches = "pressure"`, wantErr: "is not supported"},
 		{name: "off skips the rest", body: "mode = \"off\"\nvolume_grace_minutes = 1"},
 		{name: "off skips refuse", body: "mode = \"off\"\nhard_pressure_action = \"refuse\""},
 	}

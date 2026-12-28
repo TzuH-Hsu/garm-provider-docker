@@ -157,16 +157,9 @@ func TestValidateDerivedName(t *testing.T) {
 	}
 }
 
-// TestValidateAllocationNamesPathologicallyLongInstanceName is the
-// derived-name-length-hardening guard for a full allocation attempt: a
-// normal instance name produces valid names for every derived resource, but
-// a pathologically long one — long enough that the generation-nonce-
-// qualified volume names (~44 bytes of fixed overhead: a dash, the
-// 32-hex-char create-nonce, a dash, and the longest suffix "dind-state") push
-// past the 255-byte limit — fails EARLY with a clear,
-// aggregated provider error rather than succeeding here and failing opaquely
-// at the daemon later, deep inside VolumeCreate.
-func TestValidateAllocationNamesPathologicallyLongInstanceName(t *testing.T) {
+// An instance name whose derived resource names exceed 255 bytes is rejected before any
+// Docker call, with an error that names the resource.
+func TestValidateAllocationNamesLength(t *testing.T) {
 	const nonce = "0123456789abcdef0123456789abcdef" // 32 hex chars, matches newCreateNonce's length
 	if len(nonce) != 32 {
 		t.Fatalf("test fixture bug: nonce is %d chars, want 32", len(nonce))
@@ -178,7 +171,7 @@ func TestValidateAllocationNamesPathologicallyLongInstanceName(t *testing.T) {
 		}
 	})
 
-	t.Run("pathologically long instance name fails clearly", func(t *testing.T) {
+	t.Run("long instance name fails clearly", func(t *testing.T) {
 		longName := strings.Repeat("a", 300)
 		err := ValidateAllocationNames(longName, nonce)
 		if err == nil {
@@ -194,9 +187,8 @@ func TestValidateAllocationNamesPathologicallyLongInstanceName(t *testing.T) {
 
 	t.Run("boundary: exactly at the limit for every derived name", func(t *testing.T) {
 		// dind-state has the largest fixed overhead (44 bytes: '-' + the
-		// 32-char nonce + '-' + "dind-state"), so sizing the instance name so
-		// THAT name lands exactly at 255 proves every other, shorter derived
-		// name is within bounds too.
+		// 32-char nonce + '-' + "dind-state"), so when that name is
+		// exactly 255 bytes long every other derived name fits too.
 		instanceName := strings.Repeat("b", dockerNameMaxLength-44)
 		if got := len(DindStateVolumeName(instanceName, nonce)); got != dockerNameMaxLength {
 			t.Fatalf("test fixture bug: DindStateVolumeName length = %d, want exactly %d", got, dockerNameMaxLength)

@@ -39,8 +39,7 @@ func TestCredentialTmpfsMap(t *testing.T) {
 
 	// The tmpfs must be owned by the runner uid/gid so the unprivileged
 	// delivery exec can write into it and the runner can read it back
-	// (ADR-002). The daemon honors uid/gid in the short syntax and rejects them in the
-	// long syntax, so this is the load-bearing assertion.
+	// (ADR-002). The daemon accepts uid/gid only in the short syntax.
 	if kv["uid"] != RunnerUID || kv["gid"] != RunnerGID {
 		t.Errorf("tmpfs uid/gid = uid=%q gid=%q, want uid=%s gid=%s", kv["uid"], kv["gid"], RunnerUID, RunnerGID)
 	}
@@ -248,10 +247,9 @@ func mountByTarget(mounts []mount.Mount, dest string) (mount.Mount, bool) {
 	return mount.Mount{}, false
 }
 
-// TestBuildRunnerContainerExternalsAndDiagMounts: the externals volume is
-// mounted READ-ONLY at RunnerExternalsDir and the diag volume READ-WRITE at
-// RunnerDiagDir when their names are set (ADR-003). The externals RO flag is
-// the load-bearing cross-repo-RCE guard.
+// The externals volume is mounted read-only and the diag volume read-write when their
+// names are set (ADR-003). Repositories share the externals volume, so a writable mount
+// would let one repository's job run code in another's.
 func TestBuildRunnerContainerExternalsAndDiagMounts(t *testing.T) {
 	_, host := BuildRunnerContainer(RunnerContainerSpec{
 		Image:               "x",

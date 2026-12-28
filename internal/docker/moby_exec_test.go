@@ -10,13 +10,13 @@ import (
 	"time"
 )
 
-// pipeExecConn is a net.Pipe-backed execConn fake, so streamExec's cancellation and
+// pipeExecConn is a net.Pipe-backed execConn fake, so streamExecTo's cancellation and
 // leak-freedom behavior can be exercised without a Docker daemon. Its output()
 // read end blocks until the peer writes or the connection is closed; Close()
 // closes both ends, which is what a ctx-driven force-close must do to unblock a
 // StdCopy that is waiting on it.
 type pipeExecConn struct {
-	out     net.Conn // streamExec reads exec output from here
+	out     net.Conn // streamExecTo reads exec output from here
 	outPeer net.Conn // the write side; closing it yields EOF, closing out yields ErrClosedPipe
 
 	writes     atomic.Int64
@@ -48,17 +48,17 @@ func (p *pipeExecConn) Close() {
 	p.outPeer.Close()
 }
 
-// TestStreamExecCancellationUnblocks proves that cancelling ctx while
-// streamExec is blocked draining the exec output force-closes the hijacked
+// TestStreamExecToCancellationUnblocks proves that cancelling ctx while
+// streamExecTo is blocked draining the exec output force-closes the hijacked
 // connection, unblocks the drain, and surfaces ctx.Err().
-func TestStreamExecCancellationUnblocks(t *testing.T) {
+func TestStreamExecToCancellationUnblocks(t *testing.T) {
 	conn := newPipeExecConn()
 	ctx, cancel := context.WithCancel(context.Background())
 
 	done := make(chan error, 1)
-	go func() { done <- streamExec(ctx, "c1", conn, nil) }()
+	go func() { done <- streamExecTo(ctx, "c1", conn, nil, io.Discard) }()
 
-	// Cancel and require a prompt return: if streamExec did not force-close on
+	// Cancel and require a prompt return: if streamExecTo did not force-close on
 	// cancellation it would block on StdCopy forever (the pipe never gets a
 	// writer), and this would hang until the safety timeout fires.
 	cancel()
@@ -66,10 +66,10 @@ func TestStreamExecCancellationUnblocks(t *testing.T) {
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("streamExec err = %v, want it to wrap context.Canceled", err)
+			t.Fatalf("streamExecTo err = %v, want it to wrap context.Canceled", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("streamExec did not return after cancellation — blocked or leaked")
+		t.Fatal("streamExecTo did not return after cancellation — blocked or leaked")
 	}
 
 	if conn.closes.Load() == 0 {
@@ -77,10 +77,10 @@ func TestStreamExecCancellationUnblocks(t *testing.T) {
 	}
 }
 
-// TestStreamExecSuccessNoLeak proves the happy path: a clean EOF from the exec
-// output makes streamExec return nil, close the connection exactly once, and
+// TestStreamExecToSuccessNoLeak proves the happy path: a clean EOF from the exec
+// output makes streamExecTo return nil, close the connection exactly once, and
 // half-close stdin — with no dependence on cancellation.
-func TestStreamExecSuccessNoLeak(t *testing.T) {
+func TestStreamExecToSuccessNoLeak(t *testing.T) {
 	conn := newPipeExecConn()
 
 	// Close the output peer from a goroutine so StdCopy sees a clean EOF (the
@@ -88,8 +88,8 @@ func TestStreamExecSuccessNoLeak(t *testing.T) {
 	// would.
 	go conn.outPeer.Close()
 
-	if err := streamExec(context.Background(), "c1", conn, nil); err != nil {
-		t.Fatalf("streamExec success path returned error: %v", err)
+	if err := streamExecTo(context.Background(), "c1", conn, nil, io.Discard); err != nil {
+		t.Fatalf("streamExecTo success path returned error: %v", err)
 	}
 	if got := conn.closeWrite.Load(); got != 1 {
 		t.Errorf("CloseWrite called %d times, want 1 (stdin half-closed exactly once)", got)
