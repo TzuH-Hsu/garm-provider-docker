@@ -40,7 +40,8 @@ These are documented and are not vulnerabilities by themselves:
   VM-based provider would contain.
 - `privileged-sidecar` gives job code a path to root on the host.
 - Jobs have passwordless `sudo` inside their own container.
-- Jobs have outbound network access by default. With `[network].internal = true`
+- Jobs have outbound network access by default, including to your LAN and, on a
+  cloud VM, to its metadata service. With `[network].internal = true`
   they have no route to other networks, but still reach services on the host
   that listen on all interfaces.
 - On pools with `disable_jit_config`, registration writes the runner's
@@ -48,44 +49,26 @@ These are documented and are not vulnerabilities by themselves:
   move to a memory-backed `tmpfs`. On a host with swap, `tmpfs` contents can be
   swapped to disk.
 - Jobs for the same repository share caches, so one job can affect a later one.
+  They also share the runner's diagnostic logs, across cache trust tiers: any of
+  them can read, change or delete the logs of the others.
 - Nothing limits how much disk a job uses while it runs, in its workspace, its
   containers' writable layers, its Docker-in-Docker data or the shared cache
   volumes. One job can fill the host's disk and stop the other jobs.
-- With the opt-in DinD image cache (`[dind_cache]` and a pool's
-  `"dind_cache": true`, off by default), a `privileged-sidecar` pool's jobs
-  share a persistent Docker data root per slot. The scrub before each job
-  removes the previous job's containers, volumes, networks, plugins, swarm
-  state and tags; pulled images stay, and with `retain = "all"` so does the
-  build cache. Under the default `untrusted = "wipe"`, state carries forward
-  only from a job whose runner image's job-started hook attests a trusted ref
-  (an event in `trusted_events`, an actor and triggering actor not in
-  `untrusted_actors`, and the default branch) with an HMAC keyed by a per-job
-  secret; any other job, a job whose hook did not run, or a missing or
-  invalid attestation leaves the slot to be wiped before the next job.
-  `trusted_events` accepts only `push`, `schedule`, `workflow_dispatch`,
-  `merge_group`, `release` and `repository_dispatch`. The config fails to load
-  with any other event, because people without write access can trigger many of
-  them on the default branch (`pull_request_target`, `issue_comment`,
-  `workflow_run`) and the hook cannot tell a fork's pull request apart. This
-  is defense in depth, not a boundary: job code that runs before the hook can
-  read the key and sign anything, and a trusted job can still leave poisoned
-  images or build cache for later trusted jobs of the same repository and
-  pool. The outcome is recorded in never-started containers on the host, out
-  of every job's reach: an untrusted marker (`garm-dind-untrusted-*`) for the
-  running job, and a trusted record (`garm-dind-trusted-*`) only for a slot
-  whose last job attested. A slot keeps its state only while its trusted
-  record is present, and each lease consumes it, so removing either container
-  by hand (for example with `docker container prune`) only causes a wipe.
-  Enable the cache only on pools
-  whose jobs are all trusted; see the
-  [config reference](docs/config-reference.md#dind_cache-dind-image-cache).
+- The opt-in [DinD image cache](docs/config-reference.md#dind_cache-dind-image-cache)
+  and [dependency cache](docs/config-reference.md#dep_cache-dependency-cache-experimental),
+  both experimental, keep state between jobs. By default, state from an
+  untrusted job is wiped from a DinD slot, and a trusted-tier dependency cache
+  pool refuses such a job. These checks are defense in depth, not a boundary: a
+  trusted job can still poison later ones. Enable the DinD cache only on pools
+  whose jobs are all trusted. Pools with `cache_tier = "untrusted"` get caches
+  of their own, but on a `privileged-sidecar` pool that separates nothing.
 - Runner and DinD containers have memory and CPU limits only when the operator
   sets them (`[resources]`), and never PID limits. Without them, one job can slow
   down or starve the other jobs on the host.
 
-The README's [security section](README.md#security-and-trust-boundary) and
-[ADR-001](docs/adr/ADR-001-dind-strategy.md) explain the trust model. This
-provider is meant for repositories you control, not for untrusted code.
+The [security model](docs/security-model.md) lists the threats, what remains and
+what you can do about it. This provider is meant for repositories you control,
+not for untrusted code.
 
 Problems in GARM itself belong in
 [cloudbase/garm](https://github.com/cloudbase/garm).
