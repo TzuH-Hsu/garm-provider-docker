@@ -170,6 +170,9 @@ with a large PyTorch install that was about 15 GB instead of 7.6 GB.
 The runner images therefore set `UV_CACHE_DIR` to `/actions-runner/_work/.uv-cache` (`.uv-cache` in
 `RUNNER_WORKDIR`). The cache is on the job's own volume and is removed with it, so it carries nothing to the next job.
 
+To check that uv did not copy, look at a file in the environment. After a hard link, `stat -c %h <file>` prints 2 or
+more. After a clone (XFS with reflink, btrfs) it prints 1, and `filefrag -v <file>` marks the extents `shared`.
+
 - **Another location.** A `UV_CACHE_DIR` in the workflow's `env`, or in the pool's `extra_env` (add the name to
   `[extra_specs].allowed_env`), replaces the default.
 - **A `cache-dir` in the project's `uv.toml` or `pyproject.toml` no longer applies,** because uv prefers the variable.

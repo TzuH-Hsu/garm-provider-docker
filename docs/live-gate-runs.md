@@ -12,6 +12,7 @@ that commit to read it, for example `git show 92d6c85:scripts/demo-m0.sh`.
 
 | Run | Date | Runner image | `verify`, `none` | `verify`, `--dind` | `verify`, `--pool --non-jit` | `postjob` | Script at |
 |---|---|---|---|---|---|---|---|
+| [`v0.4.1`](#v041-2026-12-28-to-2026-12-29) draft release assets; the config cases were run by hand | 2026-12-28 to 2026-12-29 | Ubuntu 24.04 and 26.04, digest-pinned | 30 PASS on each | 61 PASS, 26.04 only, with mirror | 32 PASS, 26.04 | all PASS | 31e17e3 |
 | [`v0.4.0-rc.1`](#release-candidate-v040-rc1-2026-12-27) release assets; the CPU limit and config cases were run by hand | 2026-12-27 | Ubuntu 24.04 and 26.04, digest-pinned | 30 PASS on each | 61 PASS, 26.04 only, with mirror | 32 PASS, 26.04 | all PASS | 731be4a |
 | [`v0.3.0-rc.1`](#release-candidate-v030-rc1-on-amd64-2026-12-26) release assets; the downgrade case was run by hand | 2026-12-26 | Ubuntu 24.04 and 26.04, digest-pinned | 28 PASS on each | 59 PASS, 26.04 only, with mirror | not run | all PASS | ef5fc32 |
 | [`v0.3.0-rc.1`, host GC on amd64](#v030-rc1-host-gc-on-amd64-2026-12-25), release asset; every case was run by hand | 2026-12-25 | none | not run | not run | not run | not run | not used |
@@ -84,9 +85,66 @@ compare only between runs of the same revision:
   assets and images of the release candidates. The final releases were built again from the
   same commits, so their files and image digests differ. `v0.2.18-rc.1` is also
   the first gate of the Ubuntu 24.04 image since `v0.2.3`.
+- `v0.4.1` had no release candidate. The gate ran the draft of the release itself.
 
 After the records come the [known upstream issue](#known-upstream-issue) they
 refer to and [what is still unverified](#still-unverified).
+
+## `v0.4.1`, 2026-12-28 to 2026-12-29
+
+The [live gate](live-gate.md) has been run end to end against a live GARM with
+the draft release assets and the images of `v0.4.1`, from 2026-12-28 to
+2026-12-29, on an amd64 host. There was no release candidate: these are the files
+and images of the release itself, built from 31e17e3.
+
+**Environment**
+
+- GARM v0.2.2 (scale-set dispatch, no webhook; one pool for the non-JIT case);
+  provider `interface_version` v0.1.0; Docker Engine 29.10.2, with its data on XFS
+  with `reflink=1`.
+- Provider: the `linux_amd64` release asset, sha256
+  `333551ad4e59fc1e060afa124877cba0793a3e4bac213b7837a55c12411b4fe8`, with its
+  checksum and signature verified.
+- Runner images, digest-pinned:
+  - `ghcr.io/tzuh-hsu/garm-runner-noble@sha256:1ed588accb9da2b669df7c90b1434da585e8c98f1a20b059e2212688c0fa7b4f`
+  - `ghcr.io/tzuh-hsu/garm-runner-resolute@sha256:6b9205bd03c7448ec924ec4646f1bdb604413372c21f8245a3a6bb73915cadcb`
+- DinD image `docker:dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c`
+  and a Docker Hub pull-through mirror.
+
+**Results**
+
+| Variant | `verify` | GitHub jobs | `postjob` |
+|---|---|---|---|
+| Ubuntu 24.04, `none` | 30 PASS, 0 FAIL | succeeded on the third run | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `none` | 30 PASS, 0 FAIL | succeeded on the third run | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--dind` + registry mirror | 61 PASS, 0 FAIL | the job and the container job succeeded | 2 PASS, 0 FAIL |
+| Ubuntu 26.04, `--pool --non-jit` | 32 PASS, 0 FAIL | succeeded | 2 PASS, 0 FAIL |
+
+- **Two failed runs of the `none` jobs.** Both came from the uv step that was new
+  in the test workflow, not from the release. `verify` and `postjob` passed each
+  time. The first version called uv without installing it. The second accepted only
+  a hard link as proof that uv had not copied, but on XFS uv clones the file
+  (reflink), which leaves the link count at 1. The third version accepts a hard
+  link, or a file whose extents are all shared, and adds a control.
+- **uv cache.** In both `none` jobs, with uv 0.14.0, `UV_CACHE_DIR` was
+  `/actions-runner/_work/.uv-cache`, and a compiled library from a numpy install
+  shared its extent with the cache. The control, a cache in the container's own
+  layer as before `v0.4.1`, shared none: a full copy. uv on ext4, where it would
+  use a hard link, was not part of this run.
+- **Skipped check.** The script skipped its disk probe check in `none` and
+  `--pool --non-jit`, because host GC was `off` in the gate entry's config.
+- **Non-JIT registration token.** While the non-JIT runner registered, a normal
+  user on the host sampled the command lines of all processes. The registration
+  command was seen in 868 samples, and none contained a token.
+- **Upgrade.** By hand, without a job: a config in use with `v0.2.19` loaded
+  without a change and without a warning, and `ValidatePoolInfo` accepted the
+  `extra_specs` in use with it.
+- **Rejected values.** `ValidatePoolInfo` rejects a `runner_cpus` above the
+  operator's value, and an `extra_env` value with a line break.
+- **Logs.** The provider log has no errors.
+
+**Not run.** The CPU limit and downgrade cases of the `v0.4.0-rc.1` gate, and the
+`dockerverify` suite on this commit.
 
 ## Release candidate `v0.4.0-rc.1`, 2026-12-27
 
