@@ -48,7 +48,7 @@ updates:
       exclude:
         - "myoung34/github-runner"
     commit-message:
-      prefix: "build(deps)"
+      prefix: "deps"
     groups:
       container-base-images:
         applies-to: version-updates
@@ -95,7 +95,7 @@ updates:
     cooldown:
       default-days: 3
     commit-message:
-      prefix: "build(deps)"
+      prefix: "deps"
     groups:
       go-modules:
         applies-to: version-updates

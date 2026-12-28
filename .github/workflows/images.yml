@@ -1,17 +1,18 @@
 # Builds and publishes the runner images and the provider binary image to GHCR.
 #
-# On a pushed `v*` tag, check-tag first fails if the commit is not on main.
+# It publishes a `v*` tag that release-please.yml dispatches with `publish`
+# set, or that is pushed by hand. check-tag first fails if the commit is not on
+# main.
 # Then publish-build pushes each image by digest only (no tag moves), and
 # publish-tag, which needs every build leg, tags all images.
 # promote-latest moves `:latest` when a release becomes a full release, so a
 # tag push alone never does; release.yml creates a draft and a maintainer
-# publishes it. dry-run (workflow_dispatch) builds with `push: false`, no
-# `packages` scope and no registry login.
+# publishes it. dry-run (any other workflow_dispatch) builds with
+# `push: false`, no `packages` scope and no registry login.
 #
-# Every job's `if:` names the one event it runs for, except check-tag, which
-# also runs for a dry run and only reports there. Publish jobs check
-# `event_name == 'push'` as well as `ref_type == 'tag'`, because
-# `workflow_dispatch` accepts a tag as `--ref`.
+# Publish jobs check for a push or `publish` as well as `ref_type == 'tag'`,
+# because `workflow_dispatch` accepts a tag as `--ref`. check-tag also runs for
+# a dry run and only reports there.
 #
 # promote-latest uses `release: released`, which fires when a draft is
 # published as a full release or a pre-release is promoted, not when a
@@ -31,6 +32,11 @@ on:
   release:
     types: [released]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tag chosen as the ref. Off means a dry run.
+        type: boolean
+        default: false
 
 # The release event and the tag push share a ref, so promote-latest waits for
 # a running publish-tag instead of looking for `:<tag>` before it exists. A
@@ -56,7 +62,7 @@ jobs:
   # the script cannot tell.
   check-tag:
     name: commit is on main
-    if: (github.event_name == 'push' && github.ref_type == 'tag') || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'release'
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
@@ -70,14 +76,14 @@ jobs:
 
       - name: Check that the commit is on main
         env:
-          MODE: ${{ (github.event_name == 'push' && github.ref_type == 'tag') && 'require' || 'report' }}
+          MODE: ${{ (github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)) && 'require' || 'report' }}
         run: scripts/check-tag-on-main.sh "${MODE}" "${GITHUB_SHA}"
 
   # Stage 1 of 2: pushes each image by digest and moves no tag.
   publish-build:
     name: publish-build (${{ matrix.name }})
     needs: check-tag
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
     # Not ubuntu-slim: buildx needs a Docker daemon (actions/runner-images#13541).
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -186,7 +192,7 @@ jobs:
   publish-tag:
     name: publish-tag
     needs: publish-build
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
     # Not ubuntu-slim: buildx needs a Docker daemon.
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -306,7 +312,7 @@ jobs:
   dry-run:
     name: dry-run (${{ matrix.name }})
     needs: check-tag
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !(github.ref_type == 'tag' && inputs.publish)
     # Not ubuntu-slim: buildx needs a Docker daemon.
     runs-on: ubuntu-latest
     timeout-minutes: 45

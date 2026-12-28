@@ -1,20 +1,10 @@
 # Changelog
 
-Notable changes are listed here, in the
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. The project
-follows [Semantic Versioning](https://semver.org/). Before `v1.0.0`, a minor
-release may include breaking changes.
-
-Earlier versions are described on the
-[releases page](https://github.com/TzuH-Hsu/garm-provider-docker/releases).
-
-## [Unreleased]
-
-### Fixed
-
-- The runner images set `UV_CACHE_DIR` to `.uv-cache` in the job's work directory, unless it already has a value. uv's
-  default cache is on another mount than the workspace, so uv could not hard-link and stored every package twice. See
-  [uv](docs/package-store-installs.md#uv).
+Changes in each version, newest first. The
+[releases page](https://github.com/TzuH-Hsu/garm-provider-docker/releases) also
+says what to do before an upgrade, and describes the versions before `v0.2.9`.
+The project follows [Semantic Versioning](https://semver.org/). Before `v1.0.0`,
+a minor release may include breaking changes.
 
 ## [0.4.0] - 2026-12-27
 
@@ -664,7 +654,6 @@ with `spawn npm ENOENT` in a job that has not set up Node.js before it. Run
   output was previously discarded.
 - A runner that never started no longer produces an exit report on delete.
 
-[Unreleased]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.4.0...HEAD
 [0.4.0]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.19...v0.3.0
 [0.2.19]: https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.2.18...v0.2.19

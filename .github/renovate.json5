@@ -54,8 +54,8 @@
 
   // Same commit form as Dependabot's Docker and Go module updates.
   semanticCommits: "enabled",
-  semanticCommitType: "build",
-  semanticCommitScope: "deps",
+  semanticCommitType: "deps",
+  semanticCommitScope: null,
 
   // No `minimumReleaseAge`. go.mod and the Dockerfile must change together,
   // and an age check only works if both datasources report a release time.

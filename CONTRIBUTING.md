@@ -144,7 +144,7 @@ reaches users only with a release, so then:
    with `docker buildx imagetools inspect myoung34/github-runner:ubuntu-noble`
    (and `:ubuntu-resolute`).
 2. Run `scripts/check-runner-version.sh`.
-3. [Cut a release](RELEASING.md) and tell users the date in the changelog.
+3. [Cut a release](RELEASING.md) and tell users the date on its release page.
 
 ## Branches and commits
 
@@ -163,7 +163,8 @@ Name branches `<type>/<short-description>`, for example
 | `refactor` | Code changes with no behaviour change |
 | `test` | Tests only |
 | `perf` | Performance |
-| `build` | Go toolchain, module and base image updates |
+| `deps` | Go toolchain, module and base image updates |
+| `build` | Build settings |
 | `ci` | Workflows and repository automation |
 | `chore` | Other maintenance |
 
@@ -190,8 +191,10 @@ or `copilot/...`.
 - CI must pass, and review threads must be resolved.
 - Write the title in the commit form above and say what changes for the user,
   without ADR numbers or phases: `feat: remove old cache volumes automatically
-  (opt-in)`, not `feat: host GC act mode (phase 2)`. Titles appear in the release
-  notes.
+  (opt-in)`, not `feat: host GC act mode (phase 2)`. Release Please builds
+  the changelog and the release notes from the titles of `feat`, `fix`, `perf`,
+  `revert` and `deps` changes and from `BREAKING CHANGE:` lines, so do not edit
+  `CHANGELOG.md`.
 - Pull requests are squash-merged. The title becomes the commit title. The
   description is the default commit message, which the maintainer may shorten
   when merging, keeping any `BREAKING CHANGE:` line.
