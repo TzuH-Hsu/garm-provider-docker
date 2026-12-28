@@ -19,6 +19,7 @@ For the live gate's own failures, see the troubleshooting table in
 - [Creates fail: range of CPUs](#creates-fail-range-of-cpus)
 - [Creates fail: `sysbox-runc` runtime missing](#creates-fail-sysbox-runc-runtime-missing)
 - [DinD jobs fail: the sidecar's daemon never comes up](#dind-jobs-fail-the-sidecars-daemon-never-comes-up)
+- [A job stays queued](#a-job-stays-queued)
 - [A runner stays `pending` or `installing` in GARM](#a-runner-stays-pending-or-installing-in-garm)
 - [GARM in a container: slow creates, or zombie processes](#garm-in-a-container-slow-creates-or-zombie-processes)
 - [The disk fills up](#the-disk-fills-up)
@@ -118,7 +119,9 @@ rule.
 
 **Fix.** Serve GARM over `https`. If this is the controller's only provider,
 loopback URLs work too, because the provider runs where GARM runs and the
-runner containers never call GARM. Use the port of GARM's `[apiserver]`:
+runner containers never call GARM. Use the port of GARM's `[apiserver]`. When
+GARM runs in a container, that is the port inside the container, not the one
+published on the host:
 
 ```sh
 garm-cli controller update \
@@ -240,6 +243,42 @@ set `storage_driver` explicitly (`vfs` is slower but more compatible; see
 (`WAIT_FOR_DOCKER_SECONDS`) is a reserved name, so `extra_specs` cannot change
 it.
 
+## A job stays queued
+
+**Symptom.** GitHub shows the job as queued, and no runner picks it up.
+
+**Fix.** Find out how far the job got. `garm-cli scaleset list` prints the scale
+set's ID.
+
+1. **Is the scale set right?** `garm-cli scaleset show <id>` must show it enabled,
+   with this provider, the job's repository or its organization or enterprise, and
+   a `Max Runners` above the number of jobs already running. The workflow's
+   `runs-on` must be the scale set's name, or labels it was created with
+   (`Labels` in the output).
+2. **Did GARM get the job?** `garm-cli scaleset job list <id>` (GARM v0.2.2 and
+   later) lists queued and running jobs. If the job is missing, the problem is
+   between GitHub and GARM: check `runs-on` again, whether the runner group allows
+   the repository, and GARM's log for GitHub errors.
+3. **Was a runner created?** `garm-cli runner list <id>` lists the scale set's
+   runners. If there is none, or they come and go, creates are failing: look for
+   the error in [GARM's log](#where-the-logs-are) and find it in the entries above.
+   The first create on a host also pulls the runner image, about 1 GB, unless you
+   pulled it before.
+4. **Is the runner stuck?** `garm-cli runner show <runner name>` prints its status
+   and the provider's messages. See
+   [the next entry](#a-runner-stays-pending-or-installing-in-garm).
+
+GitHub also stops assigning jobs to a runner version that is too old
+([Pinning images](install.md#pinning-images)).
+
+On GARM v0.2.1, a scale set can stall on a runner left at `pending` or
+`installing`. GARM v0.2.2 fixes this; see
+[Runner status](how-it-works.md#runner-status).
+
+For a pool, use `garm-cli pool show <id>` and `garm-cli runner list <id>`. The
+pool's tags must match `runs-on`, and GARM learns of the job only through a
+[webhook](install.md#pools).
+
 ## A runner stays `pending` or `installing` in GARM
 
 The provider reports `installing` after it delivers the credentials and `idle`
@@ -279,7 +318,7 @@ GARM's `runner_bootstrap_timeout` removes a runner that never comes online.
 
 **Scale sets on GARM v0.2.1 stall** when a job starts while its runner is
 still `pending` or `installing`. GARM v0.2.2 removes the stall; see
-[Compatibility](../README.md#compatibility).
+[Runner status](how-it-works.md#runner-status).
 
 ## GARM in a container: slow creates, or zombie processes
 
