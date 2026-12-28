@@ -10,13 +10,13 @@ import (
 // [host_gc] modes (ADR-007, Configuration).
 const (
 	// HostGCModeAct does everything log does, and also wipes superseded cache
-	// volumes and removes retired images (ADR-007, Rollout phase 2).
+	// volumes and removes retired images (ADR-007).
 	HostGCModeAct = "act"
 	// HostGCModeLog runs the detached round, computes and logs every decision, and
 	// writes only records and tombstone releases. It is the default.
 	HostGCModeLog = "log"
 	// HostGCModeOff runs no round, no probe and no records; the housekeeping runs
-	// inside ListInstances and CreateInstance as it did before host GC.
+	// inside ListInstances and CreateInstance instead.
 	HostGCModeOff = "off"
 )
 
@@ -28,8 +28,8 @@ const (
 	LayerFilesystemIgnore   = "ignore"
 )
 
-// The two open-question switches (ADR-007, Q2 and Q3). evict_current_caches accepts
-// only "never" in this release.
+// hard_pressure_action and evict_current_caches values (ADR-007). Load rejects
+// evict_current_caches = "pressure", which is not implemented.
 const (
 	HardPressureActionLog    = "log"
 	HardPressureActionRefuse = "refuse"
@@ -234,7 +234,7 @@ func (h HostGC) validateSwitches() error {
 		// Refusing is fair only after a round tried to reclaim, which a log-mode
 		// round never does; and without a probe there is no level to act on.
 		if h.EffectiveMode() != HostGCModeAct {
-			return fmt.Errorf(`hard_pressure_action = "refuse" needs mode = "act": a create is refused only after a round has tried to reclaim space (ADR-007, Q3)`)
+			return fmt.Errorf(`hard_pressure_action = "refuse" needs mode = "act": a create is refused only after a round has tried to reclaim space`)
 		}
 		if h.ProbeIntervalMinutes == 0 {
 			return fmt.Errorf(`hard_pressure_action = "refuse" needs the disk probe: set probe_interval_minutes above 0`)
@@ -245,7 +245,7 @@ func (h HostGC) validateSwitches() error {
 	switch h.EvictCurrentCaches {
 	case EvictCurrentCachesNever:
 	case EvictCurrentCachesPress:
-		return fmt.Errorf(`evict_current_caches = "pressure" is not available in this release: current caches are never evicted until the wipe protocol is proven (ADR-007, Q2)`)
+		return fmt.Errorf(`evict_current_caches = "pressure" is not supported: current caches are never evicted; use "never"`)
 	default:
 		return fmt.Errorf(`evict_current_caches = %q is invalid: must be "never"`, h.EvictCurrentCaches)
 	}

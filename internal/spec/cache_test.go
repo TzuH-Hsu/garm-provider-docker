@@ -218,10 +218,9 @@ func TestCacheVolumeLabels(t *testing.T) {
 	}
 }
 
-// TestCacheVolumesExcludedFromTeardownPredicate is the load-bearing ADR-004
-// reconciliation: the teardown/orphan-sweep/rollback predicate (MatchesPredicate)
-// and the runner-identity check (IsManagedRunner) must NEVER match a cache
-// volume, in EITHER controller-scope, so teardown and sweep leave caches alone.
+// Neither the teardown, sweep and rollback predicate (MatchesPredicate) nor
+// IsManagedRunner may match a cache volume, whichever controller asks, so teardown and
+// sweep leave caches alone (ADR-004).
 func TestCacheVolumesExcludedFromTeardownPredicate(t *testing.T) {
 	id := CacheVolumeIdentity{ControllerID: "ctrl-1", RepoKey: "octo-org-octo-repo-0123456789ab"}
 	lastUsed := time.Date(2026, 7, 21, 12, 0, 0, 0, time.UTC)

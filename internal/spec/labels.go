@@ -167,10 +167,9 @@ func (id AllocationIdentity) ResourceLabels(resource string, createdAt time.Time
 //	  AND has garm.docker/instance-name
 //	  AND NOT garm.docker/cache=true
 //
-// TeardownAll and the orphan sweep list with this filter; per-instance teardown narrows
-// it by name. Every removal re-checks MatchesPredicate on the labels in hand. The list
-// endpoints have no negative label filter and need none: cache volumes never carry
-// instance-name, so the third condition already excludes them.
+// Docker has no negative label filter, so the filter omits the last condition. Cache
+// volumes never carry instance-name, so it already excludes them; callers still re-check
+// MatchesPredicate before every removal.
 func MatchPredicateFilters(controllerID string) filters.Args {
 	return filters.NewArgs(
 		filters.Arg("label", LabelManaged+"=true"),

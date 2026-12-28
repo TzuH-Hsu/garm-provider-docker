@@ -1,28 +1,9 @@
 //go:build dockerverify
 
-// Cache ensure, seed, mount and GC coordination against a real daemon.
-//
-//   - A cache-enabled allocation reuses its warm caches, and a valid warm cache is
-//     not deleted by the post-create revalidation. Failing closed on a transient
-//     inspect error is unit-tested, because the CLI binary cannot inject one.
-//
-//   - The externals volume is fully seeded before the runner starts: the running
-//     runner executes a Node binary through the read-only externals mount, which a
-//     half-populated tree would fail. The flocked seed is idempotent: a second
-//     allocation with the same digest does not re-copy, so the .garm-seeded
-//     marker's mtime is unchanged and exactly one externals volume exists.
-//
-//   - The diagnostics prune helper does not wedge the deterministic diag volume
-//     name: after a GC pass the diag volume still carries its identity labels, and
-//     the next allocation for the repo gets a cache hit. The race with a volume
-//     auto-created during the helper's create is unit-tested, because it cannot be
-//     injected deterministically through the binary.
-//
-// Each run uses a unique controller ID and repo URL, cleans up by label plus
-// explicit removal of its own cache volumes, and compares a before/after volume
-// snapshot, so it never touches foreign volumes or containers.
-//
-// Run with: go test -tags dockerverify -v -run TestVerifySeedBeforeStart ./internal/verify/
+// Cache reuse, externals seeding and diagnostics pruning on a real daemon. The transient
+// inspect error and the race with a volume auto-created during the prune helper's create
+// are unit-tested, because the binary offers no way to inject them.
+
 package verify
 
 import (

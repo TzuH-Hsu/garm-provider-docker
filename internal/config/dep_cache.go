@@ -16,7 +16,7 @@ const (
 )
 
 // depCacheTools are every tool name ADR-008 specifies. depCacheToolsAvailable are the
-// ones this release implements; the others are rejected until their own change.
+// implemented ones; Load rejects the others.
 var (
 	depCacheTools          = []string{DepToolGo, DepToolPip, DepToolUV, DepToolNpm}
 	depCacheToolsAvailable = []string{DepToolGo}
@@ -271,7 +271,7 @@ func (d DepCache) validateTools() error {
 		}
 		seen[tool] = true
 		if !slices.Contains(depCacheToolsAvailable, tool) {
-			return fmt.Errorf("allowed_tools entry %q is not available in this release: only %v are implemented (ADR-008, phase 1)", tool, depCacheToolsAvailable)
+			return fmt.Errorf("allowed_tools entry %q is not supported: the supported tools are %v", tool, depCacheToolsAvailable)
 		}
 	}
 	return nil

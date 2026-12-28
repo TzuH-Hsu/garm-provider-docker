@@ -1,14 +1,15 @@
 //go:build dockerverify
 
-// Package verify is the live-daemon integration suite. It sits behind the
-// `dockerverify` build tag, so `go test ./...` skips it: it needs a real Docker
-// daemon, builds and pulls images, and needs outbound internet access from the
-// Docker host, because it checks real egress to api.github.com instead of
-// reading a network's Internal flag. Run it explicitly:
+// Package verify holds the live-daemon integration suite. The live tests sit
+// behind the `dockerverify` build tag, so `go test ./...` skips them: they need a
+// real Docker daemon, build and pull images, and need outbound internet access
+// from the Docker host, because they check real egress to api.github.com instead
+// of reading a network's Internal flag. Only no_exec_test.go runs without the tag.
+// Run the live tests explicitly:
 //
 //	go test -tags dockerverify -v -run TestVerifyAllocation ./internal/verify/
 //
-// The tests drive the real provider binary, built here, against a local fake
+// The live tests drive the real provider binary, built here, against a local fake
 // metadata HTTPS server and a small sleep-entrypoint runner image. Each test
 // scopes what it creates to a unique controller ID, tears it down at the end, and
 // checks that containers it did not create are untouched.
@@ -295,48 +296,48 @@ enabled = false
 	containerID := created.ProviderID
 	t.Logf("[create] provider_id=%s status=%s", containerID, created.Status)
 
-	// (a) labeled job network exists and the runner is attached to it.
+	// Labeled job network exists and the runner is attached to it.
 	netInternal := dockerOut(t, "network", "inspect", jobNetworkName(), "-f", "{{.Internal}}")
 	netLabels := dockerOut(t, "network", "inspect", jobNetworkName(), "-f",
 		"managed={{index .Labels \"garm.docker/managed\"}} instance={{index .Labels \"garm.docker/instance-name\"}} resource={{index .Labels \"garm.docker/resource\"}} nonce={{index .Labels \"garm.docker/create-nonce\"}}")
-	t.Logf("[a] network %s Internal=%s labels: %s", jobNetworkName(), netInternal, netLabels)
+	t.Logf("network %s Internal=%s labels: %s", jobNetworkName(), netInternal, netLabels)
 	attached := dockerOut(t, "inspect", containerID, "-f", "{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}")
-	t.Logf("[a] runner attached networks: %s", attached)
+	t.Logf("runner attached networks: %s", attached)
 	if !strings.Contains(attached, jobNetworkName()) {
-		t.Errorf("(a) runner not attached to %s (attached: %q)", jobNetworkName(), attached)
+		t.Errorf("runner not attached to %s (attached: %q)", jobNetworkName(), attached)
 	}
 	if !strings.Contains(netLabels, "resource=job-network") || !strings.Contains(netLabels, "instance="+instanceName) {
-		t.Errorf("(a) job network labels incorrect: %s", netLabels)
+		t.Errorf("job network labels incorrect: %s", netLabels)
 	}
 
-	// (f) With no [network] block the job network is internal=false, so it has a
+	// With no [network] block the job network is internal=false, so it has a
 	// route to the external network.
 	if netInternal != "false" {
-		t.Errorf("(f) job network Internal=%s, want false (default)", netInternal)
+		t.Errorf("job network Internal=%s, want false (default)", netInternal)
 	}
 	// A runner needs real egress to register with GitHub, and DinD needs it for
 	// registry pulls, so check reachability, not just the flag. The wget timeout
 	// keeps it from hanging.
 	if ok, out := reachesInternet(containerID); !ok {
-		t.Errorf("(f) runner could NOT reach the external network on an internal=false job network: %s", out)
+		t.Errorf("runner could not reach the external network on an internal=false job network: %s", out)
 	} else {
-		t.Logf("[f] outbound egress works on the default internal=false network")
+		t.Logf("outbound egress works on the default internal=false network")
 	}
 
-	// (b) The workspace volume exists, is labeled, and is mounted at the runner
+	// The workspace volume exists, is labeled, and is mounted at the runner
 	// workdir. Its name embeds the create nonce, so look it up by label.
 	wsVol := volumeNameByResource(t, controllerID, "workspace")
 	volLabels := dockerOut(t, "volume", "inspect", wsVol, "-f",
 		"managed={{index .Labels \"garm.docker/managed\"}} resource={{index .Labels \"garm.docker/resource\"}} instance={{index .Labels \"garm.docker/instance-name\"}}")
-	t.Logf("[b] workspace volume %s labels: %s", wsVol, volLabels)
+	t.Logf("workspace volume %s labels: %s", wsVol, volLabels)
 	mountTarget := dockerOut(t, "inspect", containerID, "-f",
 		"{{range .Mounts}}{{if eq .Name \""+wsVol+"\"}}{{.Destination}}{{end}}{{end}}")
-	t.Logf("[b] workspace mount destination: %s", mountTarget)
+	t.Logf("workspace mount destination: %s", mountTarget)
 	if mountTarget != "/actions-runner/_work" {
-		t.Errorf("(b) workspace volume mounted at %q, want /actions-runner/_work", mountTarget)
+		t.Errorf("workspace volume mounted at %q, want /actions-runner/_work", mountTarget)
 	}
 	if !strings.Contains(volLabels, "resource=workspace") {
-		t.Errorf("(b) workspace volume labels incorrect: %s", volLabels)
+		t.Errorf("workspace volume labels incorrect: %s", volLabels)
 	}
 
 	// ::1 must not be usable as `localhost` in the runner, so a server bound to
@@ -382,56 +383,56 @@ enabled = false
 	// The credential files landed in the tmpfs, readable by the runner user only.
 	assertCredentialsDelivered(t, containerID)
 
-	// (c) A duplicate create exits 31 and leaves the first allocation intact.
+	// A duplicate create exits 31 and leaves the first allocation intact.
 	b2 := bootstrap(srv.URL, caBundle)
 	dupOut, dupCode := runProvider(t, bin, configFile, controllerID, "CreateInstance", "", &b2)
 	if dupCode != 31 {
-		t.Errorf("(c) duplicate CreateInstance exit=%d, want 31; stdout=%s", dupCode, dupOut)
+		t.Errorf("duplicate CreateInstance exit=%d, want 31; stdout=%s", dupCode, dupOut)
 	} else {
-		t.Logf("[c] duplicate CreateInstance correctly returned exit 31")
+		t.Logf("duplicate CreateInstance correctly returned exit 31")
 	}
 	if _, err := dockerTry("inspect", containerID); err != nil {
-		t.Errorf("(c) first runner container removed by the duplicate attempt: %v", err)
+		t.Errorf("first runner container removed by the duplicate attempt: %v", err)
 	}
 	if _, err := dockerTry("network", "inspect", jobNetworkName()); err != nil {
-		t.Errorf("(c) first job network removed by the duplicate attempt: %v", err)
+		t.Errorf("first job network removed by the duplicate attempt: %v", err)
 	}
 
-	// (d) DeleteInstance removes the container, network and volume; a repeat exits 30.
+	// DeleteInstance removes the container, network and volume; a repeat exits 30.
 	_, delCode := runProvider(t, bin, configFile, controllerID, "DeleteInstance", instanceName, nil)
 	if delCode != 0 {
-		t.Errorf("(d) DeleteInstance exit=%d, want 0", delCode)
+		t.Errorf("DeleteInstance exit=%d, want 0", delCode)
 	}
 	assertGone(t, "container", "inspect", containerID)
 	assertGone(t, "network", "network", "inspect", jobNetworkName())
 	assertGone(t, "volume", "volume", "inspect", wsVol)
-	t.Logf("[d] DeleteInstance removed container + network + volume")
+	t.Logf("DeleteInstance removed container + network + volume")
 	if n := controllerResourceCount(t, controllerID); n != 0 {
-		t.Errorf("(d) %d managed resources remain for this controller after delete, want 0", n)
+		t.Errorf("%d managed resources remain for this controller after delete, want 0", n)
 	}
 
 	_, del2Code := runProvider(t, bin, configFile, controllerID, "DeleteInstance", instanceName, nil)
 	if del2Code != 30 {
-		t.Errorf("(d) repeat DeleteInstance exit=%d, want 30 (already gone)", del2Code)
+		t.Errorf("repeat DeleteInstance exit=%d, want 30 (already gone)", del2Code)
 	} else {
-		t.Logf("[d] repeat DeleteInstance correctly returned exit 30")
+		t.Logf("repeat DeleteInstance correctly returned exit 30")
 	}
 
-	// (e) A create whose metadata fetch fails leaves zero orphans.
+	// A create whose metadata fetch fails leaves zero orphans.
 	badBundle := bootstrap(srv.URL, caBundle)
 	badBundle.InstanceToken = "wrong-token" // metadata server returns 401 → fetch fails
 	guardOut, guardCode := runProvider(t, bin, configFile, controllerID, "CreateInstance", "", &badBundle)
 	if guardCode == 0 {
-		t.Errorf("(e) bad-metadata CreateInstance unexpectedly succeeded: %s", guardOut)
+		t.Errorf("bad-metadata CreateInstance unexpectedly succeeded: %s", guardOut)
 	} else {
-		t.Logf("[e] bad-metadata CreateInstance failed as expected (exit=%d)", guardCode)
+		t.Logf("bad-metadata CreateInstance failed as expected (exit=%d)", guardCode)
 	}
 	// The failed create must have rolled back the claim network and workspace
 	// volume it made before the fetch.
 	if n := controllerResourceCount(t, controllerID); n != 0 {
-		t.Errorf("(e) creation guard left %d orphaned resources, want 0", n)
+		t.Errorf("creation guard left %d orphaned resources, want 0", n)
 	} else {
-		t.Logf("[e] creation guard left zero orphaned resources of any kind")
+		t.Logf("creation guard left zero orphaned resources of any kind")
 	}
 }
 
@@ -555,7 +556,7 @@ func runForeignCanary(name string) (string, error) {
 func assertGone(t *testing.T, kind string, args ...string) {
 	t.Helper()
 	if _, err := dockerTry(args...); err == nil {
-		t.Errorf("(d) %s still present after delete", kind)
+		t.Errorf("%s still present after delete", kind)
 	}
 }
 

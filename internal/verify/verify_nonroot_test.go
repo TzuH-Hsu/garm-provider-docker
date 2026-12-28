@@ -1,29 +1,9 @@
 //go:build dockerverify
 
-// A DinD allocation exercised as the non-root runner user (uid/gid 1001) over a real
-// workspace bind mount. A test run as root, or without that bind mount, would hide
-// the permission gaps checked here. It needs a live daemon, image builds, and
-// outbound internet for the nested pulls. Run with:
-//
-//	go test -tags dockerverify -v -run TestVerifyNonRootDindAllocation ./internal/verify/
-//
-// The test drives the real provider binary through a full privileged-sidecar DinD
-// allocation and checks, with real command output run as the runner user:
-//   - `docker info` and `docker run --rm hello-world` succeed over the shared dind
-//     socket, which needs the runner user to be in the socket's group;
-//   - a file written in the runner workspace is visible and modifiable through a
-//     nested `docker run -v <workspace path>:/w ...`, and the reverse, so the
-//     workspace is shared into the daemon;
-//   - the isolation properties still hold: the nested workload is invisible to the
-//     host, no host docker.sock is mounted, credentials are tmpfs-only, and no token
-//     is in the env;
-//   - DeleteInstance removes the runner, sidecar, volumes and network (a repeat
-//     exits 30), and deleting by provider_id after the runner was removed out of
-//     band still removes the privileged sidecar and volumes, so nothing leaks.
-//
-// Everything is scoped to a unique controller ID and torn down by label. It
-// snapshots host containers, networks and volumes before and after and requires
-// them to match, so it never touches foreign resources.
+// A DinD allocation used as the non-root runner user (uid/gid 1001) over a real
+// workspace bind mount. Running as root, or without the bind mount, would hide the
+// permission gaps this checks. The nested pulls need outbound internet.
+
 package verify
 
 import (
@@ -157,7 +137,7 @@ func TestVerifyNonRootDindAllocation(t *testing.T) {
 	if out, err := dockerTry("run", "--rm", "--entrypoint", "getent", runnerTag, "group", spec.DindSocketGID); err == nil {
 		t.Fatalf("GID %s already exists in the freshly built image before the entrypoint runs (getent: %q); the group-create path would be silently skipped", spec.DindSocketGID, strings.TrimSpace(out))
 	}
-	t.Logf("GID %s absent in the freshly built image pre-entrypoint — the group-create path stays load-bearing", spec.DindSocketGID)
+	t.Logf("GID %s absent in the freshly built image before the entrypoint runs, so the entrypoint has to create it", spec.DindSocketGID)
 
 	bin := filepath.Join(t.TempDir(), "garm-provider-docker")
 	build := exec.Command("go", "build", "-o", bin, ".")
@@ -315,9 +295,8 @@ func TestVerifyNonRootDindAllocation(t *testing.T) {
 	}
 
 	// Shared network namespace (ADR-001): as the non-root runner user, a port the
-	// inner daemon publishes is reachable on 127.0.0.1 and localhost. This is the
-	// testcontainers and compose case that failed with ECONNREFUSED when the sidecar
-	// had its own namespace.
+	// inner daemon publishes is reachable on 127.0.0.1 and localhost. testcontainers
+	// and compose reach published ports there.
 	assertDindSharesRunnerNetns(t, runnerName, nrDindName(), nrNet())
 	assertInnerPublishedPortReachable(t, runnerName, "runner", "nr-published-httpd")
 

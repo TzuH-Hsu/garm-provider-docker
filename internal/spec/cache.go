@@ -195,7 +195,7 @@ func requiredCacheIdentityKeys(kind CacheKind) []string {
 	case CacheKindDindState:
 		return []string{LabelRepo, LabelRepoURLDigest, LabelPoolKey, LabelStorageDriver, LabelDindMode, LabelSlot}
 	case CacheKindDeps:
-		// A new kind, so no volume predates the OS key: it is required too.
+		// Unlike the kinds above, deps volumes always carry the OS key, so it is required.
 		return []string{LabelRepo, LabelRepoURLDigest, LabelOSRelease, LabelCacheTier, LabelDepGeneration, LabelDepRotate, LabelDepEpoch}
 	default:
 		return nil

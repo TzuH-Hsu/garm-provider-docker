@@ -17,8 +17,8 @@ import (
 const defaultDockerHost = "unix:///var/run/docker.sock"
 
 // Config is the operator tier of the provider's configuration (ADR-005). Load
-// ignores unknown TOML keys, listing them in UnknownKeys, and does not validate against the published JSON
-// Schema (see JSONSchema).
+// ignores unknown TOML keys, listing them in UnknownKeys, and does not validate against
+// the published JSON Schema (see JSONSchema).
 type Config struct {
 	DockerHost string `toml:"docker_host"`
 

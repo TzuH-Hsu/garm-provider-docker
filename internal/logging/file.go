@@ -13,16 +13,6 @@ import (
 // names, repository names and error strings.
 const logFileMode os.FileMode = 0o640
 
-// NewWithFile is New with every record also appended to the file at path, which
-// must be absolute and whose directory must exist.
-//
-// The file can never fail the GARM call: if opening it or a later write fails,
-// one warning goes to stderr and logging continues there alone. The returned
-// closer is never nil and is safe to call more than once.
-func NewWithFile(path string) (*slog.Logger, io.Closer) {
-	return NewWithFileAt(path, LevelFromEnv())
-}
-
 // NewConfigured is the logger for the [logging] table: NewWithFileAt(file, level)
 // when file is set, else NewAt(level) with a no-op closer.
 func NewConfigured(file string, level slog.Level) (*slog.Logger, io.Closer) {
@@ -32,7 +22,12 @@ func NewConfigured(file string, level slog.Level) (*slog.Logger, io.Closer) {
 	return NewWithFileAt(file, level)
 }
 
-// NewWithFileAt is NewWithFile with an explicit level, as NewAt is to New.
+// NewWithFileAt is NewAt with every record also appended to the file at path, which
+// must be absolute and whose directory must exist.
+//
+// The file can never fail the GARM call: if opening it or a later write fails,
+// one warning goes to stderr and logging continues there alone. The returned
+// closer is never nil and is safe to call more than once.
 func NewWithFileAt(path string, level slog.Level) (*slog.Logger, io.Closer) {
 	stderrOnly := NewAt(level)
 

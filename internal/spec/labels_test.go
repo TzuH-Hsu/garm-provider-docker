@@ -150,12 +150,9 @@ func TestMatchesPredicate(t *testing.T) {
 }
 
 func TestMatchPredicateFiltersAgreesWithMatchesPredicate(t *testing.T) {
-	// The Docker-expressible part of MatchPredicateFilters must accept
-	// exactly the labels sets that MatchesPredicate's first three
-	// conjuncts (managed, controller-id, has-instance-name) accept; the
-	// fourth conjunct (NOT cache=true) is deliberately not encoded in the
-	// filter (see the doc comment on MatchPredicateFilters), so it is
-	// exercised separately in TestMatchesPredicate above.
+	// The filter must accept exactly the label sets that satisfy MatchesPredicate's
+	// first three conditions. It omits the fourth, NOT cache=true, because Docker has no
+	// negative label filter; TestMatchesPredicate covers that one.
 	const controllerID = "controller-1"
 	f := MatchPredicateFilters(controllerID)
 

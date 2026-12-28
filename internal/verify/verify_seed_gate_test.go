@@ -1,26 +1,9 @@
 //go:build dockerverify
 
-// Tests the consumer-side externals seed gate (ADR-003, Externals) against the
-// production runner entrypoint. The image copies runner-images/common/entrypoint.sh,
-// mostly sources it (its main does not run when sourced) and calls the real
-// wait_for_externals_seeded under that file's own `set -euo pipefail`, so the
-// behavior shown is the production code, not a reimplementation, as in the non-root
-// tests.
-//
-//   - Marker present: the gate returns immediately and the runner proceeds.
-//
-//   - Marker absent: the gate fails closed after its bounded timeout with a clear
-//     message, so the runner never starts against a half-seeded externals tree.
-//
-//   - Env unset: the gate is a no-op (cache disabled, no externals mount).
-//
-//   - The entrypoint itself, run as the ENTRYPOINT with a stub run.sh and fake
-//     credentials, starts run.sh only when the marker is present.
-//
-//     go test -tags dockerverify -v -run TestVerifySeedGate ./internal/verify/
-//
-// It builds a small bash image, so it needs no GitHub access and no copy of the
-// full externals tree, and it touches no foreign resource.
+// The externals seed gate (ADR-003) of the production runner entrypoint. The image
+// sources the real entrypoint.sh, whose main does not run when sourced, and calls its
+// wait_for_externals_seeded, so this tests production code and not a copy.
+
 package verify
 
 import (

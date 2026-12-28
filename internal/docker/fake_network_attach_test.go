@@ -88,10 +88,9 @@ func TestFakeContainerInspectDefaultBridgeHasNoEndpoint(t *testing.T) {
 	}
 }
 
-// TestFakeNetworkRemoveActiveEndpoints is the regression guard for the ADR-004
-// teardown ordering: while a container is still attached, NetworkRemove must
-// fail (matching the real daemon's "has active endpoints" 403), and only
-// succeed once the container is removed first.
+// Teardown removes containers before networks (ADR-004). Like the real daemon, which
+// answers 403 "has active endpoints", the fake refuses to remove a network while a
+// container is attached.
 func TestFakeNetworkRemoveActiveEndpoints(t *testing.T) {
 	f := NewFakeClient()
 	ctx := context.Background()

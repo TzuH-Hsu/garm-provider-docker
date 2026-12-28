@@ -16,7 +16,7 @@ var allLogLevels = []string{"debug", "info", "warn", "warning", "error"}
 type Logging struct {
 	// File is an absolute path the provider appends every log line to, in
 	// addition to stderr. Empty disables it. An unusable path never fails a
-	// GARM call. See internal/logging.NewWithFile.
+	// GARM call. See internal/logging.NewWithFileAt.
 	File string `toml:"file"`
 
 	// Level is the log level for stderr and File. Empty means info. The

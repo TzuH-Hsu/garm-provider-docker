@@ -194,20 +194,13 @@ func (s sdkHijack) output() io.Reader           { return s.att.Reader }
 func (s sdkHijack) CloseWrite() error           { return s.att.CloseWrite() }
 func (s sdkHijack) Close()                      { s.att.Close() }
 
-// streamExec is streamExecTo with the exec's output discarded.
-func streamExec(ctx context.Context, containerID string, conn execConn, stdin io.Reader) error {
-	return streamExecTo(ctx, containerID, conn, stdin, io.Discard)
-}
-
 // streamExecTo pumps stdin into the exec's connection and writes its demultiplexed
 // output (stdout and stderr, interleaved) to stdout. On ctx cancellation it
 // force-closes the connection to unblock both pumps and returns an error wrapping
 // ctx.Err(). It leaks no goroutine or fd on any path.
 //
-// stdin must be a finite in-memory reader whose Read never blocks, such as the
-// *bytes.Buffer holding the credential tar. The force-close unblocks the output drain
-// and any pending Write, but not a concurrent stdin.Read, so a reader that can block
-// would leave the call hung after cancellation.
+// The force-close does not interrupt a stdin.Read, so stdin must never block (see
+// Client.ExecStream).
 func streamExecTo(ctx context.Context, containerID string, conn execConn, stdin io.Reader, stdout io.Writer) error {
 	var closeOnce sync.Once
 	closeConn := func() { closeOnce.Do(conn.Close) }

@@ -1,23 +1,8 @@
 //go:build dockerverify
 
-// The privileged-sidecar DinD allocation against a real daemon. It needs a live
-// Docker daemon, builds and pulls images, and needs outbound internet because the
-// DinD daemon pulls a nested image. Run with:
-//
-//	go test -tags dockerverify -v -run TestVerifyDindAllocation ./internal/verify/
-//
-// The test drives the real provider binary through a full privileged-sidecar
-// allocation and checks, with real command output, that: the sidecar's daemon comes
-// up; the runner reaches that daemon, not the host's; a nested workload started
-// through the runner is visible inside the sidecar and invisible to the host (the
-// core isolation guarantee); no host docker.sock is mounted; a port the inner
-// daemon publishes is reachable on the runner's localhost; teardown removes
-// everything and a repeat delete exits 30; and the storage driver dockerd used is
-// reported.
-//
-// Everything it creates is scoped to a unique controller ID and torn down at the
-// end. It snapshots host containers, networks and volumes before and after and
-// requires them to match, so it never touches foreign resources.
+// The privileged-sidecar DinD allocation on a real daemon. The sidecar pulls a nested
+// image, so this needs outbound internet.
+
 package verify
 
 import (

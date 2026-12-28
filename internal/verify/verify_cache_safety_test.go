@@ -1,23 +1,8 @@
 //go:build dockerverify
 
-// Cache-safety behavior that needs a real daemon:
-//
-//   - An org-scoped repo_url without a scheme gets no persistent cache (fail safe).
-//
-//   - A non-canonical or reserved cache path is rejected at config load.
-//
-//   - A foreign volume squatting a deterministic cache name is neither adopted nor
-//     deleted: CreateInstance reconciles around it to an alternate name and
-//     succeeds. An unlabeled recreation of the name does not wedge a later create.
-//
-//   - ContainerCreate auto-creates a missing named volume without labels. The
-//     provider's fail-closed handling of evicted caches depends on this (ADR-003,
-//     "A cache's identity is its label set, not its name").
-//
-//     go test -tags dockerverify -v -run TestVerifyCacheSafety ./internal/verify/
-//
-// Everything is scoped to a unique controller ID and torn down by label, and the
-// suite's foreign canary containers are checked to be untouched.
+// Cache safety that only a real daemon shows, such as ContainerCreate creating a missing
+// named volume without labels, which the handling of evicted caches depends on (ADR-003).
+
 package verify
 
 import (

@@ -1,26 +1,8 @@
 //go:build dockerverify
 
-// Hardening of the extra_specs privilege channel and of metadata redirects, against
-// a real daemon. Run with:
-//
-//	go test -tags dockerverify -v -run TestVerifyHardening ./internal/verify/
-//
-// The extra_specs channel must fail closed, creating zero resources, for each of:
-//
-//	extra_env RUN_AS_ROOT (privilege escalation)             -> rejected
-//	extra_env GARM_CRED_WAIT_SECONDS (arithmetic injection)  -> rejected
-//	a benign variable that is not allowlisted                -> rejected
-//	an env key containing '=' (charset bypass)               -> rejected
-//	a zero memory override "0GiB"                            -> rejected
-//	an operator-allowlisted benign variable                  -> accepted and present in
-//	    the runner env, while a provider-injected collision (DISABLE_RUNNER_UPDATE)
-//	    still wins the merge
-//
-// A hostile metadata redirect that reflects the bearer token must leave no part of
-// the instance token in the provider's logs (stderr).
-//
-// Everything is scoped to a unique controller ID and torn down at the end, and the
-// foreign canary containers are checked before and after.
+// Rejection of unsafe extra_specs before any resource is created, and redaction of the
+// instance token when a hostile metadata redirect reflects it.
+
 package verify
 
 import (

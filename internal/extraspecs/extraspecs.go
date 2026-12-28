@@ -171,7 +171,8 @@ func isGarmReservedKey(name string) bool {
 
 // Parse validates raw against the embedded schema, fail-closed, and decodes it. It
 // also rejects malformed and hard-reserved extra_env names and multi-line values, but
-// takes no config: the allowlist and ceilings are Resolve's. An empty payload is treated as {}.
+// takes no config: the allowlist and ceilings are Resolve's. An empty payload is treated
+// as {}.
 func Parse(raw json.RawMessage) (ExtraSpecs, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		raw = json.RawMessage("{}")
@@ -394,13 +395,11 @@ func resolveCacheTier(v string) spec.CacheTier {
 // depCacheTrustNote is what every dep_cache rejection repeats (ADR-008, Trust gate).
 const depCacheTrustNote = `on a trusted-tier dep_cache pool the runner image's trust gate fails fork pull requests, pull_request_target, issue_comment, dependency bots and every event not in [dep_cache].trusted_events before their first step, unless the provider config sets [dep_cache].untrusted = "allow"; route those jobs to a pool with cache_tier = "untrusted" or without dep_cache`
 
-// CheckDepCache rejects extra_specs.dep_cache unless the operator ceiling is on and
-// every tool is in [dep_cache].allowed_tools, and on an untrusted-tier pool rejects pip
-// and uv, and the cache unless [host_gc].mode = "act", since that tier always rotates
-// (ADR-008, Configuration). It also rejects the cache next to an extra_env that replaces
-// the runner images' job-started hook, which holds the trust gate. ValidatePoolInfo runs
-// it. CreateInstance does not: an allocation of such a pool falls back to no volume with
-// a log line, so turning the ceiling off is a safe rollback that never fails a create.
+// CheckDepCache rejects an extra_specs.dep_cache that the provider config or the pool's
+// tier does not allow (ADR-008, Configuration), or that comes with an extra_env replacing
+// the job-started hook, which holds the trust gate. Only ValidatePoolInfo runs it:
+// CreateInstance falls back to no volume with a log line, so turning the ceiling off
+// never fails a create.
 func CheckDepCache(cfg config.Config, r Resolved) error {
 	if len(r.DepCacheTools) == 0 {
 		return nil

@@ -239,10 +239,8 @@ func mustNotContainPrefix(t *testing.T, env []string, prefix string) {
 	}
 }
 
-// assertNeverLeaksCredentials is the direct table-test expression of
-// ADR-002's central design goal: BEARER_TOKEN, METADATA_URL, and
-// CALLBACK_URL must never appear in the runner container's environment,
-// in either JIT or non-JIT mode.
+// assertNeverLeaksCredentials checks that no credential or metadata URL is in the runner
+// container's environment, in JIT or non-JIT mode (ADR-002).
 func assertNeverLeaksCredentials(t *testing.T, env []string) {
 	t.Helper()
 	forbidden := []string{"BEARER_TOKEN", "METADATA_URL", "CALLBACK_URL", "INSTANCE_TOKEN"}

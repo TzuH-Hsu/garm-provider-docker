@@ -1,28 +1,8 @@
 //go:build dockerverify
 
-// Verifies the real runner images (runner-images/noble and runner-images/resolute,
-// built from their real Dockerfiles and the shared entrypoint.sh) on a live daemon:
-//
-//   - the shared libraries a headless Chrome needs are installed, so a Chrome
-//     for Testing downloaded by a job (Puppeteer, Lighthouse CI) can start
-//     without apt (the image carries them, so a job need not install packages);
-//
-//   - the CI tooling jobs expect is present (pipx, clang-format, clang-tidy,
-//     cmake, ninja) and the runner user can install tools into /usr/local/bin
-//     and /usr/local/lib;
-//
-//   - the Git LFS filters are registered system-wide, so `git lfs pull`
-//     works in any repository a job clones;
-//
-//   - the image carries the garm.docker/os-release label the provider keys the
-//     toolcache and pnpm store volumes on;
-//
-//   - the entrypoint raises the open-file soft limit for the runner user, and
-//     clamps it to the hard limit.
-//
-//     go test -tags dockerverify -v -run TestVerifyRunnerImage ./internal/verify/
-//
-// Each image is built for the daemon's native platform and removed afterwards.
+// Contents and entrypoint behavior of the real runner images, built from their
+// Dockerfiles for the daemon's native platform.
+
 package verify
 
 import (

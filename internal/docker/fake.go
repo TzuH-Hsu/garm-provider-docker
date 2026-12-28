@@ -30,7 +30,9 @@ import (
 
 // FakeClient is an in-memory Client for tests that need no Docker daemon. Where the
 // real daemon's behavior would otherwise hide a bug, the fake follows it; the method
-// docs say where.
+// docs say where. An Err field without a comment is returned by the method it is named
+// after, such as PullErr by ImagePull; StartErr, InspectErr and RemoveErr are for the
+// container methods.
 type FakeClient struct {
 	mu     sync.Mutex
 	nextID int
@@ -51,10 +53,8 @@ type FakeClient struct {
 	// ServerArch is the Arch ServerVersion reports. NewFakeClient sets "amd64".
 	ServerArch string
 
-	// ServerVersionErr, when set, is returned by ServerVersion.
 	ServerVersionErr error
 
-	// ServerVersionCalls counts ServerVersion calls.
 	ServerVersionCalls int
 
 	// PulledImages records every ImagePull ref, in call order.
@@ -71,14 +71,12 @@ type FakeClient struct {
 	// has ImageLabels.
 	ImageEnv map[string][]string
 
-	// PullErr, when set, is returned by ImagePull.
 	PullErr error
 
 	// DefaultLogDriver is the log driver of a container created without
 	// HostConfig.LogConfig.Type. "" means json-file; "none" makes logs unreadable.
 	DefaultLogDriver string
 
-	// LogsErr, when set, is returned by ContainerLogs.
 	LogsErr error
 
 	// ExecErr, when set, is returned by ExecStream.
@@ -98,7 +96,6 @@ type FakeClient struct {
 	// command that ran and failed; nothing is written to the tmpfs.
 	ExecExitCode int
 
-	// StartErr, when set, is returned by ContainerStart.
 	StartErr error
 
 	// StartErrContainerName limits StartErr to the container with exactly this name.
@@ -116,7 +113,6 @@ type FakeClient struct {
 	// honors IPv6SysctlFailsAtCreate.
 	IPv6SysctlDenied bool
 
-	// InspectErr, when set, is returned by ContainerInspect.
 	InspectErr error
 
 	// InspectErrFunc, when set, is asked with the container's name before each
@@ -124,7 +120,6 @@ type FakeClient struct {
 	// under the fake's lock and must not call into the fake.
 	InspectErrFunc func(name string) error
 
-	// RemoveErr, when set, is returned by ContainerRemove.
 	RemoveErr error
 
 	// RemoveErrFunc, when set, is asked with the container's name before each
@@ -136,7 +131,6 @@ type FakeClient struct {
 	// keyed by absolute path. A missing container or path is NotFound.
 	ContainerFiles map[string]map[string][]byte
 
-	// CopyFromContainerErr, when set, is returned by CopyFromContainer.
 	CopyFromContainerErr error
 
 	// ExecExitCodeFor, when set, gives the exit code ExecStream reports for cmd; 0
@@ -148,13 +142,10 @@ type FakeClient struct {
 	NetworkCreateErr      error
 	NetworkCreateErrLeaks bool
 
-	// NetworkRemoveErr, when set, is returned by NetworkRemove.
 	NetworkRemoveErr error
 
-	// VolumeCreateErr, when set, is returned by VolumeCreate.
 	VolumeCreateErr error
 
-	// VolumeRemoveErr, when set, is returned by VolumeRemove.
 	VolumeRemoveErr error
 
 	// Execs records every ExecStream call, in order.
@@ -268,7 +259,6 @@ type fakeContainer struct {
 	// sysctls is HostConfig.Sysctls, checked by ContainerStart.
 	sysctls map[string]string
 
-	// networkMode is HostConfig.NetworkMode.
 	networkMode string
 
 	// mounts is HostConfig.Mounts, reported by ContainerInspect under .Mounts.
@@ -285,7 +275,6 @@ type fakeContainer struct {
 	privileged bool
 	runtime    string
 
-	// groupAdd is HostConfig.GroupAdd.
 	groupAdd []string
 
 	// rawRuntime is the Runtime exactly as the create request set it. ContainerInspect
@@ -316,7 +305,8 @@ type fakeContainer struct {
 	// processes is the command lines ContainerTop reports while the container runs.
 	processes []string
 
-	// statsBody is the JSON ContainerStatsOneShot returns; empty models a sample with no blkio counters.
+	// statsBody is the JSON ContainerStatsOneShot returns; empty models a sample with no
+	// blkio counters.
 	statsBody string
 }
 
@@ -565,7 +555,7 @@ func extractTarIntoTmpfs(c *fakeContainer, data []byte) error {
 			return nil
 		}
 		if err != nil {
-			return err // malformed archive
+			return err
 		}
 		var buf bytes.Buffer
 		if _, err := io.Copy(&buf, tr); err != nil { //nolint:gosec // bounded test input

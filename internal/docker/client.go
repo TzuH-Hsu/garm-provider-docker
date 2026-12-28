@@ -17,9 +17,9 @@ import (
 
 // Client is the slice of the moby SDK this provider depends on. Every signature but
 // ExecStream and ExecOutput is copied from the SDK, so the *client.Client embedded in
-// mobyClient provides the rest with no wrapper. A call that
-// takes a container, network or volume ID or name returns a cerrdefs.IsNotFound error
-// when nothing matches, except where noted.
+// mobyClient provides the rest with no wrapper. A call that takes a container, network or
+// volume ID or name returns a cerrdefs.IsNotFound error when nothing matches, except
+// where noted.
 type Client interface {
 	// ServerVersion returns the daemon's version information. Its Arch is the daemon's
 	// GOARCH (amd64, arm64), which is the platform a multi-arch image resolves to,
@@ -31,25 +31,20 @@ type Client interface {
 	// read the returned stream to the end and close it for the pull to finish.
 	ImagePull(ctx context.Context, refStr string, options image.PullOptions) (io.ReadCloser, error)
 
-	// ImageInspectWithRaw inspects a local image by reference. It returns an
+	// ImageInspectWithRaw inspects a local image by reference. It returns a
 	// cerrdefs.IsNotFound error when the image is not present, which is how CreateInstance
 	// decides whether to pull (ADR-002). The raw bytes are unused; they keep the SDK
 	// signature.
 	ImageInspectWithRaw(ctx context.Context, imageID string) (image.InspectResponse, []byte, error)
 
-	// ContainerCreate creates (but does not start) a container.
 	ContainerCreate(ctx context.Context, config *container.Config, hostConfig *container.HostConfig, networkingConfig *network.NetworkingConfig, platform *ocispec.Platform, containerName string) (container.CreateResponse, error)
 
-	// ContainerStart starts a previously created container.
 	ContainerStart(ctx context.Context, containerID string, options container.StartOptions) error
 
-	// ContainerStop stops a running container, found by ID or name.
 	ContainerStop(ctx context.Context, containerID string, options container.StopOptions) error
 
-	// ContainerInspect returns the full state of one container, found by ID or name.
 	ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error)
 
-	// ContainerRemove removes a container, found by ID or name.
 	ContainerRemove(ctx context.Context, containerID string, options container.RemoveOptions) error
 
 	// ContainerList lists containers matching options.Filters. The provider looks up every
@@ -66,14 +61,11 @@ type Client interface {
 	// returns the exit code once it finishes. It delivers credentials into the runner's
 	// memory-backed tmpfs as a `tar -x` fed the in-memory credential archive (ADR-002).
 	//
-	// stdin must be a finite in-memory reader whose Read never blocks. Cancelling ctx
-	// closes the connection but does not interrupt a pending stdin.Read, so a blocking
-	// reader would hang the call; see streamExecTo in moby.go.
+	// stdin must be a finite in-memory reader whose Read never blocks: cancelling ctx does
+	// not interrupt a pending stdin.Read, so a blocking reader would hang the call.
 	//
-	// It is an exec rather than CopyToContainer because Docker's archive endpoints resolve
-	// paths in a filesystem view that excludes user tmpfs mounts, so a copy cannot land in
-	// the tmpfs. An exec runs in the container's mount namespace, where the tmpfs is
-	// visible.
+	// CopyToContainer cannot do this, because Docker's archive endpoints do not see user
+	// tmpfs mounts.
 	ExecStream(ctx context.Context, containerID string, cmd []string, stdin io.Reader) (exitCode int, err error)
 
 	// ExecOutput runs cmd in a running container as its default user, with no stdin. It
@@ -110,7 +102,6 @@ type Client interface {
 	// claim marker.
 	NetworkCreate(ctx context.Context, name string, options network.CreateOptions) (network.CreateResponse, error)
 
-	// NetworkRemove removes a network, found by ID or name.
 	NetworkRemove(ctx context.Context, networkID string) error
 
 	// NetworkList lists networks matching options.Filters, like ContainerList.

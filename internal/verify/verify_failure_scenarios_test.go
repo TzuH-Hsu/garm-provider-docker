@@ -132,9 +132,9 @@ func runDeleteKillOnTeardownBarrier(t *testing.T, bin, configFile, controllerID,
 // network or volume behind. The runner image is on a registry that refuses
 // connections, so the pull fails on the real daemon, not a stub. The pull comes
 // after the claim network and workspace volume exist and before credentials are
-// fetched, so this covers the guard's rollback on that path; (e) in
-// TestVerifyAllocation covers the credential-fetch path. The unit-level
-// counterpart is TestCreateInstancePullFailureLeavesNoLeftovers.
+// fetched, so this covers the guard's rollback on that path; TestVerifyAllocation
+// covers the credential-fetch path. The unit-level counterpart is
+// TestCreateInstancePullFailureLeavesNoLeftovers.
 func TestVerifyImagePullFailureLeavesNoOrphans(t *testing.T) {
 	controllerID := randControllerID(t)
 	canaries := ensureForeignCanaries(t)
@@ -239,12 +239,12 @@ func TestVerifyCredentialTimeoutThenSimulatedGARMDelete(t *testing.T) {
 		t.Errorf("timed-out CreateInstance exit=%d, want 1 (generic failure)", code)
 	}
 
-	// (1) The server must have received the /credentials/ request that then hung.
+	// The server must have received the /credentials/ request that then hung.
 	if !credsRequested() {
 		t.Errorf("the metadata server never received a /credentials/ request — the create failed BEFORE the credential fetch, so this does not prove the credential timeout was the cause")
 	}
 
-	// (2) The create must have waited out the deadline, not failed early. The upper
+	// The create must have waited out the deadline, not failed early. The upper
 	// bound is loose to allow for build, pull and teardown time.
 	const deadline = 60 * time.Second
 	if elapsed < deadline-5*time.Second {
@@ -254,7 +254,7 @@ func TestVerifyCredentialTimeoutThenSimulatedGARMDelete(t *testing.T) {
 		t.Errorf("CreateInstance took %s, far beyond the %s deadline — something other than the bounded credential fetch is at play", elapsed, deadline)
 	}
 
-	// (3) stderr must name the credential fetch ("failed to fetch credentials") and
+	// The error output must name the credential fetch ("failed to fetch credentials") and
 	// give a timeout indication.
 	lowerErr := strings.ToLower(stderr)
 	if !strings.Contains(lowerErr, "fetch credentials") {
@@ -512,9 +512,8 @@ func TestVerifyRestartNoDisruptionNoDoubleProvision(t *testing.T) {
 // at a name the provider would claim) and another controller's abandoned allocation,
 // runs those operations next to real allocations, and checks after every step that the
 // identity, run state and content of the seeded resources are unchanged. It also reads
-// internal/docker/client.go to show that no Docker prune endpoint is reachable and that
-// no production file imports os/exec, so a prune cannot run at all, rather than merely
-// not having run.
+// internal/docker/client.go to show that no Docker prune endpoint is reachable.
+// TestProductionCodeDoesNotImportOSExec rules out a prune through the docker CLI.
 func TestVerifyForeignResourceNonInterference(t *testing.T) {
 	controllerID := randControllerID(t)
 	canaries := ensureForeignCanaries(t)
@@ -612,8 +611,7 @@ func TestVerifyForeignResourceNonInterference(t *testing.T) {
 		t.Errorf("RemoveAllInstances left %d managed resources behind, want 0", n)
 	}
 
-	// No Docker prune endpoint is reachable, and no production file shells out to the
-	// docker CLI.
+	// No Docker prune endpoint is reachable.
 	root := repoRoot(t)
 	clientSrc, err := os.ReadFile(filepath.Join(root, "internal", "docker", "client.go"))
 	if err != nil {
@@ -624,26 +622,5 @@ func TestVerifyForeignResourceNonInterference(t *testing.T) {
 			t.Errorf("internal/docker/client.go's Client interface exposes %q — a Docker prune endpoint must never be reachable from this provider", forbidden)
 		}
 	}
-	if grepProductionExecOfDocker(t, root) {
-		t.Error("production (non-test) source shells out via os/exec — this provider must talk to the daemon only through internal/docker.Client, never the docker CLI")
-	}
-	t.Logf("structurally confirmed: no Prune* SDK method is exposed by internal/docker.Client, and no production file uses os/exec at all")
-}
-
-// grepProductionExecOfDocker reports whether any non-test .go file under root
-// imports os/exec. Production code talks to the daemon only through
-// internal/docker.Client, so any match is a violation.
-func grepProductionExecOfDocker(t *testing.T, root string) bool {
-	t.Helper()
-	out, err := exec.Command("grep", "-rl", "--include=*.go", "os/exec", root).CombinedOutput()
-	if err != nil {
-		// grep exits 1 when there are no matches — that is the desired state.
-		return false
-	}
-	for _, f := range lines(string(out)) {
-		if !strings.HasSuffix(f, "_test.go") {
-			return true
-		}
-	}
-	return false
+	t.Logf("internal/docker.Client exposes no Prune* SDK method")
 }

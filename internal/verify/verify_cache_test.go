@@ -116,42 +116,42 @@ allow_org_shared = false
 	}
 	runnerA := "cache-hit-job-a"
 
-	// (a) The toolcache and pnpm volumes exist with the ADR-003 cache labels and no
+	// The toolcache and pnpm volumes exist with the ADR-003 cache labels and no
 	// instance-name label, which is what excludes them from teardown.
 	assertCacheVolumeLabels(t, toolVol, repoKey, string(spec.CacheKindToolcache))
 	assertCacheVolumeLabels(t, pnpmVol, repoKey, string(spec.CacheKindPnpm))
 
-	// (b) both are mounted at their configured paths in job A's runner.
+	// Both are mounted at their configured paths in job A's runner.
 	if src := mountSource(t, runnerA, "/opt/hostedtoolcache"); src != toolVol {
-		t.Errorf("(b) job A toolcache mount source = %q, want %q", src, toolVol)
+		t.Errorf("job A toolcache mount source = %q, want %q", src, toolVol)
 	}
 	if src := mountSource(t, runnerA, "/opt/pnpm-store"); src != pnpmVol {
-		t.Errorf("(b) job A pnpm mount source = %q, want %q", src, pnpmVol)
+		t.Errorf("job A pnpm mount source = %q, want %q", src, pnpmVol)
 	}
 
-	// (c) cache env is set.
+	// Cache env is set.
 	envA := containerEnv(t, runnerA)
 	if !strings.Contains(envA, "RUNNER_TOOL_CACHE=/opt/hostedtoolcache") {
-		t.Errorf("(c) job A missing RUNNER_TOOL_CACHE")
+		t.Errorf("job A missing RUNNER_TOOL_CACHE")
 	}
 	if !strings.Contains(envA, "npm_config_store_dir=/opt/pnpm-store") {
-		t.Errorf("(c) job A missing npm_config_store_dir")
+		t.Errorf("job A missing npm_config_store_dir")
 	}
 	if !strings.Contains(envA, "pnpm_config_store_dir=/opt/pnpm-store") {
-		t.Errorf("(c) job A missing pnpm_config_store_dir (read by pnpm >= 11)")
+		t.Errorf("job A missing pnpm_config_store_dir (read by pnpm >= 11)")
 	}
 	for _, e := range []string{"npm_config_cache_dir", "pnpm_config_cache_dir"} {
 		if !strings.Contains(envA, e+"=/opt/pnpm-store/metadata-cache\n") {
-			t.Errorf("(c) job A missing %s=/opt/pnpm-store/metadata-cache (sub-directory of the store mount)", e)
+			t.Errorf("job A missing %s=/opt/pnpm-store/metadata-cache (sub-directory of the store mount)", e)
 		}
 	}
 
-	// (d) write a marker into the toolcache volume through job A's runner.
+	// Write a marker into the toolcache volume through job A's runner.
 	marker := "cachehit-" + randHex(t)
 	if out, err := dockerTry("exec", runnerA, "sh", "-c", "echo "+marker+" > /opt/hostedtoolcache/marker.txt && sync"); err != nil {
-		t.Fatalf("(d) writing toolcache marker in job A failed: %v\n%s", err, out)
+		t.Fatalf("writing toolcache marker in job A failed: %v\n%s", err, out)
 	}
-	t.Logf("[d] wrote marker %q into the toolcache volume via job A's runner", marker)
+	t.Logf("wrote marker %q into the toolcache volume via job A's runner", marker)
 
 	// Delete job A: the allocation is torn down but the caches survive.
 	if _, delCode := runProvider(t, bin, configFile, controllerID, "DeleteInstance", runnerA, nil); delCode != 0 {
