@@ -7,12 +7,12 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Weekly, so a newly published Go or dependency advisory, or a runner version
+  # Daily, so a newly published Go or dependency advisory, or a runner version
   # that GitHub will soon retire, shows up without needing a pull request. Only
   # the two govulncheck jobs and runner-version run on this trigger. GitHub
   # notifies the last person to edit the cron line when a scheduled run fails.
   schedule:
-    - cron: '23 5 * * 1'
+    - cron: '23 5 * * *'
   workflow_dispatch:
 
 # Cancel superseded runs on PRs only. On `main` each commit has its own group,
@@ -126,8 +126,9 @@ jobs:
         run: scripts/govulncheck.sh
 
   # Fails when GitHub will soon stop sending jobs to the actions/runner version
-  # in the pinned runner bases; see scripts/check-runner-version.sh. Not run for
-  # pull requests or pushes, because the date does not depend on the change.
+  # in the pinned runner bases or in the published runner images; see
+  # scripts/check-runner-version.sh. Not run for pull requests or pushes, because
+  # the date does not depend on the change.
   runner-version:
     name: runner version deadline
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -145,6 +146,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/check-runner-version.sh
+
+      # Users run the published images, and those change only with a release. So
+      # the check above can pass while these grow old. Runs even if it failed, to
+      # show both results.
+      - name: Check the runner version of the published images
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          scripts/check-runner-version.sh
+          ghcr.io/tzuh-hsu/garm-runner-noble:latest
+          ghcr.io/tzuh-hsu/garm-runner-resolute:latest
 
   # Keeps every advisory in the Security tab, including ones the gate above
   # only reports as a notice or does not list. Separate from `govulncheck` so

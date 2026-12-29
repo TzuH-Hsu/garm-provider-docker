@@ -1,5 +1,12 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-#
+
+# Node.js for jobs. Only files are copied out of this image, further down. It is
+# the Docker Official Image, whose build checks the release signatures of Node.js
+# and Yarn, and the index digest pins those files for every architecture.
+# Renovate updates the tag and the digest together, in both runner Dockerfiles
+# (.github/renovate.json5). A new major is a decision of its own.
+FROM node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS node
+
 # Runner image, Ubuntu 24.04 Noble base.
 #
 # The build context is runner-images/, so the entrypoint shared with the
@@ -25,8 +32,8 @@ LABEL org.opencontainers.image.source="https://github.com/TzuH-Hsu/garm-provider
       garm.docker/os-release="ubuntu-24.04" \
       garm.docker/dep-cache="1"
 
-# LLVM release for clang-format/clang-tidy: Noble's default, which matches
-# GitHub's ubuntu-24.04 image. A repository that needs LLVM 22 uses the
+# LLVM release for clang, clang-format and clang-tidy: Noble's default, which
+# matches GitHub's ubuntu-24.04 image. A repository that needs LLVM 22 uses the
 # Resolute image.
 ARG LLVM_VERSION=18
 
@@ -37,9 +44,11 @@ ARG LLVM_VERSION=18
 #     (Puppeteer, Playwright, Lighthouse CI download one at job time);
 #   - fontconfig and a minimal font set, so pages render text and emoji;
 #   - `file`, which build scripts call and the base lacks;
-#   - pipx, because PEP 668 blocks `pip install --user` on this release;
-#   - clang-format and clang-tidy, registered under their unversioned names
-#     with update-alternatives as GitHub-hosted images do;
+#   - pipx, for Python command-line tools;
+#   - python-is-python3, for scripts that call `python`;
+#   - clang, clang-format and clang-tidy, registered under their unversioned
+#     names with update-alternatives as GitHub-hosted images do. clang-tidy
+#     depends on clang, so naming it here adds nothing;
 #   - cmake and ninja-build, which GitHub-hosted images carry.
 # Keep this list in step with runner-images/resolute/Dockerfile. Every
 # package must exist for both amd64 and arm64.
@@ -47,6 +56,7 @@ RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
+      "clang-${LLVM_VERSION}" \
       "clang-format-${LLVM_VERSION}" \
       "clang-tidy-${LLVM_VERSION}" \
       cmake \
@@ -74,18 +84,131 @@ RUN set -eux; \
       libxkbcommon0 \
       libxrandr2 \
       ninja-build \
-      pipx; \
-    for tool in clang-format clang-tidy; do \
+      pipx \
+      python-is-python3; \
+    for tool in clang clang++ clang-format clang-tidy; do \
       update-alternatives --install "/usr/bin/${tool}" "${tool}" "/usr/bin/${tool}-${LLVM_VERSION}" 100; \
     done; \
     rm -rf /var/lib/apt/lists/*; \
     clang-format --version; \
     clang-tidy --version
 
-# The base ships Node but not pnpm, npm or corepack. PNPM_VERSION's major must
-# match the provider's [cache].pnpm_major (default "9"), because the pnpm
-# store layout is tied to the major. Installed lean: the registry tarball is
-# extracted to /opt/pnpm and run by the base image's own Node.
+# Small command-line tools that workflows written for GitHub-hosted runners use
+# without installing them (see runner-images/README.md). Ubuntu packages only, in
+# step with runner-images/resolute/Dockerfile, for both amd64 and arm64. No
+# package here is a server. Two choices are about background services:
+#   - dbus-bin and dbus-daemon give the commands (dbus-run-session), without the
+#     system bus service of the dbus package;
+#   - parallel depends on sysstat, whose units are switched off again.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      7zip \
+      acl \
+      aria2 \
+      autoconf \
+      automake \
+      bc \
+      bind9-dnsutils \
+      bison \
+      brotli \
+      dbus-bin \
+      dbus-daemon \
+      fakeroot \
+      flex \
+      ftp \
+      gnupg2 \
+      iproute2 \
+      iputils-ping \
+      less \
+      libnss3-tools \
+      libtool \
+      lsof \
+      lz4 \
+      m4 \
+      net-tools \
+      netcat-openbsd \
+      parallel \
+      patchelf \
+      pigz \
+      rpm \
+      shellcheck \
+      sqlite3 \
+      sshpass \
+      swig \
+      telnet \
+      texinfo \
+      time \
+      tree \
+      upx-ucl \
+      xauth \
+      xvfb \
+      xxd \
+      yamllint \
+      zsync; \
+    rm -rf /var/lib/apt/lists/*; \
+    find /etc/systemd/system /etc/rc?.d -name '*sysstat*' -type l -delete
+
+# Headers and libraries that native Python, Node.js and Ruby extensions build
+# against, and the PostgreSQL and MySQL command-line clients. No database server.
+# A layer of its own, after the tools, so that a change here leaves theirs alone.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      default-libmysqlclient-dev \
+      default-mysql-client \
+      libbz2-dev \
+      libexpat1-dev \
+      libffi-dev \
+      libgdbm-dev \
+      libgmp-dev \
+      libicu-dev \
+      liblzma-dev \
+      libncurses-dev \
+      libreadline-dev \
+      libsqlite3-dev \
+      libxml2-dev \
+      libxslt1-dev \
+      postgresql-client \
+      python3-dev \
+      uuid-dev; \
+    rm -rf /var/lib/apt/lists/*
+
+# Node.js with npm, npx and corepack, and Yarn 1, for jobs without a setup step.
+# In /usr/local, as on GitHub-hosted runners, and not in the toolcache, where a
+# repository's volume would hide it. It is found before the base image's own
+# Node in /usr/bin. actions/setup-node still wins: it puts its Node first on PATH.
+#
+# The runner user owns the packages and the man pages next to them, so
+# `npm install -g` can add and replace packages without sudo. Yarn is laid out as
+# npm would install it, because npm refuses to overwrite a command that no
+# package of its own provides.
+RUN --mount=type=bind,from=node,target=/mnt/node \
+    set -eux; \
+    modules=/usr/local/lib/node_modules; \
+    mkdir -p "${modules}/yarn" /usr/local/include /usr/local/share/man /usr/local/share/doc/node; \
+    cp /mnt/node/usr/local/bin/node /usr/local/bin/node; \
+    cp /mnt/node/usr/local/LICENSE /usr/local/share/doc/node/LICENSE; \
+    cp -R /mnt/node/usr/local/include/node /usr/local/include/node; \
+    cp -R /mnt/node/usr/local/lib/node_modules/. "${modules}/"; \
+    cp -R /mnt/node/opt/yarn-v1.*/. "${modules}/yarn/"; \
+    chown -R runner:runner "${modules}" /usr/local/share/man; \
+    ln -s node /usr/local/bin/nodejs; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
+    ln -s ../lib/node_modules/yarn/bin/yarn.js /usr/local/bin/yarn; \
+    ln -s ../lib/node_modules/yarn/bin/yarn.js /usr/local/bin/yarnpkg; \
+    node --version
+
+# pnpm. PNPM_VERSION's major must match the provider's [cache].pnpm_major
+# (default "9"), because the pnpm store layout is tied to the major. Installed
+# lean: the registry tarball is extracted to /opt/pnpm. The wrapper always runs
+# it with the Node installed above, also when a job sets up an older one that
+# this pnpm does not support. It is linked as npm links a package, so that a job
+# can replace it with `npm install -g pnpm`.
 #
 # PNPM_INTEGRITY is the registry's hash of that tarball, in the registry's own
 # format. Change the two together, in both runner Dockerfiles
@@ -106,8 +229,10 @@ RUN set -eux; \
     fi; \
     tar -xzf /tmp/pnpm.tgz -C /opt/pnpm --strip-components=1; \
     rm /tmp/pnpm.tgz; \
-    printf '#!/bin/sh\nexec /usr/bin/node /opt/pnpm/dist/pnpm.cjs "$@"\n' > /usr/local/bin/pnpm; \
-    chmod 0755 /usr/local/bin/pnpm; \
+    printf '#!/bin/sh\nexec /usr/local/bin/node /opt/pnpm/dist/pnpm.cjs "$@"\n' > /opt/pnpm/bin/pnpm; \
+    chmod 0755 /opt/pnpm/bin/pnpm; \
+    ln -s /opt/pnpm /usr/local/lib/node_modules/pnpm; \
+    ln -s ../lib/node_modules/pnpm/bin/pnpm /usr/local/bin/pnpm; \
     pnpm --version
 
 # The actions/runner release bundles npm with its own Node, and actions such as
@@ -143,6 +268,15 @@ RUN chown runner:runner /usr/local/bin /usr/local/lib
 # touching the build's working directory.
 RUN git lfs install --system --skip-repo
 
+# Settings of GitHub's Ubuntu images that common workflows rely on
+# (runner-images/README.md): pip may install outside a virtual environment, apt
+# does not ask, and SSH knows GitHub's host keys. The directories that
+# GitHub-hosted runners add to PATH are in the entrypoint, not in an ENV line:
+# they are in the runner's home, and root must not look for commands there.
+COPY --chmod=0644 common/etc/pip.conf /etc/pip.conf
+COPY --chmod=0644 common/etc/apt-assume-yes.conf /etc/apt/apt.conf.d/90assumeyes
+COPY --chmod=0644 common/etc/ssh_known_hosts /etc/ssh/ssh_known_hosts
+
 # Bypass the base image's config.sh-based entrypoint. The shared entrypoint
 # (runner-images/common/entrypoint.sh) never fetches JIT config itself; it
 # waits for provider-delivered credential files (and Docker readiness in DinD
@@ -168,8 +302,10 @@ COPY --chmod=0755 common/hooks/dep-cache.sh /opt/garm/hooks/dep-cache.sh
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/garm/hooks/job-started.sh
 
 # Fail the build if a documented tool is missing, as the runner user, because a
-# base image update can drop one without any other sign.
+# base image update can drop one without any other sign. The X server it starts
+# leaves files in /tmp, which must not end up in the image.
 RUN --mount=type=bind,source=common/build,target=/mnt/build \
+    --mount=type=tmpfs,target=/tmp \
     gosu runner /mnt/build/check-tools.sh /actions-runner/externals
 
 ENTRYPOINT ["/entrypoint.sh"]

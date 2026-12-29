@@ -11,8 +11,9 @@
 # --disableupdate, and an update inside a container would end with its one job.
 #
 # The version comes from the base image that each runner Dockerfile pins, whose
-# build history records its GH_RUNNER_VERSION argument. Only registry metadata
-# is read; no image is pulled.
+# build history records its GH_RUNNER_VERSION argument. An image built on that
+# base keeps this history, so the published runner images can be checked the
+# same way. Only registry metadata is read; no image is pulled.
 #
 # The deadline printed here is an estimate on the safe side: the release date
 # of the first newer version plus 63 days. GitHub counts from when it offers
@@ -20,13 +21,13 @@
 # needs admin access to a repository, which a workflow token cannot have:
 #   gh api repos/OWNER/REPO/actions/runners/deprecations/VERSION
 # GitHub can also retire a version at once for a critical security fix. This
-# script cannot see that.
+# script cannot see that; it only prints a notice for every newer version.
 #
 # Usage:
 #   check-runner-version.sh [image...]
 #
-#   image  Check these images instead of the pinned bases, for example a
-#          published ghcr.io/tzuh-hsu/garm-runner-noble:latest.
+#   image  Check these images instead of the pinned bases. CI also runs the
+#          script with the published :latest runner images.
 #
 # Needs docker buildx, jq, and gh with a token.
 #
@@ -38,7 +39,9 @@ set -euo pipefail
 readonly SUPPORT_DAYS=63
 # Dependabot proposes a new base once a month, so a pull request exists at most
 # 31 days after a runner release. Failing with 28 days left, 35 days after the
-# release, means that pull request is missing or still open.
+# release, means that pull request is missing or still open. For a published
+# image it means that no release followed, and leaves 28 days to make one and for
+# users to pin it.
 readonly WARN_DAYS=28
 
 die() {
@@ -99,7 +102,7 @@ for image in "${images[@]}"; do
   fi
   message="${image}: actions/runner ${version} is behind ${latest}. GitHub may stop sending it jobs from ${deadline} (${days} days left), ${SUPPORT_DAYS} days after the release of ${newer}."
   if [ "${days}" -lt "${WARN_DAYS}" ]; then
-    echo "::error title=Outdated runner image::${message} Update the base image and release (CONTRIBUTING.md, Updating the runner)."
+    echo "::error title=Outdated runner image::${message} Update the base image if it is still old, then release (CONTRIBUTING.md, Updating the runner)."
     status=1
   else
     echo "::notice title=Newer runner available::${message}"

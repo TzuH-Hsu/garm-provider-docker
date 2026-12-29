@@ -1,12 +1,18 @@
-// Mend Renovate (hosted GitHub App), scoped to the Go toolchain version and to
-// two image pins that Dependabot cannot read. Everything else, including
-// module requirements, GitHub Actions and the images on `FROM` lines, stays
-// with Dependabot (.github/dependabot.yml).
+// Mend Renovate (hosted GitHub App), scoped to the Go toolchain version, the
+// Node.js version in the runner images and two image pins that Dependabot
+// cannot read. Everything else, including module requirements, GitHub Actions
+// and the other images on `FROM` lines, stays with Dependabot
+// (.github/dependabot.yml).
 //
 // Why this exists for Go: the `toolchain` line in go.mod and the `golang` tag in the
 // root Dockerfile must name the same Go release, and CI fails when they
 // differ (scripts/check-go-version.sh). Dependabot cannot move the first and
 // is told to ignore the second, so Renovate bumps both in one pull request.
+//
+// Why it covers Node.js: only updates within the pinned major are wanted, in
+// both runner Dockerfiles at once and soon after a Node.js security release.
+// Dependabot runs once a month and would put the update in one pull request
+// with the runner base images.
 //
 // Why it covers the two images: Dependabot's docker updater reads only `FROM`
 // lines, and its github-actions updater only `uses:` lines. It would never
@@ -22,7 +28,7 @@
   // what Renovate may touch.
   enabledManagers: ["gomod", "dockerfile", "custom.regex"],
 
-  // The runner Dockerfiles are here for their `# syntax=` line only.
+  // The runner Dockerfiles are here for their `# syntax=` line and Node.js.
   includePaths: [
     "go.mod",
     "Dockerfile",
@@ -66,7 +72,7 @@
   // check until the Dockerfile change joins it.
 
   packageRules: [
-    // Allowlist: switch every dependency off, then re-enable four below. This
+    // Allowlist: switch every dependency off, then re-enable five below. This
     // keeps `require` lines, the `go` directive (depType "golang"), the
     // distroless final stage and the runner base images out of reach even if a
     // manager is enabled later.
@@ -105,6 +111,26 @@
       matchDepTypes: ["syntax"],
       matchDepNames: ["docker/dockerfile"],
       enabled: true,
+    },
+    {
+      description: "Node.js in the runner images",
+      matchManagers: ["dockerfile"],
+      matchDepNames: ["node"],
+      enabled: true,
+      groupName: "Node.js in the runner images",
+      groupSlug: "runner-images-node",
+    },
+    {
+      // Same split as for golang: a digest-only refresh is the same Node.js on
+      // a newer Debian, of which the runner images use nothing, and it belongs
+      // to Dependabot. A new major changes what jobs get by default, so a
+      // maintainer decides on it. This has to be a second rule: with the types
+      // in the first one, Renovate skips the image before it looks up updates.
+      description: "No digest-only refresh and no new major of Node.js",
+      matchManagers: ["dockerfile"],
+      matchDepNames: ["node"],
+      matchUpdateTypes: ["digest", "major"],
+      enabled: false,
     },
     {
       description: "binfmt image for the multi-platform builds",
