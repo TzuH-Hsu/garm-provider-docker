@@ -266,7 +266,7 @@ derived image without the rule. A provider option to set `no-new-privileges` cou
 also block every other setuid binary. Nothing in the images depends on sudo. Setting `RUN_AS_ROOT=true` in
 the container's own environment runs the runner and the job as root, and `extra_specs` cannot set it.
 
-Package policy: the images carry the commonly needed apt-level dependencies (the shared libraries headless
+Package policy: the images carry the commonly needed apt-level dependencies (among others the shared libraries headless
 Chrome needs, a minimal font set, `pipx`, `file`, `cmake`, `ninja-build`, `clang-format` and `clang-tidy`).
 Languages and toolchains come from `setup-*` actions at job time, except Node.js 24 with its package managers,
 which many workflows use without a setup step. A repository with unusual needs gets a
