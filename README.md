@@ -68,7 +68,9 @@ GitHub jobs; see [verification status](#verification-status).
   configuration, and hosts with swap.
 - **Caches between jobs.** Toolcache and pnpm store volumes persist per repository.
 - **Ready-made runner images.** Ubuntu 24.04 and 26.04, for `linux/amd64` and
-  `linux/arm64`, with SBOM and provenance attestations.
+  `linux/arm64`, with SBOM and provenance attestations. They have fewer tools than
+  GitHub-hosted runners ([differences](docs/github-hosted-differences.md)) and are
+  built on a community image whose contents I have not audited.
 
 ## Why Docker?
 
@@ -221,7 +223,9 @@ works when the run turns green; the container goes away shortly after. If the jo
 does not start, see
 [A job stays queued](docs/troubleshooting.md#a-job-stays-queued). Jobs have no
 Docker daemon yet; to give them one, see
-[Let jobs use Docker](docs/install.md#let-jobs-use-docker).
+[Let jobs use Docker](docs/install.md#let-jobs-use-docker). Before you move other
+workflows here, read
+[Differences from GitHub-hosted runners](docs/github-hosted-differences.md).
 
 ## Security and trust boundary
 
@@ -283,6 +287,7 @@ Details, limits and GARM versions are in [Verification](docs/verification.md).
 - [Troubleshooting](docs/troubleshooting.md): common errors and where the logs are
 - [Security model](docs/security-model.md) and [verification](docs/verification.md)
 - [Configuration reference](docs/config-reference.md) and [full example](examples/config.full.toml)
+- [Differences from GitHub-hosted runners](docs/github-hosted-differences.md): what to change in a workflow
 - [Runner images](runner-images/README.md)
 - [Image pulls in DinD jobs](docs/dind-image-pulls.md) and [package store installs](docs/package-store-installs.md)
 - [GARM provider contract](docs/garm-contract.md) and [design decisions](docs/adr/README.md)

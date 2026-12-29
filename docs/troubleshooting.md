@@ -5,6 +5,9 @@ provider's own log lines and errors, or Docker's, as they appear in GARM's log
 or the provider's `[logging]` file. Start with [where the logs are](#where-the-logs-are):
 GARM keeps a provider's output only when a call fails.
 
+If a job runs here but a step fails that works on a GitHub-hosted runner, see
+[Differences from GitHub-hosted runners](github-hosted-differences.md).
+
 For the live gate's own failures, see the troubleshooting table in
 [`live-gate.md`](live-gate.md#troubleshooting).
 
