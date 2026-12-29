@@ -265,11 +265,11 @@ DinD. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 The [live gate](docs/live-gate.md) runs real GitHub jobs through a real GARM. I also
 run this provider for my own private repositories.
 
-- **Live-tested with v0.4.1**: GARM v0.2.2 on
+- **Live-tested with v0.5.1**: GARM v0.2.2 on
   `linux/amd64` with `interface_version` v0.1.0; scale sets with the Ubuntu 26.04
   image, with and without `privileged-sidecar`, and with the Ubuntu 24.04 image
-  without DinD only; container jobs with the sidecar; a non-JIT pool without a
-  webhook. CPU limits were last tested with v0.4.0-rc.1.
+  without DinD only; container jobs and `services:` with the sidecar; a non-JIT pool
+  without a webhook. CPU limits were last tested with v0.4.0-rc.1.
 - **Live-tested only on an older version or an unreleased build:** `linux/arm64`
   (passed with v0.3.0-rc.1), GARM v0.2.1, `job_hooks`, host GC in `log` mode, and,
   on unreleased builds only, the DinD image cache and the Go dependency cache. Host
