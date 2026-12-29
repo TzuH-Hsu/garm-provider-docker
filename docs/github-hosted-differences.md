@@ -181,15 +181,18 @@ Each job gets a new container, and it is removed after the job. Files, installed
 packages and background programs do not reach the next job. Use artifacts to
 pass files on, as on a GitHub-hosted runner.
 
-By default, two directories stay on the host and are shared by the jobs of one
-repository:
+By default, when the pool or scale set belongs to a repository, two directories
+stay on the host and are shared by that repository's jobs:
 
 - the tool cache, `/opt/hostedtoolcache`, where most `setup-*` actions install
 - the pnpm store
 
-So the first job downloads a tool, and later jobs reuse it. One job can also
-affect a later one. `actions/cache` still stores its files at GitHub, not on
-your machine. See [Caches](how-it-works.md#caches).
+Pools and scale sets of an organization or enterprise keep neither, unless you
+set [`allow_org_shared`](config-reference.md).
+
+With these caches, the first job downloads a tool, and later jobs reuse it. One
+job can also affect a later one. `actions/cache` still stores its files at
+GitHub, not on your machine. See [Caches](how-it-works.md#caches).
 
 ## ImageOS
 

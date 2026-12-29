@@ -231,8 +231,8 @@ followed by `npm audit signatures` checks the registry's signature over that has
 `package-lock.json` records.
 
 **The runner's own Node.** The `actions/runner` release bundles a Node (24 since runner 2.339.0) in
-`/actions-runner/externals` to run JavaScript actions, and npm with it. Some actions call that npm:
-`pnpm/action-setup` v6 does when the job has not set up Node.js before it. The `myoung34/github-runner` bases delete
+`/actions-runner/externals` to run JavaScript actions, and npm with it. Some actions fall back to that npm:
+`pnpm/action-setup` v6 does when the job's `PATH` has none. The `myoung34/github-runner` bases delete
 `npm`, `npx` and `corepack` there, so both images put `npm` and `npx` back, in the version that Node release ships
 (`ARG NPM_VERSION`, checked against `ARG NPM_INTEGRITY` like pnpm). When the base brings a new Node 24, look up its
 npm version in <https://nodejs.org/dist/index.json> and change both arguments in both Dockerfiles. This npm is not on
