@@ -20,7 +20,7 @@ tools=(
   aws bzip2 curl docker g++ gcc gh git git-lfs gosu gpg jq make node openssl
   patch perl pip3 pkg-config python3 rsync ssh sudo tar unzip wget xz yq zip zstd
   # Added by the Dockerfiles.
-  clang-format clang-tidy cmake fc-list file ninja pipx pnpm
+  clang clang++ clang-format clang-tidy cmake fc-list file ninja pipx pnpm python
 )
 for tool in "${tools[@]}"; do
   command -v "${tool}" >/dev/null || fail "${tool} is not on PATH"
@@ -57,6 +57,57 @@ for node in "${externals}"/node*/bin/node; do
     || fail "npm of the runner's ${name} did not install a package"
 done
 [[ "${checked}" -gt 0 ]] || fail "no bundled Node found in ${externals}"
+
+# The settings copied from GitHub's Ubuntu images. A job gets its PATH from the
+# entrypoint, so take it from there, with a home directory of our own.
+export HOME="${work}/home"
+mkdir -p "${HOME}"
+job_path=$(bash -c 'source /entrypoint.sh && job_path "${HOME}"')
+
+# pip installs without a virtual environment, and the command it installs is
+# found by name, but not by root. The wheel is made here, so this is offline.
+python3 - "${work}" <<'PY'
+import sys, zipfile
+info = "garm_probe-1.0.dist-info"
+with zipfile.ZipFile(f"{sys.argv[1]}/garm_probe-1.0-py3-none-any.whl", "w") as wheel:
+    wheel.writestr("garm_probe.py", "def main():\n    print('garm-probe runs')\n")
+    wheel.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: garm-probe\nVersion: 1.0\n")
+    wheel.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+    wheel.writestr(f"{info}/entry_points.txt", "[console_scripts]\ngarm-probe = garm_probe:main\n")
+    wheel.writestr(f"{info}/RECORD", "")
+PY
+pip3 install --quiet --no-index --no-warn-script-location "${work}"/*.whl \
+  || fail "pip3 install does not work outside a virtual environment"
+[[ "$(PATH="${job_path}" bash -c garm-probe)" == "garm-probe runs" ]] \
+  || fail "a command that pip installed is not on a job's PATH (${job_path})"
+if PATH="${job_path}" sudo sh -c 'command -v garm-probe' >/dev/null; then
+  fail "sudo looks for commands in the runner's home"
+fi
+
+[[ "$(python -c 'import sys; print(sys.version_info.major)')" == 3 ]] || fail "python is not Python 3"
+[[ "$(apt-config dump APT::Get::Assume-Yes)" == 'APT::Get::Assume-Yes "true";' ]] \
+  || fail "apt asks before it installs a package"
+
+printf 'int main() { return 0; }\n' > "${work}/probe.cc"
+if ! clang -x c -o "${work}/probe-c" "${work}/probe.cc" || ! "${work}/probe-c"; then
+  fail "clang does not compile a program"
+fi
+printf '#include <iostream>\nint main() { std::cout << "ok"; }\n' > "${work}/probe.cc"
+if ! clang++ -o "${work}/probe-cc" "${work}/probe.cc" || [[ "$("${work}/probe-cc")" != ok ]]; then
+  fail "clang++ does not compile a program"
+fi
+
+# The fingerprints that GitHub documents, written down a second time here so that
+# a wrong key in common/etc/ssh_known_hosts fails the build:
+# https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+github_keys=(
+  SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU # Ed25519
+  SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM # ECDSA
+  SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s # RSA
+)
+found=$(ssh-keygen -lf /etc/ssh/ssh_known_hosts | awk '$3 == "github.com" { print $2 }' | sort)
+[[ "${found}" == "$(printf '%s\n' "${github_keys[@]}" | sort)" ]] \
+  || fail "/etc/ssh/ssh_known_hosts does not hold exactly GitHub's documented keys: ${found:-none}"
 
 if [[ "${failed}" -eq 0 ]]; then
   echo "check-tools: ${#tools[@]} tools and npm in ${checked} bundled Node version(s) are fine"
