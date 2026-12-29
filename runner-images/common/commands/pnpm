@@ -1,0 +1,27 @@
+#!/bin/sh
+# The runner images' pnpm command. It runs pnpm with the first Node.js on PATH, the one
+# that install scripts use too. pnpm keeps the results of those scripts, such as compiled
+# addons, in its store under the version of the Node.js it runs with. With another
+# Node.js here, a later job would get addons that its own Node.js cannot load.
+#
+# A Node.js that this pnpm does not support (older than 18.12) runs only the install
+# scripts. pnpm then runs with the image's own Node.js and does not keep their results.
+image_node=/usr/local/bin/node
+
+node="$(command -v node)" || node="${image_node}"
+if [ "${node}" != "${image_node}" ]; then
+  version="$("${node}" --version 2>/dev/null)" || version=""
+  major="${version#v}"
+  minor="${major#*.}"
+  major="${major%%.*}"
+  minor="${minor%%.*}"
+  case "${major}/${minor}" in
+    /* | */ | *[!0-9/]*) supported=false ;;
+    *) [ "$((major * 100 + minor))" -ge 1812 ] && supported=true || supported=false ;;
+  esac
+  if [ "${supported}" = false ]; then
+    node="${image_node}"
+    export npm_config_side_effects_cache=false
+  fi
+fi
+exec "${node}" /opt/pnpm/dist/pnpm.cjs "$@"
