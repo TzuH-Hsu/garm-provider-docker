@@ -161,7 +161,7 @@ below fails for them with `HTTP 404: Not Found`. Before you pin a digest, use th
 workflow built it from that version's tag:
 
 ```sh
-VERSION=v0.5.0
+VERSION=v0.5.1
 image=ghcr.io/tzuh-hsu/garm-runner-noble
 digest="$(docker buildx imagetools inspect "${image}:${VERSION}" \
   --format '{{.Manifest.Digest}}')"
