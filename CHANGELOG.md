@@ -6,6 +6,26 @@ says what to do before an upgrade, and describes the versions before `v0.2.9`.
 The project follows [Semantic Versioning](https://semver.org/). Before `v1.0.0`,
 a minor release may include breaking changes.
 
+## [0.5.0](https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.4.1...v0.5.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **images:** `node` is Node.js 24 in both runner images. It was 18 in garm-runner-noble and 22 in garm-runner-resolute. A job that needs an older version sets it up with actions/setup-node.
+* **images:** a tool in `~/.local/bin`, `~/.cargo/bin` or `~/.dotnet/tools` now wins over a system tool with the same name, and `pip install` can change system Python packages inside the runner container. A job that needs the system tool calls it by its full path. A job that needs the system packages unchanged installs into a virtual environment.
+
+### 🚀 Features
+
+* **images:** add common command-line tools, build headers and database clients ([#199](https://github.com/TzuH-Hsu/garm-provider-docker/issues/199)) ([5c08c6f](https://github.com/TzuH-Hsu/garm-provider-docker/commit/5c08c6ff7d70048dff9f3d87d7b6dd94699047c0))
+* **images:** add the pip, apt, PATH and SSH defaults of GitHub-hosted runners ([#197](https://github.com/TzuH-Hsu/garm-provider-docker/issues/197)) ([9fa54af](https://github.com/TzuH-Hsu/garm-provider-docker/commit/9fa54af8a1a84336b921ece71e4d48d0a9ef6ce5))
+* **images:** make Node.js 24 the default, with npm, npx, yarn and corepack ([#198](https://github.com/TzuH-Hsu/garm-provider-docker/issues/198)) ([3084a85](https://github.com/TzuH-Hsu/garm-provider-docker/commit/3084a85420d51293c77f8b9f631c23b42fe58c0d))
+* sign the published container images ([#195](https://github.com/TzuH-Hsu/garm-provider-docker/issues/195)) ([553c1a9](https://github.com/TzuH-Hsu/garm-provider-docker/commit/553c1a95090137e4c6727ade5abc3785dfd5f924))
+
+
+### 📦 Dependencies
+
+* bump the container-base-images group across 2 directories with 1 update ([#202](https://github.com/TzuH-Hsu/garm-provider-docker/issues/202)) ([3f11925](https://github.com/TzuH-Hsu/garm-provider-docker/commit/3f11925c3d8dd135ed7a961281d904d1e91178a6))
+
 ## [0.4.1](https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.4.0...v0.4.1) (2026-12-28)
 
 
