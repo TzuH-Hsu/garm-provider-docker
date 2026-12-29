@@ -252,9 +252,9 @@ See [ADR-002](adr/ADR-002-runner-image-and-jit-delivery.md).
 ## IPv4-only localhost
 
 The runner is created with IPv6 disabled in its network namespace, so `localhost`
-behaves as `127.0.0.1`, as on a GitHub-hosted runner. Otherwise, Docker Engine 26
-and later can keep `::1 localhost` on a network without IPv6, and a server bound
-to `::1` is refused by clients such as Node that skip it. If the daemon cannot
+is only `127.0.0.1`. GitHub-hosted runners also map it to `::1`. Without this,
+Docker Engine 26 and later can keep `::1 localhost` on a network without IPv6,
+and a server bound to `::1` is refused by clients such as Node that skip it. If the daemon cannot
 apply the sysctl, the provider logs a warning and recreates the runner once
 without it. Jobs that bind or dial `::1` explicitly do not work.
 
