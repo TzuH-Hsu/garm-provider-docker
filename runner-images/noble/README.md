@@ -21,7 +21,7 @@ For workflows that target `ubuntu-24.04`, or that do not need the Ubuntu 26.04 t
 | `cmake` | 3.28 | Ubuntu archive |
 | `ninja` | 1.11 | Ubuntu archive (`ninja-build`) |
 | Python (`python`, `python3`) | 3.12, with `pipx` | base image, `pipx` from the Ubuntu archive |
-| Node | 18 | base image (`pnpm` 9 added by this image) |
+| Node | 24 | added by this image, with `npm`, `npx`, `corepack`, `yarn` 1 and `pnpm` 9 (the base image's Node 18 stays in `/usr/bin`) |
 
 LLVM 18 is Noble's own default (the release its unversioned `clang-format` and `clang-tidy` packages depend on)
 and the default on GitHub's ubuntu-24.04 image. Newer LLVM on Noble exists only in `noble-updates` (19, 20) and in
