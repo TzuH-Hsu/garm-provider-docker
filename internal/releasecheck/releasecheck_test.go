@@ -1,7 +1,8 @@
 // Package releasecheck has no production code. It holds the test of
 // scripts/check-tag-on-main.sh, which the release and image workflows run
-// before they build a tag. Those workflows only publish from a pushed tag, so
-// a mistake in the script would otherwise first show up during a release.
+// before they build a tag, and tests of the image workflow itself. Those
+// workflows only publish from a tag, so a mistake would otherwise first show up
+// during a release.
 package releasecheck
 
 import (

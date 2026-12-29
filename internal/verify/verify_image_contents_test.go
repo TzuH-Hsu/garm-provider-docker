@@ -205,6 +205,7 @@ func verifyRunnerImageContents(t *testing.T, root, name string) {
 
 	verifyJobStartedHooks(t, tag)
 	verifyGitLFSFilters(t, tag)
+	verifyHostedDefaults(t, tag, want.llvmMajor)
 	verifyNode(t, tag)
 
 	// Open-file soft limit, against the REAL raise_nofile_soft_limit (entrypoint

@@ -8,8 +8,8 @@ with the shared, JIT-aware [`common/entrypoint.sh`](common/entrypoint.sh). The d
 
 | Image | Ubuntu | Default compilers | Directory |
 |---|---|---|---|
-| `ghcr.io/tzuh-hsu/garm-runner-noble` | 24.04 (Noble) | GCC 13, LLVM 18 (`clang-format`, `clang-tidy`) | [`noble/`](noble/README.md) |
-| `ghcr.io/tzuh-hsu/garm-runner-resolute` | 26.04 (Resolute) | GCC 15, LLVM 22 (`clang-format`, `clang-tidy`) | [`resolute/`](resolute/README.md) |
+| `ghcr.io/tzuh-hsu/garm-runner-noble` | 24.04 (Noble) | GCC 13, LLVM 18 (`clang`, `clang-format`, `clang-tidy`) | [`noble/`](noble/README.md) |
+| `ghcr.io/tzuh-hsu/garm-runner-resolute` | 26.04 (Resolute) | GCC 15, LLVM 22 (`clang`, `clang-format`, `clang-tidy`) | [`resolute/`](resolute/README.md) |
 
 ## Choosing an image
 
@@ -126,6 +126,8 @@ Entrypoint tuning, not part of the provider's contract:
 5. **Externals wait.** If `GARM_EXTERNALS_SEEDED_MARKER` is set, wait for it, so the runner never starts on a
    half-seeded externals tree.
 6. **Start.** Drop to the `runner` user with `gosu` and `exec ./run.sh` in the foreground, so it receives signals.
+   The runner and its job steps get the tool directories in the user's home first on `PATH`
+   ([Settings copied from GitHub's images](#settings-copied-from-githubs-images)); with `RUN_AS_ROOT=true` they do not.
    Without `gosu` and without `RUN_AS_ROOT`, the entrypoint exits with an error and does not run as root.
 
 The script never echoes credential contents.
@@ -162,9 +164,10 @@ and the Docker CLI with Compose. Both images add the following, for both `linux/
 | `libnss3`, `libnspr4`, `libatk1.0-0t64`, `libatk-bridge2.0-0t64`, `libatspi2.0-0t64`, `libcups2t64`, `libdbus-1-3`, `libgbm1`, `libxkbcommon0`, `libasound2t64`, `libcairo2`, `libpango-1.0-0`, `libx11-6`, `libxcb1`, `libxext6`, `libxfixes3`, `libxcomposite1`, `libxdamage1`, `libxrandr2` | The shared libraries a headless Chrome or Chromium for Testing links against. Puppeteer, Playwright and Lighthouse CI download a browser at job time but not its system libraries. This is the set `ldd` reports as missing for Chrome for Testing on the Noble base, which matches Puppeteer's Debian and Ubuntu list. `libgbm1` brings Mesa and its own LLVM runtime. |
 | `fontconfig`, `fonts-liberation`, `fonts-noto-color-emoji` | A minimal font set so headless pages render text and emoji (screenshots, visual tests, PDF output). It is not a full CJK or symbol font set. |
 | `file` | Not in the bases. Build and packaging scripts call it. |
-| `pipx` | PEP 668 marks the system Python as externally managed on both releases, so `pip install --user` fails. CI scripts install Python CLI tools with `pipx` into `~/.local/bin`. |
-| `clang-format-<N>`, `clang-tidy-<N>` | C and C++ formatting and static analysis, LLVM 18 on Noble and LLVM 22 on Resolute. The unversioned names point at them through `update-alternatives`, as on GitHub-hosted images. About 300 MB per image for the LLVM libraries `clang-tidy` needs. |
-| `cmake`, `ninja-build` | GitHub-hosted images carry both. Repositories that pin their own versions install them into `/usr/local`, which comes first on `PATH`. About 50 MB. |
+| `pipx` | CI scripts install Python CLI tools with it into `~/.local/bin`, which is on a job's `PATH`. |
+| `python-is-python3` | The `python` command, which is the system's Python 3. |
+| `clang-<N>`, `clang-format-<N>`, `clang-tidy-<N>` | The Clang compiler, C and C++ formatting and static analysis, LLVM 18 on Noble and LLVM 22 on Resolute. The unversioned names, `clang++` included, point at them through `update-alternatives`, as on GitHub-hosted images. `cc` and `c++` stay GCC. About 300 MB per image for the LLVM libraries `clang-tidy` needs. |
+| `cmake`, `ninja-build` | GitHub-hosted images carry both. Repositories that pin their own versions install them into `/usr/local`, which comes before `/usr/bin` on `PATH`. About 50 MB. |
 
 **Git LFS.** The bases ship `git-lfs` but do not register its filters. Both images run
 `git lfs install --system`, as GitHub-hosted images do, so `git lfs pull` works in any repository a job clones
@@ -229,6 +232,33 @@ user as its default mount point. The label also promises the stock `dep-cache.sh
 which hold the trust gate: a derived image that keeps the label keeps both. An image without the label never gets the cache: the
 provider logs `reason=image_label` and starts the runner without it
 ([config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
+
+### Settings copied from GitHub's images
+
+Workflows written for GitHub-hosted runners rely on these. Both images have them:
+
+| Setting | Effect |
+|---|---|
+| `/etc/pip.conf` with `break-system-packages = true` | `pip install` works without a virtual environment. Without it, both Ubuntu releases refuse with `externally-managed-environment`. A job can overwrite Python packages that Ubuntu installed, but only in its own container. |
+| `/etc/apt/apt.conf.d/90assumeyes` | `apt` and `apt-get` do not ask for confirmation. The package lists are not in the image, so a job still runs `sudo apt-get update` before it installs something. |
+| `~/.local/bin`, `~/.cargo/bin` and `~/.dotnet/tools` first on `PATH` | A command that a job installs with `pip`, `pipx`, `cargo install` or `dotnet tool install --global` is found in the next step. |
+| `/etc/ssh/ssh_known_hosts` with GitHub's host keys | `git clone git@github.com:...` does not stop at `Host key verification failed`. The job still needs its own SSH key. |
+
+The entrypoint adds the three directories, for the `runner` user only. They are not in the image's `PATH`, because a
+job can write to them and root must not look for commands there. `sudo` uses its own `secure_path`, so it does not
+find a tool in them by name either.
+
+**GitHub's SSH host keys.** [`common/etc/ssh_known_hosts`](common/etc/ssh_known_hosts) holds the keys that GitHub
+publishes, and the tool check compares their fingerprints with the ones in
+[GitHub's documentation](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
+No bot updates them. When GitHub changes a key, replace the lines in that file with the output of
+
+```sh
+curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .'
+```
+
+and copy the new fingerprints from the documentation, not from that output, into
+[`common/build/check-tools.sh`](common/build/check-tools.sh). Do not use `ssh-keyscan`: it trusts whatever answers.
 
 ## Job-started hook
 

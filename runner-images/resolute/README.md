@@ -19,10 +19,10 @@ LLVM 22 for `clang-format` and `clang-tidy`, Python 3.14. Workflows that stay on
 | Tool | Version | Source |
 |---|---|---|
 | `gcc`, `g++` | 15 | base image (`build-essential`) |
-| `clang-format`, `clang-tidy` | 22 (`clang-format-22`, `clang-tidy-22`) | Ubuntu archive; the unversioned names via `update-alternatives` |
+| `clang`, `clang++`, `clang-format`, `clang-tidy` | 22 (`clang-22`, `clang-format-22`, ...) | Ubuntu archive; the unversioned names via `update-alternatives` |
 | `cmake` | 4.2 | Ubuntu archive |
 | `ninja` | 1.13 | Ubuntu archive (`ninja-build`) |
-| Python | 3.14, with `pipx` | base image, `pipx` from the Ubuntu archive |
+| Python (`python`, `python3`) | 3.14, with `pipx` | base image, `pipx` from the Ubuntu archive |
 | Node | 24 | added by this image, with `npm`, `npx`, `corepack`, `yarn` 1 and `pnpm` 9 (the base image's Node 22 stays in `/usr/bin`) |
 
 Resolute's unversioned `clang-format` and `clang-tidy` packages still depend on LLVM 21, but the archive also ships

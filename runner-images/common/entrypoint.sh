@@ -60,6 +60,10 @@ readonly DEP_CACHE_CONF_HEADER="garm-dep-cache v1"
 # around 65536); clamped to the container's hard limit by raise_nofile_soft_limit.
 readonly NOFILE_SOFT_TARGET=65536
 
+# Where tools that a job installs for its own user land, in the runner user's home: pip
+# and pipx, cargo, and dotnet tool. GitHub-hosted runners have them first on PATH too.
+readonly USER_BIN_DIRS=(.local/bin .cargo/bin .dotnet/tools)
+
 log() {
   printf '[entrypoint] %s\n' "$*" >&2
 }
@@ -600,8 +604,22 @@ install_non_jit_registration() {
   prepare_workdir
 }
 
+# job_path HOME prints the PATH of the runner and its job steps: the USER_BIN_DIRS in HOME,
+# then the container's own PATH.
+job_path() {
+  local dir path=""
+  for dir in "${USER_BIN_DIRS[@]}"; do
+    path+="$1/${dir}:"
+  done
+  printf '%s%s' "${path}" "${PATH}"
+}
+
 # exec_as_runner drops root through gosu, unless RUN_AS_ROOT=true, and execs the runner,
 # so that it receives signals directly.
+#
+# Only the runner user gets job_path, through env after gosu has dropped root. A job can
+# write to its home, so root must not look for a command there: not this script, not
+# gosu, and not a job that runs as root.
 exec_as_runner() {
   if [[ "${RUN_AS_ROOT:-false}" == "true" ]]; then
     log "RUN_AS_ROOT=true: running as $(id -un)"
@@ -609,8 +627,15 @@ exec_as_runner() {
   fi
 
   require_gosu
+  local home path="${PATH}"
+  home="$(getent passwd "${RUNNER_USER}" | cut -d: -f6 || true)"
+  if [[ "${home}" == /* ]]; then
+    path="$(job_path "${home}")"
+  else
+    log "WARNING: ${RUNNER_USER} has no home directory; its tool directories are not on PATH"
+  fi
   log "dropping privileges to ${RUNNER_USER} via gosu"
-  exec gosu "${RUNNER_USER}" "$@"
+  exec gosu "${RUNNER_USER}" env PATH="${path}" "$@"
 }
 
 main() {

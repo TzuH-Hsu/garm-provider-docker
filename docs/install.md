@@ -16,7 +16,8 @@ Each `vX.Y.Z` tag publishes:
 
 Images are multi-arch, with SBOM and provenance attestations, and tagged
 `:<tag>`. `:latest` moves only when the tag's GitHub Release becomes a full
-release.
+release. From v0.5.0 on, the images are also signed
+([how to check them](#verify-an-image)).
 
 Both architectures have passed the live gate, but `linux/arm64` is not run for
 every release. See the README's
@@ -80,9 +81,9 @@ COPY --from=ghcr.io/tzuh-hsu/garm-provider-docker@sha256:<digest> \
      /garm-provider-docker /opt/garm/providers.d/garm-provider-docker
 ```
 
-The digest fixes which file you get, but it does not prove who built it, because
-the images are [not signed](#inspecting-image-provenance-and-sboms). For a binary
-with signed build provenance, install the release binary and
+The digest fixes which file you get, but it does not prove who built it. From
+v0.5.0 on, [verify the image](#verify-an-image) for that. Earlier images are not
+signed; for those versions, install the release binary and
 [verify it](#verify-the-build-provenance).
 
 ## From source
@@ -151,6 +152,46 @@ A pinned image also pins the GitHub runner inside it. GitHub
 [stops assigning jobs](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#runner-software-updates-on-self-hosted-runners)
 to a runner that is not updated within 63 days of a newer version, so follow
 the releases and re-pin in time.
+
+### Verify an image
+
+The images are signed from v0.5.0 on. Earlier images are not, and the command
+below fails for them with `HTTP 404: Not Found`. Before you pin a digest, use the
+[GitHub CLI](https://cli.github.com/) to check that this repository's image
+workflow built it from that version's tag:
+
+```sh
+VERSION=v0.5.0
+image=ghcr.io/tzuh-hsu/garm-runner-noble
+digest="$(docker buildx imagetools inspect "${image}:${VERSION}" \
+  --format '{{.Manifest.Digest}}')"
+gh attestation verify "oci://${image}@${digest}" \
+  --repo TzuH-Hsu/garm-provider-docker \
+  --signer-workflow TzuH-Hsu/garm-provider-docker/.github/workflows/images.yml \
+  --source-ref "refs/tags/${VERSION}" \
+  && echo "verified: ${image}@${digest}"
+```
+
+Pin the image only if the last line says `verified`. The same command works for
+`garm-runner-resolute` and `garm-provider-docker`. It needs `gh auth login`.
+Keep the last two flags: with `--repo` alone, the command accepts an attestation
+from any workflow and any ref in the repository.
+
+The signature covers the digest of the multi-arch image, so one check is enough
+for both architectures. Verify that digest, not the digest of a single platform.
+
+What a passed check proves:
+
+- `images.yml` in this repository built exactly this image, from the commit that
+  the version's tag points to.
+- Nobody changed the image after that.
+
+What it does not prove:
+
+- That the image is safe or free of vulnerabilities.
+- Anything about the base image. The runner images build on
+  `myoung34/github-runner`, a community image that is not signed. We pin it by
+  digest, but we have not checked what is in it.
 
 ## Let jobs use Docker
 
@@ -221,10 +262,9 @@ docker buildx imagetools inspect "$ref" --format '{{json (index .SBOM "linux/amd
 ```
 
 The provenance names the repository, the workflow and the commit the image was
-built from. These image attestations are not signed. The signed attestation
-that `gh attestation verify` checks covers the
-[release binaries](#verify-the-build-provenance) only; `release.yml` creates it,
-and `images.yml` signs nothing.
+built from. These records are not signed themselves, but they are part of the
+multi-arch image. From v0.5.0 on, the signature that
+[`gh attestation verify`](#verify-an-image) checks covers them too.
 
 ## Pools
 
@@ -320,11 +360,11 @@ you change its own `config.toml`.
 5. **Re-pin the runner images.** Each release publishes runner images under
    its tag, and the live gate runs a release's binary with the runner images
    of the same tag. Look up the new digests
-   ([Pinning images](#pinning-images)) and update `runner_image` and every
-   `[flavors.*].runner_image`. A new image digest gets a new externals cache
-   volume, keyed on the image. Toolcache and pnpm store volumes are keyed on
-   the image's Ubuntu release, so they carry over while the release stays the
-   same.
+   ([Pinning images](#pinning-images)), [verify them](#verify-an-image) and
+   update `runner_image` and every `[flavors.*].runner_image`. A new image
+   digest gets a new externals cache volume, keyed on the image. Toolcache and
+   pnpm store volumes are keyed on the image's Ubuntu release, so they carry
+   over while the release stays the same.
 6. **Leave the cache salts alone unless you mean it.** A new
    `[cache].generation` starts every repository on a new, empty toolcache
    volume. `[cache].pnpm_major` must match the pnpm major in the runner image

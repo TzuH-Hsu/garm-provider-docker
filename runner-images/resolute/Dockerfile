@@ -36,7 +36,7 @@ LABEL org.opencontainers.image.source="https://github.com/TzuH-Hsu/garm-provider
       garm.docker/os-release="ubuntu-26.04" \
       garm.docker/dep-cache="1"
 
-# LLVM release for clang-format/clang-tidy. The unversioned packages point at
+# LLVM release for clang, clang-format and clang-tidy. The unversioned packages point at
 # LLVM 21, but the archive also ships 22, and repositories that format against
 # 22 would see spurious diffs from 21. 22 is installed by its versioned names
 # and made the unversioned default below.
@@ -49,9 +49,11 @@ ARG LLVM_VERSION=22
 #     (Puppeteer, Playwright, Lighthouse CI download one at job time);
 #   - fontconfig and a minimal font set, so pages render text and emoji;
 #   - `file`, which build scripts call and the base lacks;
-#   - pipx, because PEP 668 blocks `pip install --user` on this release;
-#   - clang-format and clang-tidy, registered under their unversioned names
-#     with update-alternatives as GitHub-hosted images do;
+#   - pipx, for Python command-line tools;
+#   - python-is-python3, for scripts that call `python`;
+#   - clang, clang-format and clang-tidy, registered under their unversioned
+#     names with update-alternatives as GitHub-hosted images do. clang-tidy
+#     depends on clang, so naming it here adds nothing;
 #   - cmake and ninja-build, which GitHub-hosted images carry.
 # Keep this list in step with runner-images/noble/Dockerfile. Every package
 # must exist for both amd64 and arm64.
@@ -59,6 +61,7 @@ RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
+      "clang-${LLVM_VERSION}" \
       "clang-format-${LLVM_VERSION}" \
       "clang-tidy-${LLVM_VERSION}" \
       cmake \
@@ -86,8 +89,9 @@ RUN set -eux; \
       libxkbcommon0 \
       libxrandr2 \
       ninja-build \
-      pipx; \
-    for tool in clang-format clang-tidy; do \
+      pipx \
+      python-is-python3; \
+    for tool in clang clang++ clang-format clang-tidy; do \
       update-alternatives --install "/usr/bin/${tool}" "${tool}" "/usr/bin/${tool}-${LLVM_VERSION}" 100; \
     done; \
     rm -rf /var/lib/apt/lists/*; \
@@ -185,6 +189,15 @@ RUN chown runner:runner /usr/local/bin /usr/local/lib
 # would skip the checkout and leave pointer files. --skip-repo keeps it from
 # touching the build's working directory.
 RUN git lfs install --system --skip-repo
+
+# Settings of GitHub's Ubuntu images that common workflows rely on
+# (runner-images/README.md): pip may install outside a virtual environment, apt
+# does not ask, and SSH knows GitHub's host keys. The directories that
+# GitHub-hosted runners add to PATH are in the entrypoint, not in an ENV line:
+# they are in the runner's home, and root must not look for commands there.
+COPY --chmod=0644 common/etc/pip.conf /etc/pip.conf
+COPY --chmod=0644 common/etc/apt-assume-yes.conf /etc/apt/apt.conf.d/90assumeyes
+COPY --chmod=0644 common/etc/ssh_known_hosts /etc/ssh/ssh_known_hosts
 
 # Bypass the base image's config.sh-based entrypoint. The shared entrypoint
 # (runner-images/common/entrypoint.sh) never fetches JIT config itself; it
