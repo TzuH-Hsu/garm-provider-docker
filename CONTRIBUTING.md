@@ -55,7 +55,7 @@ inputs. After a change to one of them, let it search for a minute, for example:
 go test ./internal/extraspecs -run '^$' -fuzz '^FuzzParseAndResolve$' -fuzztime 1m
 ```
 
-CI also runs `scripts/govulncheck.sh` on every pull request and once a week.
+CI also runs `scripts/govulncheck.sh` on every pull request and once a day.
 It fails on a vulnerability that this module's code reaches and that has a
 fixed version, and reports the rest. It is a separate check, not part of the
 required one, because a new advisory can turn it red on a pull request that
@@ -110,6 +110,7 @@ GitHub jobs. If your change affects the runner lifecycle, say whether you ran it
 | `internal/jobhooks` | Tests of the runner image's job-started hook scripts (no production code) |
 | `internal/releasecheck` | Tests of `scripts/check-tag-on-main.sh` and of the publishing jobs in `images.yml` (no production code) |
 | `internal/version` | The version string that release builds stamp in |
+| `internal/runnerversion` | Tests of `scripts/check-runner-version.sh` (no production code) |
 | `runner-images/` | Runner images, their entrypoint and job-started hook |
 | `scripts/` | CI checks (`check-go-version.sh`, `check-wording.sh`, `govulncheck.sh`, `check-runner-version.sh`), the release tag check (`check-tag-on-main.sh`) and the live gate (`live-gate.sh`) |
 | `examples/` | Example provider configs; a test loads both |
@@ -136,8 +137,10 @@ GitHub stops sending jobs to a runner that is not updated within
 of a newer `actions/runner` version becoming available. The runner images get
 their version from the `myoung34/github-runner` base, and Dependabot proposes a
 new base digest once a month. CI runs `scripts/check-runner-version.sh` every
-week and fails when the pinned version has less than 28 days left. An update
-reaches users only with a release, so then:
+day for the pinned bases and for the published `:latest` runner images. It fails
+when the runner in one of them has less than 28 days left. An update reaches
+users only with a release, so the check of the published images stays red until
+the release is published. When it fails:
 
 1. Merge the Dependabot pull request, or set the digest on the `FROM` line of
    both `runner-images/*/Dockerfile` by hand. Get the multi-arch index digest
@@ -145,6 +148,11 @@ reaches users only with a release, so then:
    (and `:ubuntu-resolute`).
 2. Run `scripts/check-runner-version.sh`.
 3. [Cut a release](RELEASING.md) and tell users the date on its release page.
+
+For a critical security update, GitHub stops sending jobs to older runners right
+away, without the 63 days. The check cannot see that a release is critical, so
+also [watch the releases](https://github.com/actions/runner/releases) of
+`actions/runner`.
 
 ## Branches and commits
 
