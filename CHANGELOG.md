@@ -6,6 +6,13 @@ says what to do before an upgrade, and describes the versions before `v0.2.9`.
 The project follows [Semantic Versioning](https://semver.org/). Before `v1.0.0`,
 a minor release may include breaking changes.
 
+## [0.5.1](https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.5.0...v0.5.1) (2026-12-29)
+
+
+### 🐛 Bug Fixes
+
+* **images:** run the preinstalled pnpm with the job's own Node.js ([#204](https://github.com/TzuH-Hsu/garm-provider-docker/issues/204)) ([4ba5c62](https://github.com/TzuH-Hsu/garm-provider-docker/commit/4ba5c6250cd1a5cbea4b802a691c9bbdaa942632))
+
 ## [0.5.0](https://github.com/TzuH-Hsu/garm-provider-docker/compare/v0.4.1...v0.5.0) (2026-12-29)
 
 
