@@ -8,8 +8,8 @@ with the shared, JIT-aware [`common/entrypoint.sh`](common/entrypoint.sh). The d
 
 | Image | Ubuntu | Default compilers | Directory |
 |---|---|---|---|
-| `ghcr.io/tzuh-hsu/garm-runner-noble` | 24.04 (Noble) | GCC 13, LLVM 18 (`clang-format`, `clang-tidy`) | [`noble/`](noble/README.md) |
-| `ghcr.io/tzuh-hsu/garm-runner-resolute` | 26.04 (Resolute) | GCC 15, LLVM 22 (`clang-format`, `clang-tidy`) | [`resolute/`](resolute/README.md) |
+| `ghcr.io/tzuh-hsu/garm-runner-noble` | 24.04 (Noble) | GCC 13, LLVM 18 (`clang`, `clang-format`, `clang-tidy`) | [`noble/`](noble/README.md) |
+| `ghcr.io/tzuh-hsu/garm-runner-resolute` | 26.04 (Resolute) | GCC 15, LLVM 22 (`clang`, `clang-format`, `clang-tidy`) | [`resolute/`](resolute/README.md) |
 
 ## Choosing an image
 
@@ -126,6 +126,8 @@ Entrypoint tuning, not part of the provider's contract:
 5. **Externals wait.** If `GARM_EXTERNALS_SEEDED_MARKER` is set, wait for it, so the runner never starts on a
    half-seeded externals tree.
 6. **Start.** Drop to the `runner` user with `gosu` and `exec ./run.sh` in the foreground, so it receives signals.
+   The runner and its job steps get the tool directories in the user's home first on `PATH`
+   ([Settings copied from GitHub's images](#settings-copied-from-githubs-images)); with `RUN_AS_ROOT=true` they do not.
    Without `gosu` and without `RUN_AS_ROOT`, the entrypoint exits with an error and does not run as root.
 
 The script never echoes credential contents.
@@ -139,8 +141,9 @@ inside its own container, as on GitHub-hosted runners. The container is unprivil
 ([ADR-001](../docs/adr/ADR-001-dind-strategy.md)). To remove sudo, use a derived image without the rule.
 Installing system packages on every job is slow anyway. The policy:
 
-- **Languages and toolchains** (Node, Python, Go, Java) come from the `setup-*` actions at job time, through the
-  toolcache.
+- **Languages and toolchains** (Python, Go, Java, another Node.js version) come from the `setup-*` actions at job
+  time, through the toolcache. Node.js 24 is in the images, because many workflows call `npm` or `npx` without
+  a setup step.
 - **Commonly needed apt-level dependencies live in the images.** They do not mirror GitHub-hosted runner images and
   carry only the system packages ordinary jobs assume.
 - **Single-binary tools a job installs itself go into `/usr/local`.** CI scripts written for GitHub-hosted runners
@@ -153,7 +156,7 @@ Installing system packages on every job is slow anyway. The policy:
 
 Already in the `myoung34/github-runner` bases: `git`, `git-lfs`, `gh`, `curl`, `wget`, `jq`, `yq`, `zip`, `unzip`,
 `xz-utils`, `zstd`, `bzip2`, `rsync`, `openssh-client`, `gnupg`, `build-essential` (gcc, g++, make, libc6-dev),
-`libssl-dev`, `pkg-config`, `python3` with `venv` and `pip`, `perl`, `patch`, `tzdata`, `locales`, the AWS CLI, Node
+`libssl-dev`, `pkg-config`, `python3` with `venv` and `pip`, `perl`, `patch`, `tzdata`, `locales`, the AWS CLI
 and the Docker CLI with Compose. Both images add the following, for both `linux/amd64` and `linux/arm64`:
 
 | Packages | Why |
@@ -165,9 +168,10 @@ and the Docker CLI with Compose. Both images add the following, for both `linux/
 | `python3-dev`, `default-libmysqlclient-dev`, `libbz2-dev`, `libexpat1-dev`, `libffi-dev`, `libgdbm-dev`, `libgmp-dev`, `libicu-dev`, `liblzma-dev`, `libncurses-dev`, `libreadline-dev`, `libsqlite3-dev`, `libxml2-dev`, `libxslt1-dev`, `uuid-dev` | Headers and libraries that native Python, Node.js and Ruby extensions build against. |
 | `postgresql-client`, `default-mysql-client` | `psql`, `pg_dump`, `mysql` and `mysqldump`, to talk to a database in a service container. |
 | `file` | Not in the bases. Build and packaging scripts call it. |
-| `pipx` | PEP 668 marks the system Python as externally managed on both releases, so `pip install --user` fails. CI scripts install Python CLI tools with `pipx` into `~/.local/bin`. |
-| `clang-format-<N>`, `clang-tidy-<N>` | C and C++ formatting and static analysis, LLVM 18 on Noble and LLVM 22 on Resolute. The unversioned names point at them through `update-alternatives`, as on GitHub-hosted images. About 300 MB per image for the LLVM libraries `clang-tidy` needs. |
-| `cmake`, `ninja-build` | GitHub-hosted images carry both. Repositories that pin their own versions install them into `/usr/local`, which comes first on `PATH`. About 50 MB. |
+| `pipx` | CI scripts install Python CLI tools with it into `~/.local/bin`, which is on a job's `PATH`. |
+| `python-is-python3` | The `python` command, which is the system's Python 3. |
+| `clang-<N>`, `clang-format-<N>`, `clang-tidy-<N>` | The Clang compiler, C and C++ formatting and static analysis, LLVM 18 on Noble and LLVM 22 on Resolute. The unversioned names, `clang++` included, point at them through `update-alternatives`, as on GitHub-hosted images. `cc` and `c++` stay GCC. About 300 MB per image for the LLVM libraries `clang-tidy` needs. |
+| `cmake`, `ninja-build` | GitHub-hosted images carry both. Repositories that pin their own versions install them into `/usr/local`, which comes before `/usr/bin` on `PATH`. About 50 MB. |
 
 **Git LFS.** The bases ship `git-lfs` but do not register its filters. Both images run
 `git lfs install --system`, as GitHub-hosted images do, so `git lfs pull` works in any repository a job clones
@@ -185,12 +189,26 @@ gives jobs about 65536. The entrypoint raises the soft limit to 65536 (clamped t
 the `gosu` drop, so `run.sh` and every step inherit it. A runner already at or above the target is left alone. It
 is done in the entrypoint and not as a `HostConfig.Ulimits` entry so that images built `FROM` these also get it.
 
-**pnpm.** The `myoung34/github-runner` bases ship Node (18 on Noble, 22 on Resolute) but not `pnpm`, `npm` or
-`corepack`, so the provider's persistent pnpm store would be unused. Both images install a pinned pnpm
-(`ARG PNPM_VERSION`, default `9.15.9`): the registry tarball is extracted to `/opt/pnpm` and run by the base
-image's own Node through a small `/usr/local/bin/pnpm` wrapper. The pnpm **major** version must match the
-provider's `[cache].pnpm_major` (default `9`), because the store layout is tied to it. When you change one,
-change the other.
+**Node.js.** Both images have Node.js 24 with `npm`, `npx`, `corepack` and `yarn` 1, so `npm ci`, `yarn` and
+`pnpm install` work in a job without a setup step. The files come from the Docker Official Image `node`, pinned by
+digest on a `FROM` line of each Dockerfile. That image's build checks the signatures of the Node.js and Yarn
+releases. Renovate proposes new 24.x releases for both Dockerfiles in one pull request. A new major is changed by
+hand, on both `FROM` lines and in `common/build/check-tools.sh`.
+
+Node.js is in `/usr/local`, so it comes before the base image's own Node in `/usr/bin` (18 on Noble, 22 on
+Resolute), which stays there. `actions/setup-node` puts the version it installs first on `PATH`, so it still wins.
+The runner user owns `/usr/local/lib/node_modules`, so `npm install -g` works without `sudo` and can replace the
+packages the image ships. It is not in the toolcache: a persistent toolcache volume would hide it.
+
+Images up to `v0.4.1` had Node 18 (Noble) or 22 (Resolute) as `node`, and no `npm`, `npx` or `yarn`. A job that
+needs the older version sets it up with `actions/setup-node`.
+
+**pnpm.** The `myoung34/github-runner` bases do not ship `pnpm`, so the provider's persistent pnpm store would be
+unused. Both images install a pinned pnpm (`ARG PNPM_VERSION`, default `9.15.9`): the registry tarball is extracted
+to `/opt/pnpm`, and the `pnpm` command always runs it with the image's own Node.js 24, also after
+`actions/setup-node`. `pnpm/action-setup` puts its own pnpm first on `PATH`, so it still wins. The pnpm **major**
+version must match the provider's `[cache].pnpm_major` (default `9`), because the store layout is tied to it. When
+you change one, change the other.
 
 The build checks the tarball against `ARG PNPM_INTEGRITY` before it extracts it, and fails on a mismatch. A
 version bump therefore changes both arguments, in both Dockerfiles; no bot does it. The same goes for a build
@@ -210,13 +228,11 @@ followed by `npm audit signatures` checks the registry's signature over that has
 `npm`, `npx` and `corepack` there, so both images put `npm` and `npx` back, in the version that Node release ships
 (`ARG NPM_VERSION`, checked against `ARG NPM_INTEGRITY` like pnpm). When the base brings a new Node 24, look up its
 npm version in <https://nodejs.org/dist/index.json> and change both arguments in both Dockerfiles. This npm is not on
-a job's `PATH`. A job that runs `npm` itself, or needs `corepack`, sets up Node.js with `actions/setup-node`, and
-doing that before `pnpm/action-setup` also makes it independent of the runner's npm. On Noble it is required for
-v6 of that action, which runs the npm with the Node on `PATH`: Noble's Node 18 is too old for it.
+a job's `PATH`: a job gets the `npm` in `/usr/local/bin`, and so does `pnpm/action-setup` v6.
 
 **Tool check.** The last build step runs [`common/build/check-tools.sh`](common/build/check-tools.sh), which fails the
-build when a tool listed above is missing or the bundled npm cannot install a package. When you add a tool to the
-images, add it there.
+build when a tool listed above is missing, or when `npm`, `yarn`, `pnpm` or the bundled npm cannot install a
+package. When you add a tool to the images, add it there.
 
 **Dependency cache (experimental).** Both images carry the label `garm.docker/dep-cache=1`, which tells the
 provider the image can take a per-repository dependency cache, and create `/opt/dep-cache` owned by the runner
@@ -224,6 +240,33 @@ user as its default mount point. The label also promises the stock `dep-cache.sh
 which hold the trust gate: a derived image that keeps the label keeps both. An image without the label never gets the cache: the
 provider logs `reason=image_label` and starts the runner without it
 ([config reference](../docs/config-reference.md#dep_cache-dependency-cache-experimental)).
+
+### Settings copied from GitHub's images
+
+Workflows written for GitHub-hosted runners rely on these. Both images have them:
+
+| Setting | Effect |
+|---|---|
+| `/etc/pip.conf` with `break-system-packages = true` | `pip install` works without a virtual environment. Without it, both Ubuntu releases refuse with `externally-managed-environment`. A job can overwrite Python packages that Ubuntu installed, but only in its own container. |
+| `/etc/apt/apt.conf.d/90assumeyes` | `apt` and `apt-get` do not ask for confirmation. The package lists are not in the image, so a job still runs `sudo apt-get update` before it installs something. |
+| `~/.local/bin`, `~/.cargo/bin` and `~/.dotnet/tools` first on `PATH` | A command that a job installs with `pip`, `pipx`, `cargo install` or `dotnet tool install --global` is found in the next step. |
+| `/etc/ssh/ssh_known_hosts` with GitHub's host keys | `git clone git@github.com:...` does not stop at `Host key verification failed`. The job still needs its own SSH key. |
+
+The entrypoint adds the three directories, for the `runner` user only. They are not in the image's `PATH`, because a
+job can write to them and root must not look for commands there. `sudo` uses its own `secure_path`, so it does not
+find a tool in them by name either.
+
+**GitHub's SSH host keys.** [`common/etc/ssh_known_hosts`](common/etc/ssh_known_hosts) holds the keys that GitHub
+publishes, and the tool check compares their fingerprints with the ones in
+[GitHub's documentation](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
+No bot updates them. When GitHub changes a key, replace the lines in that file with the output of
+
+```sh
+curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .'
+```
+
+and copy the new fingerprints from the documentation, not from that output, into
+[`common/build/check-tools.sh`](common/build/check-tools.sh). Do not use `ssh-keyscan`: it trusts whatever answers.
 
 ## Job-started hook
 

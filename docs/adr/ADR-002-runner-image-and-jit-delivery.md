@@ -268,7 +268,8 @@ the container's own environment runs the runner and the job as root, and `extra_
 
 Package policy: the images carry the commonly needed apt-level dependencies (among others the shared libraries headless
 Chrome needs, a minimal font set, `pipx`, `file`, `cmake`, `ninja-build`, `clang-format` and `clang-tidy`).
-Languages and toolchains come from `setup-*` actions at job time. A repository with unusual needs gets a
+Languages and toolchains come from `setup-*` actions at job time, except Node.js 24 with its package managers,
+which many workflows use without a setup step. A repository with unusual needs gets a
 derived image selected through a flavor. The images do not mirror GitHub-hosted runner images. `/usr/local/bin`
 and `/usr/local/lib` are owned by the runner user, because CI scripts install pinned tools there and use
 `sudo` only when the directory is not writable. A runner serves one job and its writable layer is discarded,

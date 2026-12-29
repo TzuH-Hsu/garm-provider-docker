@@ -25,7 +25,8 @@ A release has three parts, all from the same tag:
   release;
 - the container images `ghcr.io/tzuh-hsu/garm-runner-noble`,
   `ghcr.io/tzuh-hsu/garm-runner-resolute` and
-  `ghcr.io/tzuh-hsu/garm-provider-docker`, each tagged `:<tag>`;
+  `ghcr.io/tzuh-hsu/garm-provider-docker`, each tagged `:<tag>` and with a
+  signed build provenance attestation;
 - `:latest` on those three images, moved only when the release is published.
 
 ## Versions
@@ -107,14 +108,21 @@ To rehearse a build, start `release.yml` or `images.yml` by hand and leave
 ## Test the draft
 
 Wait for the **Release** and **Container Images** runs on the tag. The draft must
-have both binaries, `SHA256SUMS` and the `.sigstore.json` bundle, and the images
-must exist:
+have both binaries, `SHA256SUMS` and the `.sigstore.json` bundle, and all three
+images must exist and pass the signature check:
 
 ```sh
+VERSION=vX.Y.Z
 for image in garm-runner-noble garm-runner-resolute garm-provider-docker; do
-  docker buildx imagetools inspect "ghcr.io/tzuh-hsu/${image}:vX.Y.Z"
+  gh attestation verify "oci://ghcr.io/tzuh-hsu/${image}:${VERSION}" \
+    --repo TzuH-Hsu/garm-provider-docker \
+    --signer-workflow TzuH-Hsu/garm-provider-docker/.github/workflows/images.yml \
+    --source-ref "refs/tags/${VERSION}" || echo "FAILED: ${image}"
 done
 ```
+
+A pull request or a dry run cannot test the signing, because neither signs
+anything. If you change the signing steps, this is the first real test of them.
 
 If the release touches the runner lifecycle, the runner images or GARM
 compatibility, run the [live gate](docs/live-gate.md) on the draft's binary and

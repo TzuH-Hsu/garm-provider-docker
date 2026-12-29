@@ -70,6 +70,14 @@ updates:
           - "version-update:semver-major"
           - "version-update:semver-minor"
           - "version-update:semver-patch"
+      # Node.js in the runner images: Renovate proposes its minor and patch
+      # releases (.github/renovate.json5), and a maintainer decides on a new
+      # major. A digest-only refresh stays with Dependabot, as for golang.
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
     # The runner image pins are the manifest-list (index) digest, not a
     # single-platform digest, so the multi-platform build resolves the right
     # image per architecture. Dependabot preserves this; do not hand-replace

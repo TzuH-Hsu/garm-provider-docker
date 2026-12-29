@@ -20,7 +20,9 @@ tools=(
   aws bzip2 curl docker g++ gcc gh git git-lfs gosu gpg jq make node openssl
   patch perl pip3 pkg-config python3 rsync ssh sudo tar unzip wget xz yq zip zstd
   # Added by the Dockerfiles.
-  clang-format clang-tidy cmake fc-list file ninja pipx pnpm
+  clang clang++ clang-format clang-tidy cmake fc-list file ninja pipx pnpm python
+  # Node.js, which hides the base image's own Node in /usr/bin.
+  corepack nodejs npm npx yarn
   # The common tools layer.
   7z aclocal aria2c autoconf automake bc bison brotli certutil dbus-run-session dig
   fakeroot flex ftp getfacl ifconfig ip less libtoolize lsof lz4 m4 makeinfo nc
@@ -64,6 +66,88 @@ for node in "${externals}"/node*/bin/node; do
     || fail "npm of the runner's ${name} did not install a package"
 done
 [[ "${checked}" -gt 0 ]] || fail "no bundled Node found in ${externals}"
+
+# The settings copied from GitHub's Ubuntu images. A job gets its PATH from the
+# entrypoint, so take it from there, with a home directory of our own.
+export HOME="${work}/home"
+mkdir -p "${HOME}"
+job_path=$(bash -c 'source /entrypoint.sh && job_path "${HOME}"')
+
+# pip installs without a virtual environment, and the command it installs is
+# found by name, but not by root. The wheel is made here, so this is offline.
+python3 - "${work}" <<'PY'
+import sys, zipfile
+info = "garm_probe-1.0.dist-info"
+with zipfile.ZipFile(f"{sys.argv[1]}/garm_probe-1.0-py3-none-any.whl", "w") as wheel:
+    wheel.writestr("garm_probe.py", "def main():\n    print('garm-probe runs')\n")
+    wheel.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: garm-probe\nVersion: 1.0\n")
+    wheel.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+    wheel.writestr(f"{info}/entry_points.txt", "[console_scripts]\ngarm-probe = garm_probe:main\n")
+    wheel.writestr(f"{info}/RECORD", "")
+PY
+pip3 install --quiet --no-index --no-warn-script-location "${work}"/*.whl \
+  || fail "pip3 install does not work outside a virtual environment"
+[[ "$(PATH="${job_path}" bash -c garm-probe)" == "garm-probe runs" ]] \
+  || fail "a command that pip installed is not on a job's PATH (${job_path})"
+if PATH="${job_path}" sudo sh -c 'command -v garm-probe' >/dev/null; then
+  fail "sudo looks for commands in the runner's home"
+fi
+
+[[ "$(python -c 'import sys; print(sys.version_info.major)')" == 3 ]] || fail "python is not Python 3"
+[[ "$(apt-config dump APT::Get::Assume-Yes)" == 'APT::Get::Assume-Yes "true";' ]] \
+  || fail "apt asks before it installs a package"
+
+printf 'int main() { return 0; }\n' > "${work}/probe.cc"
+if ! clang -x c -o "${work}/probe-c" "${work}/probe.cc" || ! "${work}/probe-c"; then
+  fail "clang does not compile a program"
+fi
+printf '#include <iostream>\nint main() { std::cout << "ok"; }\n' > "${work}/probe.cc"
+if ! clang++ -o "${work}/probe-cc" "${work}/probe.cc" || [[ "$("${work}/probe-cc")" != ok ]]; then
+  fail "clang++ does not compile a program"
+fi
+
+# The fingerprints that GitHub documents, written down a second time here so that
+# a wrong key in common/etc/ssh_known_hosts fails the build:
+# https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+github_keys=(
+  SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU # Ed25519
+  SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM # ECDSA
+  SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s # RSA
+)
+found=$(ssh-keygen -lf /etc/ssh/ssh_known_hosts | awk '$3 == "github.com" { print $2 }' | sort)
+[[ "${found}" == "$(printf '%s\n' "${github_keys[@]}" | sort)" ]] \
+  || fail "/etc/ssh/ssh_known_hosts does not hold exactly GitHub's documented keys: ${found:-none}"
+
+# Node.js on a job's PATH, and each package manager with it. The installs are
+# offline: the only dependency is the local package from above.
+readonly NODE_MAJOR=24
+for node in node nodejs /usr/local/bin/node; do
+  [[ "$("${node}" -p 'process.versions.node.split(".")[0]')" == "${NODE_MAJOR}" ]] \
+    || fail "${node} is not Node ${NODE_MAJOR}"
+done
+[[ "$(command -v node)" == /usr/local/bin/node ]] || fail "node is not the one in /usr/local/bin"
+corepack --version >/dev/null || fail "corepack does not run"
+export YARN_CACHE_FOLDER="${work}/yarn-cache"
+for manager in npm yarn pnpm; do
+  project="${work}/job-${manager}"
+  mkdir -p "${project}"
+  printf '{"name":"job","version":"1.0.0","private":true,"dependencies":{"fixture":"file:%s"}}\n' \
+    "${work}/fixture" > "${project}/package.json"
+  case "${manager}" in
+    npm) install=(npm install --offline --no-audit --no-fund) ;;
+    yarn) install=(yarn install --offline --no-progress) ;;
+    pnpm) install=(pnpm install --offline --store-dir "${work}/pnpm-store") ;;
+  esac
+  (cd "${project}" && HOME="${work}" "${install[@]}") >/dev/null || fail "${manager} does not run"
+  [[ -f "${project}/node_modules/fixture/package.json" ]] || fail "${manager} did not install a package"
+done
+# `npm install -g` writes here, without sudo.
+prefix=$(npm prefix -g)
+[[ "${prefix}" == /usr/local ]] || fail "npm installs global packages in ${prefix}"
+for dir in bin lib/node_modules lib/node_modules/npm share/man; do
+  [[ -w "${prefix}/${dir}" ]] || fail "$(id -un) cannot write to ${prefix}/${dir}"
+done
+
 
 # Development packages: header and linker flags, one library at a time.
 libraries=(
