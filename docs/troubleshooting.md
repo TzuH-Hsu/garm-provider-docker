@@ -265,8 +265,8 @@ set's ID.
 3. **Was a runner created?** `garm-cli runner list <id>` lists the scale set's
    runners. If there is none, or they come and go, creates are failing: look for
    the error in [GARM's log](#where-the-logs-are) and find it in the entries above.
-   The first create on a host also pulls the runner image, about 1 GB, unless you
-   pulled it before.
+   The first create on a host also pulls the runner image, 1.0 to 1.2 GB,
+   unless you pulled it before.
 4. **Is the runner stuck?** `garm-cli runner show <runner name>` prints its status
    and the provider's messages. See
    [the next entry](#a-runner-stays-pending-or-installing-in-garm).

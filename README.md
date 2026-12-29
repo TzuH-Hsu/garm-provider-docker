@@ -68,9 +68,10 @@ GitHub jobs; see [verification status](#verification-status).
   configuration, and hosts with swap.
 - **Caches between jobs.** Toolcache and pnpm store volumes persist per repository.
 - **Ready-made runner images.** Ubuntu 24.04 and 26.04, for `linux/amd64` and
-  `linux/arm64`, with SBOM and provenance attestations. They have fewer tools than
-  GitHub-hosted runners ([differences](docs/github-hosted-differences.md)) and are
-  built on a community image whose contents I have not audited.
+  `linux/arm64`, [signed](docs/install.md#verify-an-image), with SBOM and
+  provenance attestations. They have fewer tools than GitHub-hosted runners
+  ([differences](docs/github-hosted-differences.md)) and are built on a community
+  image whose contents I have not audited.
 
 ## Why Docker?
 
@@ -159,8 +160,8 @@ sudo install -D -m 0755 "garm-provider-docker_${VERSION}_linux_amd64" \
   /opt/garm/providers.d/garm-provider-docker
 ```
 
-**2. Pull the runner image and write the config.** The image is about 1 GB to
-download. A pinned runner image is the only required setting.
+**2. Pull the runner image and write the config.** The image is 1.0 to
+1.2 GB to download. A pinned runner image is the only required setting.
 
 ```sh
 docker pull "ghcr.io/tzuh-hsu/garm-runner-resolute:${VERSION}"

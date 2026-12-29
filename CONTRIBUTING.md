@@ -38,7 +38,7 @@ go vet ./...
 golangci-lint run ./...
 gofmt -l .
 go test ./... -race -count=1
-shellcheck runner-images/common/entrypoint.sh runner-images/common/build/*.sh \
+shellcheck runner-images/common/entrypoint.sh runner-images/common/build/*.sh runner-images/common/commands/* \
   runner-images/common/hooks/*.sh runner-images/common/hooks/job-started.d/*.sh \
   scripts/*.sh
 ```

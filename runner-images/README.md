@@ -211,10 +211,12 @@ needs the older version sets it up with `actions/setup-node`.
 
 **pnpm.** The `myoung34/github-runner` bases do not ship `pnpm`, so the provider's persistent pnpm store would be
 unused. Both images install a pinned pnpm (`ARG PNPM_VERSION`, default `9.15.9`): the registry tarball is extracted
-to `/opt/pnpm`, and the `pnpm` command always runs it with the image's own Node.js 24, also after
-`actions/setup-node`. `pnpm/action-setup` puts its own pnpm first on `PATH`, so it still wins. The pnpm **major**
-version must match the provider's `[cache].pnpm_major` (default `9`), because the store layout is tied to it. When
-you change one, change the other.
+to `/opt/pnpm`. The `pnpm` command ([`common/commands/pnpm`](common/commands/pnpm)) runs it with the first Node.js on `PATH`, so
+after `actions/setup-node` with that version. pnpm keeps compiled addons in its store by Node.js version, and with
+another Node.js a later job would get addons it cannot load. With a Node.js older than 18.12, which this pnpm does not
+support, it runs with the image's own and does not keep the addons. `pnpm/action-setup` puts its own pnpm first on
+`PATH`, so it still wins. The pnpm **major** version must match the provider's `[cache].pnpm_major` (default `9`),
+because the store layout is tied to it. When you change one, change the other.
 
 The build checks the tarball against `ARG PNPM_INTEGRITY` before it extracts it, and fails on a mismatch. A
 version bump therefore changes both arguments, in both Dockerfiles; no bot does it. The same goes for a build
@@ -229,8 +231,8 @@ followed by `npm audit signatures` checks the registry's signature over that has
 `package-lock.json` records.
 
 **The runner's own Node.** The `actions/runner` release bundles a Node (24 since runner 2.339.0) in
-`/actions-runner/externals` to run JavaScript actions, and npm with it. Some actions call that npm:
-`pnpm/action-setup` v6 does when the job has not set up Node.js before it. The `myoung34/github-runner` bases delete
+`/actions-runner/externals` to run JavaScript actions, and npm with it. Some actions fall back to that npm:
+`pnpm/action-setup` v6 does when the job's `PATH` has none. The `myoung34/github-runner` bases delete
 `npm`, `npx` and `corepack` there, so both images put `npm` and `npx` back, in the version that Node release ships
 (`ARG NPM_VERSION`, checked against `ARG NPM_INTEGRITY` like pnpm). When the base brings a new Node 24, look up its
 npm version in <https://nodejs.org/dist/index.json> and change both arguments in both Dockerfiles. This npm is not on
