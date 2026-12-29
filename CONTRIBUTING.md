@@ -108,7 +108,7 @@ GitHub jobs. If your change affects the runner lifecycle, say whether you ran it
 | `internal/verify` | Live tests of the built provider, behind the `dockerverify` build tag |
 | `internal/entrypoint` | Tests of the runner image's entrypoint script (no production code) |
 | `internal/jobhooks` | Tests of the runner image's job-started hook scripts (no production code) |
-| `internal/releasecheck` | Tests of `scripts/check-tag-on-main.sh` (no production code) |
+| `internal/releasecheck` | Tests of `scripts/check-tag-on-main.sh` and of the publishing jobs in `images.yml` (no production code) |
 | `internal/version` | The version string that release builds stamp in |
 | `internal/runnerversion` | Tests of `scripts/check-runner-version.sh` (no production code) |
 | `runner-images/` | Runner images, their entrypoint and job-started hook |

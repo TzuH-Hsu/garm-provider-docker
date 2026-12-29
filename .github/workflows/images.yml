@@ -3,12 +3,13 @@
 # It publishes a `v*` tag that release-please.yml dispatches with `publish`
 # set, or that is pushed by hand. check-tag first fails if the commit is not on
 # main.
-# Then publish-build pushes each image by digest only (no tag moves), and
-# publish-tag, which needs every build leg, tags all images.
+# Then publish-build pushes each image by digest only (no tag moves), attest
+# signs those digests, and publish-tag, which needs every leg of both, tags all
+# images. So `:<tag>` never points to an image that is not signed.
 # promote-latest moves `:latest` when a release becomes a full release, so a
 # tag push alone never does; release.yml creates a draft and a maintainer
 # publishes it. dry-run (any other workflow_dispatch) builds with
-# `push: false`, no `packages` scope and no registry login.
+# `push: false`, no `packages` scope and no registry login, and signs nothing.
 #
 # Publish jobs check for a push or `publish` as well as `ref_type == 'tag'`,
 # because `workflow_dispatch` accepts a tag as `--ref`. check-tag also runs for
@@ -79,7 +80,7 @@ jobs:
           MODE: ${{ (github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)) && 'require' || 'report' }}
         run: scripts/check-tag-on-main.sh "${MODE}" "${GITHUB_SHA}"
 
-  # Stage 1 of 2: pushes each image by digest and moves no tag.
+  # Stage 1 of 3: pushes each image by digest and moves no tag.
   publish-build:
     name: publish-build (${{ matrix.name }})
     needs: check-tag
@@ -91,8 +92,8 @@ jobs:
       contents: read
       packages: write
     strategy:
-      # publish-tag needs every leg, so let the others finish and surface all
-      # failures in one run.
+      # The next stages need every leg, so let the others finish and surface
+      # all failures in one run.
       fail-fast: false
       matrix:
         include:
@@ -163,7 +164,7 @@ jobs:
           provenance: mode=max
           sbom: true
 
-      # One file per image, so publish-tag can check each by name.
+      # One file per image, so attest and publish-tag can find each by name.
       - name: Export digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -186,12 +187,80 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  # Stage 2 of 2. `imagetools create` from one index source re-pushes the
+  # Stage 2 of 3: signs a SLSA build provenance attestation for each digest. It
+  # is the image index's digest, so one attestation covers every platform and
+  # the SBOMs, and it is the digest that users pin. docs/install.md tells users
+  # how to check it.
+  #
+  # The only job with `id-token: write` or `attestations: write`. It is separate
+  # from publish-build so that the job that runs the Dockerfiles cannot sign.
+  attest:
+    name: attest (${{ matrix.name }})
+    needs: publish-build
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Push the attestation next to the image.
+      packages: write
+      # Mint the OIDC token that Sigstore turns into a signing certificate.
+      id-token: write
+      # Store the attestation in the repository's attestation store.
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: garm-runner-noble
+            image: ghcr.io/tzuh-hsu/garm-runner-noble
+          - name: garm-runner-resolute
+            image: ghcr.io/tzuh-hsu/garm-runner-resolute
+          - name: garm-provider-docker
+            image: ghcr.io/tzuh-hsu/garm-provider-docker
+    steps:
+      - name: Download digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digest-${{ matrix.name }}
+          path: ${{ runner.temp }}/digests
+
+      - name: Read digest
+        id: digest
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          digest="$(cat "${RUNNER_TEMP}/digests/${NAME}")"
+          if ! [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::malformed digest for ${NAME}: '${digest}'"
+            exit 1
+          fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # The attest action reads the registry login that this step stores.
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # GHCR lists the pushed attestation as an extra `sha256-<digest>` tag.
+      # Storage records exist only for repositories owned by an organization.
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.image }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+  # Stage 3 of 3. `imagetools create` from one index source re-pushes the
   # original bytes, so `<image>:<tag>` is exactly the built digest. Tag writes
   # are sequential; if one fails, re-running re-applies every tag.
   publish-tag:
     name: publish-tag
-    needs: publish-build
+    needs: [publish-build, attest]
     if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
     # Not ubuntu-slim: buildx needs a Docker daemon.
     runs-on: ubuntu-latest
@@ -387,13 +456,13 @@ jobs:
           {
             echo "### Container image dry run"
             echo
-            echo "No registry login was performed and nothing was pushed."
+            echo "No registry login was performed. Nothing was pushed or signed."
             echo "This job holds no \`packages\` permission."
             echo
             echo "- Synthetic version: \`${VERSION}\`"
             echo "- Tag that WOULD have been built: \`${TAGS}\`"
-            echo "- A pushed \`v*\` tag pushes every image by digest, then tags"
-            echo "  \`<image>:<tag>\` only after all built. \`<image>:latest\` moves"
-            echo "  only when the GitHub release for that tag becomes a full"
-            echo "  (non-pre-release) release."
+            echo "- A pushed \`v*\` tag pushes and signs every image by digest,"
+            echo "  then tags \`<image>:<tag>\` only after all are signed."
+            echo "  \`<image>:latest\` moves only when the GitHub release for that"
+            echo "  tag becomes a full (non-pre-release) release."
           } >> "$GITHUB_STEP_SUMMARY"
