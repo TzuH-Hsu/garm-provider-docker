@@ -6,6 +6,10 @@ with the shared, JIT-aware [`common/entrypoint.sh`](common/entrypoint.sh). The d
 [ADR-002](../docs/adr/ADR-002-runner-image-and-jit-delivery.md), and the Docker-in-Docker (DinD) wait in
 [ADR-001](../docs/adr/ADR-001-dind-strategy.md).
 
+The base is a community image. Its version is pinned, but we have not audited what is in it. For what a workflow
+must change when it moves from a GitHub-hosted runner, see
+[Differences from GitHub-hosted runners](../docs/github-hosted-differences.md).
+
 | Image | Ubuntu | Default compilers | Directory |
 |---|---|---|---|
 | `ghcr.io/tzuh-hsu/garm-runner-noble` | 24.04 (Noble) | GCC 13, LLVM 18 (`clang`, `clang-format`, `clang-tidy`) | [`noble/`](noble/README.md) |
@@ -46,17 +50,18 @@ runner.
 
 ## How credentials arrive
 
-The provider fetches the credential files before it creates anything, creates the runner with a memory-backed
-tmpfs at `/run/garm` (`mode=0700`, owned by the runner user, uid and gid 1001), starts it, and streams the files
-into the tmpfs with a `docker exec` of `tar -x`. The last entry is a `.delivered` marker, so the entrypoint never
-sees a partial set. `docker cp` cannot be used, because Docker resolves its archive paths in a view that excludes a
-running container's user tmpfs mounts. The entrypoint symlinks the files from `/run/garm` into `/actions-runner`
-and never copies them to the writable layer. They are not in the image or in `docker inspect` output, and they
-reach the host's disk only if the host swaps the tmpfs out, so encrypt or disable swap there. Without JIT,
-`config.sh` writes the files to the writable layer first, and the entrypoint moves them to the tmpfs right after
-it succeeds. The job's user can read them, since they are its own runner's
-credentials. The registration token that non-JIT pools receive is the exception: it is not scoped to one runner,
-so the entrypoint deletes it as soon as it has read it, before `config.sh` runs and before any job starts.
+The provider fetches the credential files before it creates anything, creates the runner with a memory-backed tmpfs
+at `/run/garm` (`mode=0700`, uid and gid 1001), starts it, and streams the files into the tmpfs with a `docker
+exec` of `tar -x`. The `runner` user is uid 1001 and its own group is gid 121; the mode gives access by uid. The
+last entry is a `.delivered` marker, so the entrypoint never sees a partial set. `docker cp` cannot be used,
+because Docker resolves its archive paths in a view that excludes a running container's user tmpfs mounts. The
+entrypoint symlinks the files from `/run/garm` into `/actions-runner` and never copies them to the writable layer.
+They are not in the image or in `docker inspect` output, and they reach the host's disk only if the host swaps the
+tmpfs out, so encrypt or disable swap there. Without JIT, `config.sh` writes the files to the writable layer first,
+and the entrypoint moves them to the tmpfs right after it succeeds. The job's user can read them, since they are
+its own runner's credentials. The registration token that non-JIT pools receive is the exception: it is not scoped
+to one runner, so the entrypoint deletes it as soon as it has read it, before `config.sh` runs and before any job
+starts.
 
 ## Environment contract
 
@@ -141,9 +146,9 @@ inside its own container, as on GitHub-hosted runners. The container is unprivil
 ([ADR-001](../docs/adr/ADR-001-dind-strategy.md)). To remove sudo, use a derived image without the rule.
 Installing system packages on every job is slow anyway. The policy:
 
-- **Languages and toolchains** (Python, Go, Java, another Node.js version) come from the `setup-*` actions at job
-  time, through the toolcache. Node.js 24 is in the images, because many workflows call `npm` or `npx` without
-  a setup step.
+- **Languages and toolchains** come from the `setup-*` actions at job time, through the toolcache. The images have
+  one version of Python and of Node.js (24), because many workflows call `python` or `npm` without a setup step.
+  Use `setup-python` or `setup-node` when a project needs a certain version.
 - **Commonly needed apt-level dependencies live in the images.** They do not mirror GitHub-hosted runner images and
   carry only the system packages ordinary jobs assume.
 - **Single-binary tools a job installs itself go into `/usr/local`.** CI scripts written for GitHub-hosted runners
@@ -154,10 +159,11 @@ Installing system packages on every job is slow anyway. The policy:
 - **Unusual needs get a derived image**, selected through a flavor: `FROM` one of these images, `apt-get install`
   what the repository needs, publish it, and point a flavor at it.
 
-Already in the `myoung34/github-runner` bases: `git`, `git-lfs`, `gh`, `curl`, `wget`, `jq`, `yq`, `zip`, `unzip`,
-`xz-utils`, `zstd`, `bzip2`, `rsync`, `openssh-client`, `gnupg`, `build-essential` (gcc, g++, make, libc6-dev),
-`libssl-dev`, `pkg-config`, `python3` with `venv` and `pip`, `perl`, `patch`, `tzdata`, `locales`, the AWS CLI
-and the Docker CLI with Compose. Both images add the following, for both `linux/amd64` and `linux/arm64`:
+Already in the `myoung34/github-runner` bases, among others: `git`, `git-lfs`, `gh`, `curl`, `wget`, `jq`, `yq`,
+`zip`, `unzip`, `xz-utils`, `zstd`, `bzip2`, `rsync`, `openssh-client`, `gnupg`, `build-essential` (gcc, g++, make,
+libc6-dev), `libssl-dev`, `pkg-config`, `python3` with `venv` and `pip`, `perl`, `patch`, `tzdata`, `locales`, the
+AWS CLI, Node and the Docker CLI with Compose. Both images add the following, for both `linux/amd64` and
+`linux/arm64`:
 
 | Packages | Why |
 |---|---|
