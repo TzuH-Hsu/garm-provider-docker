@@ -211,10 +211,12 @@ needs the older version sets it up with `actions/setup-node`.
 
 **pnpm.** The `myoung34/github-runner` bases do not ship `pnpm`, so the provider's persistent pnpm store would be
 unused. Both images install a pinned pnpm (`ARG PNPM_VERSION`, default `9.15.9`): the registry tarball is extracted
-to `/opt/pnpm`, and the `pnpm` command always runs it with the image's own Node.js 24, also after
-`actions/setup-node`. `pnpm/action-setup` puts its own pnpm first on `PATH`, so it still wins. The pnpm **major**
-version must match the provider's `[cache].pnpm_major` (default `9`), because the store layout is tied to it. When
-you change one, change the other.
+to `/opt/pnpm`. The `pnpm` command ([`common/commands/pnpm`](common/commands/pnpm)) runs it with the first Node.js on `PATH`, so
+after `actions/setup-node` with that version. pnpm keeps compiled addons in its store by Node.js version, and with
+another Node.js a later job would get addons it cannot load. With a Node.js older than 18.12, which this pnpm does not
+support, it runs with the image's own and does not keep the addons. `pnpm/action-setup` puts its own pnpm first on
+`PATH`, so it still wins. The pnpm **major** version must match the provider's `[cache].pnpm_major` (default `9`),
+because the store layout is tied to it. When you change one, change the other.
 
 The build checks the tarball against `ARG PNPM_INTEGRITY` before it extracts it, and fails on a mismatch. A
 version bump therefore changes both arguments, in both Dockerfiles; no bot does it. The same goes for a build

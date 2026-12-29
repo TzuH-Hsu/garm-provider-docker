@@ -211,16 +211,17 @@ RUN --mount=type=bind,from=node,target=/mnt/node \
 # pnpm. PNPM_VERSION's major must match the provider's [cache].pnpm_major
 # (default "9"), because the pnpm store layout is tied to the major. Same pin as
 # the Noble image. Installed lean: the registry tarball is extracted to
-# /opt/pnpm. The wrapper always runs it with the Node installed above, also when
-# a job sets up an older one that this pnpm does not support. It is linked as npm
-# links a package, so that a job can replace it with `npm install -g pnpm`.
+# /opt/pnpm. The pnpm command is common/commands/pnpm, which picks the Node.js to run
+# it with. It is linked as npm links a package, so that a job can replace it with
+# `npm install -g pnpm`.
 #
 # PNPM_INTEGRITY is the registry's hash of that tarball, in the registry's own
 # format. Change the two together, in both runner Dockerfiles
 # (runner-images/README.md says how); a mismatch fails the build.
 ARG PNPM_VERSION=9.15.9
 ARG PNPM_INTEGRITY=sha512-aARhQYk8ZvrQHAeSMRKOmvuJ74fiaR1p5NQO7iKJiClf1GghgbrlW1hBjDolO95lpQXsfF+UA+zlzDzTfc8lMQ==
-RUN set -eux; \
+RUN --mount=type=bind,source=common/commands,target=/mnt/commands \
+    set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "${arch}" in \
       amd64|arm64) : ;; \
@@ -234,8 +235,7 @@ RUN set -eux; \
     fi; \
     tar -xzf /tmp/pnpm.tgz -C /opt/pnpm --strip-components=1; \
     rm /tmp/pnpm.tgz; \
-    printf '#!/bin/sh\nexec /usr/local/bin/node /opt/pnpm/dist/pnpm.cjs "$@"\n' > /opt/pnpm/bin/pnpm; \
-    chmod 0755 /opt/pnpm/bin/pnpm; \
+    install -m 0755 /mnt/commands/pnpm /opt/pnpm/bin/pnpm; \
     ln -s /opt/pnpm /usr/local/lib/node_modules/pnpm; \
     ln -s ../lib/node_modules/pnpm/bin/pnpm /usr/local/bin/pnpm; \
     pnpm --version
