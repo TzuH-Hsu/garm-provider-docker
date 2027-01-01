@@ -21,7 +21,7 @@ FROM node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e30798
 # manifest, so the multi-platform build in images.yml resolves the right image
 # per architecture:
 #   docker buildx imagetools inspect myoung34/github-runner:ubuntu-resolute
-FROM myoung34/github-runner:ubuntu-resolute@sha256:018a9983e3407573cf6578ed32aa1facbb3b436b7faf7b4ee2d02726da34ad2b
+FROM myoung34/github-runner:ubuntu-resolute@sha256:abd0b38d9e3737bbf4de78fa4c6225024874b63ed56a4b5e50b7ef573307a767
 
 # garm.docker/os-release is read by the provider at create time and keys the
 # persistent toolcache and pnpm store volumes: contents built on one Ubuntu

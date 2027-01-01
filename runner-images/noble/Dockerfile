@@ -17,7 +17,7 @@ FROM node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e30798
 # manifest, so the multi-platform build in images.yml resolves the right image
 # per architecture:
 #   docker buildx imagetools inspect myoung34/github-runner:ubuntu-noble
-FROM myoung34/github-runner:ubuntu-noble@sha256:14a6372b353ce6fec985f39d0139b19e35bad5f6110170348da3b9b85c82eb1d
+FROM myoung34/github-runner:ubuntu-noble@sha256:d039ec5a7a3a539984fcd01e9c68bef442738452a22852853d55ec4398974fe5
 
 # garm.docker/os-release is read by the provider at create time and keys the
 # persistent toolcache and pnpm store volumes: contents built on one Ubuntu
